@@ -18,6 +18,7 @@
 - [agent-harness-survey.md](./research/agent-harness-survey.md)：dsh、Pi、Hermes 等知名 agent harness。
 - [super-agent.md](./research/super-agent.md)：DeepSeek Super-agent 的设计文章与原型。
 - [pi-durable.md](./research/pi-durable.md)：pi-durable 1.5.0。
+- [claude-projects-always-on.md](./research/claude-projects-always-on.md)：Claude 2026 年下半年的 Projects 改版与《Building always-on agents》。
 
 这些文档里引用的旧决策和 STATUS 编号（如"DECISIONS 2026-10-31""STATUS 待决 5"）已经失效，原文见 git 历史。
 
