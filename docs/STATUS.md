@@ -20,6 +20,7 @@
 - [pi-durable.md](./research/pi-durable.md)：pi-durable 1.5.0。
 - [claude-projects-always-on.md](./research/claude-projects-always-on.md)：Claude 2026 年下半年的 Projects 改版与《Building always-on agents》。
 - [web-search-fetch.md](./research/web-search-fetch.md)：免费的网页搜索与网页抓取方案。
+- [cloud-architecture.md](./research/cloud-architecture.md)：Router 与 worker 上云后的部署、通信和传输层。
 
 这些文档里引用的旧决策和 STATUS 编号（如"DECISIONS 2026-10-31""STATUS 待决 5"）已经失效，原文见 git 历史。
 
