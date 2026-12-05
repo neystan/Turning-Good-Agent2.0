@@ -1,0 +1,30 @@
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
+// tga 命令的入口。第一行的参数用来关掉 node:sqlite 的实验性警告（阶段 A-1 文档第 6.3 节）。
+
+const HELP = `用法：tga <命令>
+
+命令：
+  serve   启动后端
+  cli     打开命令行客户端
+
+选项：
+  -h, --help   显示这段帮助
+`;
+
+/** 按命令行参数分发到子命令，返回进程的退出码。 */
+function main(args: readonly string[]): number {
+	const [command] = args;
+	if (command === undefined || command === "--help" || command === "-h") {
+		process.stdout.write(HELP);
+		return 0;
+	}
+	if (command === "serve" || command === "cli") {
+		// serve 在 A-1 第 3 步实现，cli 在第 6 步实现。
+		process.stderr.write(`tga ${command} 还没有实现。\n`);
+		return 1;
+	}
+	process.stderr.write(`不认识的命令：${command}\n\n${HELP}`);
+	return 1;
+}
+
+process.exitCode = main(process.argv.slice(2));

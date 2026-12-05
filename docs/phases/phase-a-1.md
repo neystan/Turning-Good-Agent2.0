@@ -33,10 +33,14 @@ A-1 只打通"后端常驻 → 协议 → CLI"这条链路，A-2 到 A-6 都在�
 
 ```
 仓库根目录（包名 tgagent）
-├─ package.json        private；type: module；bin: { "tga": "src/main.ts" }；engines: node >= 24
+├─ package.json        private；type: module；bin: { "tga": "src/main.ts" }；engines: node >= 24；
+│                      脚本 check（tsc）、lint（biome check）、test（vitest run）；ws 的 overrides 见下文
 ├─ package-lock.json
-├─ tsconfig.json       只做类型检查（noEmit）；打开 strict、erasableSyntaxOnly、allowImportingTsExtensions
-├─ biome.json
+├─ .npmrc              save-exact=true：安装依赖时自动写精确版本
+├─ .gitattributes      文本文件统一用 LF（本机 git 检出时会转成 CRLF，biome 要求 LF）
+├─ tsconfig.json       选项照 pi 的 tsconfig.base.json，加 noEmit，只检查 src/、test/ 和 vitest.config.ts
+├─ biome.json          规则和格式照 pi；用 "!!pi" 跳过 pi/，否则会扫到 pi/biome.json 而报错
+├─ vitest.config.ts    只跑 test/ 下的测试
 ├─ .gitignore          *.html、node_modules/
 ├─ src/
 │  ├─ main.ts          tga 入口：serve → server/serve.ts；cli → cli/cli.ts；没有子命令或 --help 显示帮助；
@@ -80,7 +84,9 @@ A-1 只打通"后端常驻 → 协议 → CLI"这条链路，A-2 到 A-6 都在�
 | `@earendil-works/pi-tui` | 1.5.0 | CLI 界面 |
 | `ws` | 8.23.1 | WebSocket 服务端和客户端 |
 
-开发用：`typescript` 7.0.2、`vitest` 4.1.12、`@biomejs/biome` 2.3.5（后两个与 pi 1.5.0 仓库一致），`@types/node`（24.x）、`@types/ws`。两个 `@types` 包安装时取当时的最新版本，写成精确版本。
+开发用：`typescript` 7.0.2、`vitest` 4.1.12、`@biomejs/biome` 2.3.5（后两个与 pi 1.5.0 仓库一致），`@types/node` 24.19.4、`@types/ws` 8.18.2。
+
+ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.21.0 有漏洞 GHSA-37g9-w4hg-h9qr（对端不停发 ping 可以耗尽内存，8.23.x 已修复）。所以 `package.json` 用 `"overrides": { "ws": "$ws" }`，让整棵依赖树统一用 8.23.1。pi-durable 不用 ws，chord 只在 TGA 不用的 next-node HTTP 模块里用它。
 
 ## 5. 数据目录
 
@@ -128,7 +134,7 @@ A-1 只打通"后端常驻 → 协议 → CLI"这条链路，A-2 到 A-6 都在�
 - 用 `node:sqlite` 打开 `<数据目录>/server.lock`，执行 `PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;`，一直持有到进程退出。另一个进程再加锁会报 `database is locked`。
 - 进程被强行结束时，操作系统立即释放这个锁。2026-12-05 在本机实验过：A 持有锁时 B 加锁失败；杀掉 A 后，C 立即加锁成功。
 - 锁按数据目录加，换一个数据目录就可以再起一个后端，测试就靠这一点并行。
-- Node 24 加载 `node:sqlite` 时会打印实验性功能警告，后端启动时不应出现这条警告。第 1 步实测：bin 文件的 shebang 带 `--disable-warning=ExperimentalWarning`，在 Windows 的 `npm link` 命令包装下是否生效；不生效就在代码里只过滤这一条警告。
+- Node 24 加载 `node:sqlite` 时会打印实验性功能警告，通过 `tga` 命令启动时不应出现这条警告。`src/main.ts` 第一行写成 `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`。2026-12-05 实测：`npm link` 在 Windows 上生成的 tga.cmd、tga.ps1 和 sh 包装都带上了这个参数，加上后警告不再出现。直接用 `node src/main.ts` 运行时不经过这一行，会看到这条警告，不影响结果；测试在子进程里启动后端时，同样加上这个参数。
 
 ### 6.4 令牌
 

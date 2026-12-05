@@ -98,3 +98,10 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 还没有对话时用的默认模型，从 models.json 的第一个厂商里取：内置厂商（只写了密钥）取 pi-ai 内置目录里这个厂商的第一个对话模型，其他厂商取它 models 列表的第一项。这一条补全 2026-12-03"模型配置"里"用文件里的第一个模型"的说法，因为内置厂商在 models.json 里不列模型。
 
 理由：本机没有装 WSL，阶段 A 只在开发者自己的电脑上运行，bash 工具在 Windows 上用 Git Bash；上云后跑在 Linux 上，所以上云前补一次完整验证。pi-tui 是 pi 系列的终端界面库，已有 Markdown 渲染、输入框和东亚文字宽度处理，不必自己实现。默认模型只在创建第一个对话时用到，之后由 A-3 的 /model 切换，用内置目录的顺序就够了，不必为此新增配置文件。细节见 docs/phases/phase-a-1.md。
+
+## 2026-12-05 ws 统一用修复了漏洞的 8.23.1
+
+- chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.21.0 有高危漏洞 GHSA-37g9-w4hg-h9qr：对端不停发 ping、却不读回应时，可以耗尽内存。8.23.x 已修复。
+- TGA 用 ws 8.23.1，并在 package.json 里写 `"overrides": { "ws": "$ws" }`，让整棵依赖树（包括 chord，以及 pi-ai 依赖的 openai、@google/genai）都用这一个版本。
+
+理由：TGA 的网关直接用 ws 收发所有消息，应该用修复过的版本。pi-durable 不用 ws，chord 只在 TGA 不用的 next-node HTTP 模块里用它；8.23.1 和 8.21.0 同属 ws 8，替换的风险很小。

@@ -1,0 +1,35 @@
+{
+	"name": "tgagent",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"bin": {
+		"tga": "src/main.ts"
+	},
+	"engines": {
+		"node": ">=24"
+	},
+	"scripts": {
+		"check": "tsc",
+		"lint": "biome check",
+		"test": "vitest run"
+	},
+	"dependencies": {
+		"@earendil-works/chord": "1.5.0",
+		"@earendil-works/pi-ai": "1.5.0",
+		"@earendil-works/pi-durable": "1.5.0",
+		"@earendil-works/pi-schema": "1.5.0",
+		"@earendil-works/pi-tui": "1.5.0",
+		"ws": "8.23.1"
+	},
+	"overrides": {
+		"ws": "$ws"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.3.5",
+		"@types/node": "24.19.4",
+		"@types/ws": "8.18.2",
+		"typescript": "7.0.2",
+		"vitest": "4.1.12"
+	}
+}
