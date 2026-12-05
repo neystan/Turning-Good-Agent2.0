@@ -79,3 +79,14 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 阶段 A 在本地运行的，就是将来上云的同一个后端和同一套协议。
 
 理由：放在一个进程里，派发和记录可以在一次提交中完成，不用自己设计进程间协议（pi-durable 一个存储只能由一个进程持有）；watch 是 pi-durable 为远程客户端设计的同步方式；普通服务器能运行 bash 等工具，也能继续用 1.5.0。详见 docs/research/cloud-architecture.md。
+
+## 2026-12-05 开发语言、工具链和包名
+
+- 用 TypeScript 开发，直接用 Node 运行 `.ts` 源码，不设构建步骤；tsc 只做类型检查。因此只用擦除类型后就是合法 JavaScript 的语法（不用 `enum`、`namespace`、构造函数参数属性），导入时写 `.ts` 后缀，tsconfig 打开 `erasableSyntaxOnly`。
+- 本地和云端都用 Node 24。
+- 包管理用 npm，TypeScript 用 7.0.2，测试用 vitest，代码检查和格式化用 biome。
+- 所有依赖写精确版本，不用 `^`；pi 系列依赖固定 1.5.0。
+- 包名 `tgagent`，`package.json` 设 `"private": true`，不发布到 npm。Node 不处理 `node_modules` 里的 `.ts` 文件，所以只从源码目录运行。
+- 只有一个包，`src/` 下分 `server/`（后端）、`cli/`（客户端）、`protocol/`（前后端共用的消息格式）。
+
+理由：和 pi 仓库用的工具一致，遇到问题可以对照它的配置；本机 Node 24 不加参数就能运行 `.ts` 文件，少一个构建步骤和一份构建产物；上游接口经常不兼容，固定版本可以避免意外升级；一个包最简单，三块分开，以后要拆包也容易。
