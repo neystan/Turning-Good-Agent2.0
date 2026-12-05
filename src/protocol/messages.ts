@@ -1,0 +1,122 @@
+// 前后端之间的消息格式（阶段 A-1 文档第 7 节），两端共用。
+// CLI 发来的请求用 pi-schema 描述，后端用 parseRequest() 校验；后端发出的回应和推送只用类型描述，
+// 内容是 pi-durable 自己的类型，运行时不依赖 pi-durable。
+import type { Op } from "@earendil-works/chord/delta";
+import type { ConversationView, Cursor, EntryRecord, WatchEnd } from "@earendil-works/pi-durable";
+import {
+	compile,
+	int,
+	lit,
+	map,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+	union,
+	unknown,
+	type ValidationError,
+} from "@earendil-works/pi-schema";
+
+/** 对话编号和条目编号：正整数。 */
+const PositiveId = int({ minimum: 1 });
+/** 请求编号、requestId 和消息文字：非空字符串。 */
+const NonEmpty = str({ minLength: 1 });
+
+const WatchRequest = obj({ type: lit("watch"), id: NonEmpty, conversationId: PositiveId, from: opt(PositiveId) });
+const UnwatchRequest = obj({ type: lit("unwatch"), id: NonEmpty, conversationId: PositiveId });
+const SubmitRequest = obj({
+	type: lit("submit"),
+	id: NonEmpty,
+	conversationId: PositiveId,
+	requestId: NonEmpty,
+	text: NonEmpty,
+	whenBusy: opt(oneOf(["steer", "followUp"])),
+});
+const AbortRequest = obj({ type: lit("abort"), id: NonEmpty, conversationId: PositiveId });
+const EntriesRequest = obj({
+	type: lit("entries"),
+	id: NonEmpty,
+	conversationId: PositiveId,
+	query: obj({
+		minEntryId: opt(PositiveId),
+		maxEntryId: opt(PositiveId),
+		order: opt(oneOf(["ascending", "descending"])),
+	}),
+	limit: int({ minimum: 1, maximum: 200 }),
+	cursor: opt(map(unknown())),
+});
+
+const RequestSchema = union([WatchRequest, UnwatchRequest, SubmitRequest, AbortRequest, EntriesRequest]);
+const requestValidator = compile(RequestSchema);
+
+/** CLI 发给后端的请求。 */
+export type Request = Static<typeof RequestSchema>;
+export type RequestType = Request["type"];
+
+/** 各种请求成功时，回应里 value 的内容。 */
+export type ResultValue = {
+	watch: null;
+	unwatch: null;
+	submit: { submissionId: number };
+	abort: null;
+	entries: { items: EntryRecord[]; next?: Cursor };
+};
+
+export type ErrorCode = "bad_request" | "not_found" | "already_watching" | "not_watching" | "unavailable" | "internal";
+
+/** 后端对一个请求的回应，用 id 和请求配对；拿不到请求编号时 id 为 null。 */
+export type Result =
+	| { type: "result"; id: string | null; ok: true; value: unknown }
+	| { type: "result"; id: string | null; ok: false; error: { code: ErrorCode; message: string } };
+
+/** 订阅结束的原因，就是 pi-durable 的 WatchEnd 的 kind。 */
+export type WatchEndReason = WatchEnd["kind"];
+
+/** 后端主动推送的消息，不对应任何请求。 */
+export type Push =
+	| { type: "watch.value"; conversationId: number; value: ConversationView }
+	| { type: "watch.ops"; conversationId: number; ops: readonly Op[] }
+	| { type: "watch.end"; conversationId: number; reason: WatchEndReason };
+
+/** 后端发给 CLI 的所有消息。 */
+export type ServerMessage = Result | Push;
+
+export type ParsedRequest = { ok: true; request: Request } | { ok: false; id: string | null; message: string };
+
+/** 把收到的一帧文字解析成请求；解析不了时，给出中文原因和能取到的请求编号（取不到为 null）。 */
+export function parseRequest(text: string): ParsedRequest {
+	let value: unknown;
+	try {
+		value = JSON.parse(text);
+	} catch {
+		return { ok: false, id: null, message: "不是合法的 JSON" };
+	}
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return { ok: false, id: null, message: "消息必须是一个 JSON 对象" };
+	}
+	if (requestValidator.check(value)) return { ok: true, request: value };
+	const { id } = value as { id?: unknown };
+	return {
+		ok: false,
+		id: typeof id === "string" && id !== "" ? id : null,
+		message: requestValidator.errors(value).map(describeError).join("；"),
+	};
+}
+
+/** pi-schema 报错的 keyword 对应的中文原因；没列出的沿用它的英文说明。 */
+const KEYWORD_TEXT: Readonly<Record<string, string>> = {
+	required: "缺少这个字段",
+	additionalProperties: "不认识的字段",
+	type: "类型不对",
+	minimum: "超出允许的范围",
+	maximum: "超出允许的范围",
+	minLength: "不能为空",
+	enum: "取值不对",
+	anyOf: "不认识的消息种类",
+};
+
+/** 把一条校验错误写成"字段位置：原因"。只说位置和原因，不带字段的值，避免把消息内容写进回应。 */
+function describeError(error: ValidationError): string {
+	return `${error.path}：${KEYWORD_TEXT[error.keyword] ?? error.message}`;
+}

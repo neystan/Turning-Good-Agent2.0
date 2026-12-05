@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { parseRequest } from "../src/protocol/messages.ts";
+
+/** 把一个值转成一帧文字再解析，模拟网关收到的消息。 */
+function parse(value: unknown) {
+	return parseRequest(JSON.stringify(value));
+}
+
+describe("parseRequest：合法的请求", () => {
+	const valid = [
+		{ type: "watch", id: "1", conversationId: 1 },
+		{ type: "watch", id: "2", conversationId: 1, from: 57 },
+		{ type: "unwatch", id: "3", conversationId: 1 },
+		{ type: "submit", id: "4", conversationId: 1, requestId: "r-1", text: "你好" },
+		{ type: "submit", id: "5", conversationId: 1, requestId: "r-2", text: "你好", whenBusy: "followUp" },
+		{ type: "abort", id: "6", conversationId: 1 },
+		{ type: "entries", id: "7", conversationId: 1, query: {}, limit: 50 },
+		{
+			type: "entries",
+			id: "8",
+			conversationId: 1,
+			query: { minEntryId: 2, maxEntryId: 99, order: "ascending" },
+			limit: 200,
+			cursor: { after: 10 },
+		},
+	];
+
+	it.each(valid)("$type（请求编号 $id）通过校验", (request) => {
+		expect(parse(request)).toEqual({ ok: true, request });
+	});
+});
+
+describe("parseRequest：被拒绝的请求", () => {
+	it("不是 JSON：取不到请求编号", () => {
+		expect(parseRequest("{oops")).toEqual({ ok: false, id: null, message: "不是合法的 JSON" });
+	});
+
+	it("不是 JSON 对象：取不到请求编号", () => {
+		for (const text of ["[1,2]", "null", "42", '"watch"']) {
+			expect(parseRequest(text)).toEqual({ ok: false, id: null, message: "消息必须是一个 JSON 对象" });
+		}
+	});
+
+	const entries = { type: "entries", id: "9", conversationId: 1, query: {}, limit: 50 };
+	const submit = { type: "submit", id: "9", conversationId: 1, requestId: "r", text: "你好" };
+	const rejected: [string, object, string][] = [
+		["不认识的种类", { type: "delete", id: "9", conversationId: 1 }, "/type：不认识的消息种类"],
+		["没有种类", { id: "9", conversationId: 1 }, "/type：不认识的消息种类"],
+		["缺字段", { type: "submit", id: "9", conversationId: 1, requestId: "r" }, "/text：缺少这个字段"],
+		["多余字段", { type: "watch", id: "9", conversationId: 1, extra: true }, "/extra：不认识的字段"],
+		["类型不对", { type: "watch", id: "9", conversationId: "1" }, "/conversationId：类型不对"],
+		["对话编号为 0", { type: "abort", id: "9", conversationId: 0 }, "/conversationId：超出允许的范围"],
+		["条目编号为负数", { type: "watch", id: "9", conversationId: 1, from: -3 }, "/from：超出允许的范围"],
+		["limit 为 0", { ...entries, limit: 0 }, "/limit：超出允许的范围"],
+		["limit 为 201", { ...entries, limit: 201 }, "/limit：超出允许的范围"],
+		["limit 是小数", { ...entries, limit: 1.5 }, "/limit：类型不对"],
+		["消息文字为空", { ...submit, text: "" }, "/text：不能为空"],
+		["whenBusy 取值不对", { ...submit, whenBusy: "reject" }, "/whenBusy：取值不对"],
+		["query 里有多余字段", { ...entries, query: { limit: 5 } }, "/query/limit：不认识的字段"],
+		["order 取值不对", { ...entries, query: { order: "newest" } }, "/query/order：取值不对"],
+		["cursor 不是对象", { ...entries, cursor: "abc" }, "/cursor：类型不对"],
+	];
+
+	it.each(rejected)("%s：回 bad_request 的原因，并带上请求编号", (_name, value, message) => {
+		expect(parse(value)).toEqual({ ok: false, id: "9", message });
+	});
+
+	it("请求编号缺失、为空或不是字符串时，回应里的编号为 null", () => {
+		expect(parse({ type: "watch", conversationId: 1 })).toEqual({
+			ok: false,
+			id: null,
+			message: "/id：缺少这个字段",
+		});
+		expect(parse({ type: "watch", id: "", conversationId: 1 })).toEqual({
+			ok: false,
+			id: null,
+			message: "/id：不能为空",
+		});
+		expect(parse({ type: "watch", id: 7, conversationId: 1 })).toEqual({
+			ok: false,
+			id: null,
+			message: "/id：类型不对",
+		});
+	});
+
+	it("同时有几处错误时一起报出", () => {
+		const result = parse({ type: "submit", id: "9", conversationId: 0, requestId: "r" });
+		expect(result.ok).toBe(false);
+		if (result.ok) return;
+		expect(result.message).toContain("/conversationId：超出允许的范围");
+		expect(result.message).toContain("/text：缺少这个字段");
+	});
+
+	it("错误原因里不出现消息内容", () => {
+		const content = "这段内容不应出现在错误回应里";
+		const result = parse({ ...submit, text: content, whenBusy: content, extra: content });
+		expect(result.ok).toBe(false);
+		expect(JSON.stringify(result)).not.toContain(content);
+	});
+});

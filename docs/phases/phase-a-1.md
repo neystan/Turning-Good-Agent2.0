@@ -193,7 +193,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 **心跳**：每 30 秒检查一遍所有连接。上一轮的 ping 没有收到 pong，就 `terminate()`；否则标记为"未回应"，再发一次 ping。`ws` 客户端收到 ping 会自动回 pong。
 
-**收到消息**：解析 JSON → 用 `protocol/` 的定义校验 → 交给 `handlers.ts` 对应的函数 → 回 `result`。不是 JSON、拿不到 `id`、`type` 不认识、字段不对，都回 `bad_request`；拿不到 `id` 时，回应里的 `id` 为 `null`。一条坏消息不影响这个连接上的其他请求。
+**收到消息**：用 `protocol/` 的 `parseRequest()` 解析并校验 → 交给 `handlers.ts` 对应的函数 → 回 `result`。不是 JSON、拿不到 `id`、`type` 不认识、字段不对，都回 `bad_request`；拿不到 `id` 时，回应里的 `id` 为 `null`。一条坏消息不影响这个连接上的其他请求。
 
 **推送**：格式见 7.4。watch 的监听函数要等这次推送交给网络（`ws.send` 的回调）之后才返回。在这期间，pi-durable 会把新的变化合并起来，积压超过 1 万个操作就改成一次整体替换。所以客户端很慢时，后端也不会无限堆积。
 
@@ -235,7 +235,9 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
   - 回应：后端 → CLI，`type` 为 `result`，用 `id` 和请求配对；
   - 推送：后端 → CLI，不对应任何请求。
 - 后端不记"当前对话"，每个请求自己带 `conversationId`。
-- 定义写在 `src/protocol/messages.ts`，用 pi-schema 描述，用 `Static` 导出类型，两端共用。后端校验收到的每条消息；CLI 只按 `type` 分发后端发来的消息，不做完整校验（两端出自同一份代码）。
+- 定义写在 `src/protocol/messages.ts`，两端共用：
+  - 请求用 pi-schema 描述，用 `Static` 导出类型。后端用 `parseRequest()` 解析并校验收到的每一帧。
+  - 回应和推送只用 TypeScript 类型描述，不在运行时校验。它们的内容是 pi-durable 自己的类型（对话视图、条目、chord 的增量操作），用 `import type` 引入。CLI 只按 `type` 分发后端发来的消息（两端出自同一份代码）。
 - A-1 不做版本协商，不压缩增量（不用 chord 的线路编码）。
 
 ### 7.2 请求
@@ -310,7 +312,7 @@ type Push =
 | `unavailable` | 后端正在关闭 |
 | `internal` | 其他错误，详情只写后端日志 |
 
-`message` 是给人看的中文说明，不含令牌、密钥和对话内容。
+`message` 是给人看的中文说明，不含令牌、密钥和对话内容。校验失败时写成"字段位置：原因"，例如"/text：缺少这个字段"，几处错误用"；"隔开，只说位置和原因，不带字段的值。
 
 ### 7.6 顺序与边界
 
