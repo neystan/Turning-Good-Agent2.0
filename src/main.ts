@@ -19,7 +19,7 @@ function main(args: readonly string[]): number {
 		return 0;
 	}
 	if (command === "serve" || command === "cli") {
-		// serve 在 A-1 第 3 步实现，cli 在第 6 步实现。
+		// serve 在 A-1 第 4 步接上，cli 在第 6 步实现。
 		process.stderr.write(`tga ${command} 还没有实现。\n`);
 		return 1;
 	}

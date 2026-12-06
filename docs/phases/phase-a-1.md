@@ -1,6 +1,6 @@
 # 阶段 A-1：最小闭环
 
-状态：待实施。本文的问题已和开发者讨论完（2026-12-05），是 A-1 的开发依据。A-1 完成后，本文按 AGENTS.md 归档到 `docs/phases/done/`，此后以 `docs/SPEC.md` 和 `docs/ARCHITECTURE.md` 为准。
+状态：实施中，进度见 [STATUS.md](../STATUS.md)。本文的问题已和开发者讨论完（2026-12-05），是 A-1 的开发依据。A-1 完成后，本文按 AGENTS.md 归档到 `docs/phases/done/`，此后以 `docs/SPEC.md` 和 `docs/ARCHITECTURE.md` 为准。
 
 ## 1. 目标
 
@@ -40,7 +40,7 @@ A-1 只打通"后端常驻 → 协议 → CLI"这条链路，A-2 到 A-6 都在�
 ├─ .gitattributes      文本文件统一用 LF（本机 git 检出时会转成 CRLF，biome 要求 LF）
 ├─ tsconfig.json       选项照 pi 的 tsconfig.base.json，加 noEmit，只检查 src/、test/ 和 vitest.config.ts
 ├─ biome.json          规则和格式照 pi；用 "!!pi" 跳过 pi/，否则会扫到 pi/biome.json 而报错
-├─ vitest.config.ts    只跑 test/ 下的测试
+├─ vitest.config.ts    只跑 test/ 下的测试；测试进程关掉 node:sqlite 的实验性警告
 ├─ .gitignore          *.html、node_modules/
 ├─ src/
 │  ├─ main.ts          tga 入口：serve → server/serve.ts；cli → cli/cli.ts；没有子命令或 --help 显示帮助；
@@ -49,6 +49,7 @@ A-1 只打通"后端常驻 → 协议 → CLI"这条链路，A-2 到 A-6 都在�
 │  │  └─ messages.ts   各种消息的定义（pi-schema）和错误码
 │  ├─ server/
 │  │  ├─ serve.ts      tga serve：解析参数，按顺序启动，收到退出信号时关闭
+│  │  ├─ startup-error.ts  预料之中的启动失败（StartupError）：只打印说明，不打印调用栈
 │  │  ├─ data-dir.ts   数据目录、单实例锁、令牌
 │  │  ├─ models.ts     读取并校验 models.json，构建 pi-ai 的 Models，算出默认模型
 │  │  ├─ harness.ts    打开 SQLite 存储和 Harness，确保根对话存在
@@ -115,7 +116,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 `tga serve [--data <目录>] [--port <端口>]`：数据目录默认 `~/.tgagent/server`，端口默认 7420，只监听 127.0.0.1。
 
-`serve.ts` 导出一个启动函数（例如 `startServer({ dataDir, port, models? })`），`tga serve` 和测试都用它。测试可以直接传入假模型，跳过 models.json；`port` 传 0 时由系统分配。函数返回实际端口和关闭方法。
+`serve.ts` 导出一个启动函数（例如 `startServer({ dataDir, port, models? })`），`tga serve` 和测试都用它。测试可以通过 `models` 直接传入假模型和默认模型，跳过 models.json；`port` 传 0 时由系统分配。函数返回实际端口和关闭方法，关闭方法可以重复调用。
 
 ### 6.2 启动顺序
 
@@ -134,11 +135,13 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 - 用 `node:sqlite` 打开 `<数据目录>/server.lock`，执行 `PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;`，一直持有到进程退出。另一个进程再加锁会报 `database is locked`。
 - 进程被强行结束时，操作系统立即释放这个锁。2026-12-05 在本机实验过：A 持有锁时 B 加锁失败；杀掉 A 后，C 立即加锁成功。
 - 锁按数据目录加，换一个数据目录就可以再起一个后端，测试就靠这一点并行。
-- Node 24 加载 `node:sqlite` 时会打印实验性功能警告，通过 `tga` 命令启动时不应出现这条警告。`src/main.ts` 第一行写成 `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`。2026-12-05 实测：`npm link` 在 Windows 上生成的 tga.cmd、tga.ps1 和 sh 包装都带上了这个参数，加上后警告不再出现。直接用 `node src/main.ts` 运行时不经过这一行，会看到这条警告，不影响结果；测试在子进程里启动后端时，同样加上这个参数。
+- 加锁的连接由 `data-dir.ts` 一直持有到释放。node:sqlite 的连接被垃圾回收时会自动关闭，锁随之丢失（2026-12-05 实测），所以不能只靠调用方保留着关闭方法。
+- 加锁失败（SQLite 返回 SQLITE_BUSY）时报 `StartupError`；其他错误照原样抛出。
+- Node 24 加载 `node:sqlite` 时会打印实验性功能警告，通过 `tga` 命令启动时不应出现这条警告。`src/main.ts` 第一行写成 `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`。2026-12-05 实测：`npm link` 在 Windows 上生成的 tga.cmd、tga.ps1 和 sh 包装都带上了这个参数，加上后警告不再出现。直接用 `node src/main.ts` 运行时不经过这一行，会看到这条警告，不影响结果；测试在子进程里启动后端时，同样加上这个参数，vitest 的测试进程通过 `vitest.config.ts` 的 `execArgv` 加上。
 
 ### 6.4 令牌
 
-- `<数据目录>/token` 不存在时，生成 32 字节随机数（`crypto.randomBytes(32).toString("base64url")`）写入。文件内容就是令牌，读取时去掉首尾空白。
+- `<数据目录>/token` 不存在或去掉空白后为空时，生成 32 字节随机数（`crypto.randomBytes(32).toString("base64url")`）写入。文件内容就是令牌，读取时去掉首尾空白。
 - 握手时按顺序检查：
   1. 请求头带 `Origin`（说明是浏览器里的网页发起的）→ 回 403，关闭。
   2. 没有 `Authorization: Bearer <令牌>`，或令牌不对 → 回 401，关闭。
@@ -168,14 +171,20 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 - `providers` 至少有一个厂商，键就是厂商 ID。
 - 厂商 ID 是 pi-ai 1.5.0 的内置厂商时，只能写 `apiKey`。
 - 其他厂商：`baseUrl`、`apiKey`、`models` 必填；`api` 可省略，默认 `openai-completions`。A-1 只支持 `openai-completions`，其他值拒绝启动。
-- `models` 的每一项：`id` 必填；`name`、`reasoning`、`input`、`contextWindow`、`maxTokens` 可选，默认依次为同 `id`、`false`、`["text"]`、128000、16384。实现时对照 pi 官方 models.json 文档核对这些默认值，不一致以官方为准。
+- `models` 的每一项：`id` 必填；`name`、`reasoning`、`input`（`text`、`image`）、`contextWindow`、`maxTokens` 可选，默认依次为同 `id`、`false`、`["text"]`、128000、16384，费用记为 0。这些默认值已对照 pi-coding-agent 1.5.0 的 `docs/models-configuration.md` 和 `dist/core/provider-composer.js` 核对一致。`contextWindow`、`maxTokens` 必须是正整数（pi 官方允许任意正数，token 数只会是整数）。
 - `apiKey` 必须是非空字符串，按字面使用。不读环境变量，也不支持 pi 官方的"环境变量名"和"!命令"写法。
 - 构建 `Models`：
   - 所有密钥放进 pi-ai 的 `InMemoryCredentialStore`，按厂商 ID 存为 `{ type: "api_key", key }`，再用 `createModels({ credentials })` 创建。存了凭据的厂商不会再去读环境变量。
   - 内置厂商：从 `builtinProviders()`（`@earendil-works/pi-ai/providers/all`）里取出对应的厂商注册。
   - 其他厂商：用 `createProvider()` 注册，接口实现用 `openAICompletionsApi()`（`@earendil-works/pi-ai/api/openai-completions.lazy`）；认证用 `envApiKeyAuth`，环境变量列表留空，这样只从凭据存储取密钥。
   - 只注册 models.json 里出现的厂商。
-- 默认模型（只在第一次创建根对话时用）：按文件顺序取第一个厂商。其他厂商取它 `models` 的第一项；内置厂商取 pi-ai 内置目录里这个厂商的第一个对话模型（`models.getModels(厂商ID)[0]`，DeepSeek 目前是 `deepseek-flash`）。
+- 默认模型（只在第一次创建根对话时用）：按文件顺序取第一个厂商。其他厂商取它 `models` 的第一项；内置厂商取 pi-ai 内置目录里这个厂商的第一个对话模型（`models.getModels(厂商ID)[0]`，DeepSeek 目前是 `deepseek-flash`）。排在第一个的内置厂商在目录里没有对话模型时（比如 radius），拒绝启动。
+- 报错（`StartupError`）：
+  - 第一行是"models.json 有问题：<文件路径>"；
+  - 然后每个问题一行，写成"字段位置：原因"，例如"/providers/deepseek/baseUrl：内置厂商只能写 apiKey"，所有厂商的问题一次报出；
+  - 最后附上支持的字段和正确格式的例子。
+  - 和 7.5 一样只说位置和原因，不带字段的值。JSON 语法错误只给行号和列号，不带 `JSON.parse` 的原文，因为原文可能带着出错位置附近的密钥。
+- 开头带 BOM 的文件也接受（Windows 上有些编辑器会这样保存 UTF-8）。
 - A-1 只在启动时读一次 models.json，改了要重启后端才生效（热加载在 A-3）。
 - 需要额外设置的内置厂商（Azure、Bedrock、Vertex 等）A-1 不支持；不做各厂商的兼容性测试。
 
@@ -434,8 +443,8 @@ type Push =
 |---|---|---|---|
 | 1 | 项目骨架：package.json、tsconfig、biome、vitest、.gitignore 加上 `node_modules/`；`main.ts` 能显示帮助 | tsc、biome、vitest 通过（放一个检查帮助输出的测试）；在 Windows 上 `npm link` 后运行 `tga`，能看到帮助；实测 6.3 的警告开关 | 依赖装好、版本精确；`tga` 命令可用 |
 | 2 | 协议：`protocol/messages.ts` 定义全部消息和错误码 | 测试：每种合法消息通过；缺字段、类型不对、多余字段、`limit` 越界都被拒绝 | 7.2 到 7.5 全部有定义和测试 |
-| 3 | 后端启动：`data-dir.ts`、`models.ts`、`harness.ts`、`serve.ts`（先不监听） | 第 1、9 条；models.json 解析和默认模型规则的单元测试；根对话用默认模型创建 | 6.2 的第 1 到 6 步可用 |
-| 4 | 网关与处理函数：`gateway.ts`、`handlers.ts` | 第 2、3、4、5、8、10 条（用测试客户端代替 CLI） | 用测试客户端能完成一次完整对话 |
+| 3 | 后端启动：`startup-error.ts`、`data-dir.ts`、`models.ts`、`harness.ts`，`serve.ts` 的 `startServer()`（先不监听，也不接 `tga serve` 命令） | 第 1 条；第 9 条在 `startServer()` 这一层验证；models.json 解析和默认模型规则的单元测试；根对话用默认模型创建 | 6.2 的第 1 到 6 步可用 |
+| 4 | 网关与处理函数：`gateway.ts`、`handlers.ts`；接上 `tga serve` 命令：`--data`（默认 `~/.tgagent/server`）、`--port`、启动信息、6.8 的关闭 | 第 2、3、4、5、8、10 条（用测试客户端代替 CLI）；第 9 条从命令行再验证一遍（只打印说明，不打印调用栈，没有密钥） | 用测试客户端能完成一次完整对话；`tga serve` 可用 |
 | 5 | CLI 的连接与同步：`config.ts`、`connection.ts` | 第 6、7 条；令牌复制、重连间隔、重发顺序的测试 | 不带界面也能稳定收发和恢复 |
 | 6 | CLI 界面：`ui/app.ts`、`ui/render.ts`、`cli.ts` | `render.ts` 的条目对应测试；第 11 到 14 条（开发者手动） | 开发者手动验证通过 |
 | 7 | 收尾 | 第 15 条；写 `docs/SPEC.md`、`docs/ARCHITECTURE.md`；更新 STATUS；本文移到 `docs/phases/done/` 并在开头注明完成日期，本机的 `phase-a-1.html`（不进仓库）一起移过去 | 第 13 节全部满足 |
