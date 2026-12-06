@@ -94,6 +94,8 @@ describe("loadCliConfig", () => {
 			{ server: "http://127.0.0.1:7420", currentConversation: 1 },
 			"/server：必须以 ws:// 或 wss:// 开头",
 		],
+		["server 不是完整的地址", { server: "ws://", currentConversation: 1 }, "/server：不是合法的地址"],
+		["server 带着 #", { server: "ws://127.0.0.1:7420/#a", currentConversation: 1 }, "/server：不是合法的地址"],
 		["令牌为空", { server: "ws://127.0.0.1:7420", token: "", currentConversation: 1 }, "/token：不能为空"],
 		[
 			"当前对话不是正整数",

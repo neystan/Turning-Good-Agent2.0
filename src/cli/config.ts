@@ -83,7 +83,13 @@ async function readConfig(path: string): Promise<CliConfig | undefined> {
 		throw configError(path, ["文件内容必须是一个 JSON 对象"]);
 	}
 	if (!configValidator.check(value)) throw configError(path, configValidator.errors(value).map(describe));
+	if (!isValidServer(value.server)) throw configError(path, ["/server：不是合法的地址"]);
 	return value;
+}
+
+/** 后端地址能否用来连接：能解析成地址，并且不带 #（ws 不接受带片段的地址）。开头是否为 ws:// 或 wss:// 已由校验规则检查。 */
+function isValidServer(server: string): boolean {
+	return URL.canParse(server) && new URL(server).hash === "";
 }
 
 /** 读取本机后端的令牌，去掉首尾空白；文件不存在或为空时返回 undefined。 */

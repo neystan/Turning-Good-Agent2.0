@@ -376,6 +376,20 @@ describe("发送", () => {
 		expect(userTexts(view)).toEqual(["第一条", "第二条", "第三条"]);
 	}, 30_000);
 
+	it("关闭连接时后端没有回应：最多等 1 秒左右就断开", async () => {
+		const { server } = await startTestServer();
+		const proxy = await startTcpProxy(server.port);
+		const probe = openProbe({ url: urlOf(proxy.port), token: server.token, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		// 后端卡住：关闭帧送不到后端，后端也传不回任何东西。
+		proxy.blockUpstream(true);
+		proxy.blockDownstream(true);
+		const started = performance.now();
+		await probe.connection.close();
+		expect(performance.now() - started).toBeLessThan(3000);
+	});
+
 	it("中止：连着时让回答停下，对话回到空闲；没连上时提示无法中止", async () => {
 		const { server, faux } = await startTestServer({ tokensPerSecond: 20 });
 		faux.setResponses([fauxAssistantMessage("这个回答很长，会被中途停下。".repeat(40))]);

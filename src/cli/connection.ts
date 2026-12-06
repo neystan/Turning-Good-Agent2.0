@@ -4,11 +4,13 @@ import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import { ConversationTranscript, type ConversationView, type TranscriptView } from "@earendil-works/pi-durable";
-import { WebSocket } from "ws";
+import { type ClientOptions, WebSocket } from "ws";
 import type { RequestBody, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
 
 /** 超过这么久没收到后端的 ping，就当作断线。后端每 30 秒 ping 一次。 */
 const HEARTBEAT_TIMEOUT_MS = 45_000;
+/** 主动断开时等后端回应关闭的最长时间，超时就直接断开，退出不会因为后端没回应而卡住（ws 默认等 30 秒）。 */
+const CLOSE_TIMEOUT_MS = 1000;
 /** 重连间隔的上限。 */
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const REJECTED_TEXT = "令牌被拒绝：删掉 cli/config.json 里的 token，再重新打开 tga cli";
@@ -100,7 +102,12 @@ export function openConnection(options: ConnectionOptions): Connection {
 
 	/** 建立一次连接。连接关闭后，除非已经 close() 或令牌被拒绝，按重连间隔再来一次。 */
 	function connect(): void {
-		const current = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
+		// ws 8.23 支持 closeTimeout，@types/ws 8.18 还没有这个字段，所以先放进一个变量再传。
+		const wsOptions: ClientOptions & { closeTimeout: number } = {
+			headers: { Authorization: `Bearer ${token}` },
+			closeTimeout: CLOSE_TIMEOUT_MS,
+		};
+		const current = new WebSocket(url, wsOptions);
 		socket = current;
 		// 握手卡住也算断线，所以从发起连接就开始计时。
 		resetHeartbeat(current);
