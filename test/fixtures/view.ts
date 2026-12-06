@@ -1,5 +1,5 @@
 // 测试用：从 pi-durable 的对话视图里读出要检查的内容。
-import type { ConversationView, EntryRecord } from "@earendil-works/pi-durable";
+import type { ConversationView, EntryRecord, TranscriptView } from "@earendil-works/pi-durable";
 
 type Block = { type: string; text?: string };
 type MessageJson = { role: string; content: string | Block[]; stopReason?: string };
@@ -57,4 +57,11 @@ export function isIdle(view: ConversationView | undefined): boolean {
 export function inboxIds(view: ConversationView | undefined): number[] {
 	const inbox = view?.docs["pi.inbox"] as { items?: { id: number }[] } | undefined;
 	return inbox?.items?.map((item) => item.id) ?? [];
+}
+
+/** 把 ConversationTranscript 给出的视图（CLI 的连接层用它）换成 watch 视图的形状，全部条目放进 entries，好用上面的函数检查。 */
+export function flatten(view: TranscriptView | undefined): ConversationView | undefined {
+	if (view === undefined) return undefined;
+	const entries = view.items.flatMap((item) => (item.kind === "entry" ? [item.entry] : []));
+	return { conversation: view.conversation, docs: view.docs, entries };
 }

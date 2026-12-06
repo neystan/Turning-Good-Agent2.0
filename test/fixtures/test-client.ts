@@ -2,10 +2,7 @@
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { type ClientOptions, WebSocket } from "ws";
-import type { Request, Result, ServerMessage } from "../../src/protocol/messages.ts";
-
-/** 去掉 id 的请求：id 由客户端自动编号。 */
-export type RequestBody = Request extends infer R ? (R extends Request ? Omit<R, "id"> : never) : never;
+import type { RequestBody, Result, ServerMessage } from "../../src/protocol/messages.ts";
 
 export type TestClient = {
 	readonly socket: WebSocket;

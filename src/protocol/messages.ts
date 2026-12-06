@@ -53,6 +53,8 @@ const requestValidator = compile(RequestSchema);
 /** CLI 发给后端的请求。 */
 export type Request = Static<typeof RequestSchema>;
 export type RequestType = Request["type"];
+/** 去掉 id 的请求：id 由发送方在发出时编号。 */
+export type RequestBody = Request extends infer R ? (R extends Request ? Omit<R, "id"> : never) : never;
 
 /** 各种请求成功时，回应里 value 的内容。 */
 export type ResultValue = {

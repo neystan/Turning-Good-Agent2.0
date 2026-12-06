@@ -1,17 +1,16 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acquireLock } from "../src/server/data-dir.ts";
 import { type Server, startServer } from "../src/server/serve.ts";
 import { StartupError } from "../src/server/startup-error.ts";
+import { type ChildServer, killChild, spawnServer } from "./fixtures/child-server.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
 
-const FIXTURE = fileURLToPath(new URL("./fixtures/start-server.ts", import.meta.url));
 // 虚构的密钥。
 const KEY = "sk-test-key-in-file";
 
@@ -29,6 +28,13 @@ afterEach(async () => {
 	await Promise.all(children.splice(0).map(killChild));
 	await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
 });
+
+/** 在子进程里启动后端，并登记到测试结束时强行结束。 */
+async function spawnChild(dir: string): Promise<ChildServer> {
+	const spawned = await spawnServer(dir);
+	children.push(spawned.child);
+	return spawned;
+}
 
 /** 启动一个后端，并登记到测试结束时关闭。 */
 async function start(options: Parameters<typeof startServer>[0]): Promise<Server> {
@@ -115,48 +121,18 @@ describe("startServer：models.json 有问题时拒绝启动（完成标准第 9
 });
 
 describe("单实例（完成标准第 1 条）", () => {
-	// 子进程带 --expose-gc 启动，夹具在报告就绪前做垃圾回收，顺带确认锁不会因为没人引用而丢失。
+	// 夹具在报告就绪前做垃圾回收，顺带确认锁不会因为没人引用而丢失。
 	it("同一个数据目录起第二个后端会失败；第一个被强行结束后，能立刻重新启动", async () => {
-		const a = await spawnServer(dataDir);
-		expect(a.ready).toBe(true);
+		const a = await spawnChild(dataDir);
+		expect(a.port).toBeDefined();
 
-		const b = await spawnServer(dataDir);
-		expect(b.ready).toBe(false);
+		const b = await spawnChild(dataDir);
+		expect(b.port).toBeUndefined();
 		expect(b.exitCode).toBe(1);
 		expect(b.stderr).toContain(`另一个后端正在使用这个数据目录：${dataDir}`);
 
 		await killChild(a.child);
-		const c = await spawnServer(dataDir);
-		expect(c.ready).toBe(true);
+		const c = await spawnChild(dataDir);
+		expect(c.port).toBeDefined();
 	}, 60_000);
 });
-
-type Spawned = { child: ChildProcess; ready: boolean; exitCode: number | null; stderr: string };
-
-/** 在子进程里启动后端，等到它打印 ready，或者退出。 */
-function spawnServer(dir: string): Promise<Spawned> {
-	const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "--expose-gc", FIXTURE, dir]);
-	children.push(child);
-	let stdout = "";
-	let stderr = "";
-	return new Promise((resolve, reject) => {
-		child.on("error", reject);
-		child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-			stdout += chunk;
-			if (stdout.includes("ready\n")) resolve({ child, ready: true, exitCode: null, stderr });
-		});
-		child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-			stderr += chunk;
-		});
-		child.on("close", (exitCode) => resolve({ child, ready: false, exitCode, stderr }));
-	});
-}
-
-/** 强行结束子进程（Windows 上是 TerminateProcess），等它真正退出。 */
-function killChild(child: ChildProcess): Promise<void> {
-	if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-	return new Promise((resolve) => {
-		child.once("exit", () => resolve());
-		child.kill("SIGKILL");
-	});
-}
