@@ -14,15 +14,20 @@ export type TcpProxy = {
 	blockUpstream(on: boolean): void;
 	/** 打开后，后端发往 CLI 的数据都被丢掉。只能在随后切断连接之前使用，否则数据流会错位。 */
 	blockDownstream(on: boolean): void;
+	/** 打开后，代理不再读后端发来的数据（不丢弃），后端的发送缓冲区会被填满，相当于客户端不读数据。 */
+	stallDownstream(on: boolean): void;
 };
 
 /** 在本机随机端口上启动代理，把连接转发到本机的 targetPort。测试结束时自动关闭。只能在测试函数里调用。 */
 export async function startTcpProxy(targetPort: number): Promise<TcpProxy> {
 	const sockets = new Set<Socket>();
+	/** 连到后端的那一端，暂停读取用。 */
+	const upstreams = new Set<Socket>();
 	let connections = 0;
 	let refusing = false;
 	let upBlocked = false;
 	let downBlocked = false;
+	let downStalled = false;
 
 	const server = createServer((client) => {
 		connections++;
@@ -31,6 +36,9 @@ export async function startTcpProxy(targetPort: number): Promise<TcpProxy> {
 			return;
 		}
 		const upstream = connect(targetPort, "127.0.0.1");
+		upstreams.add(upstream);
+		upstream.on("close", () => upstreams.delete(upstream));
+		if (downStalled) upstream.pause();
 		for (const socket of [client, upstream]) {
 			sockets.add(socket);
 			socket.on("error", () => {});
@@ -73,6 +81,13 @@ export async function startTcpProxy(targetPort: number): Promise<TcpProxy> {
 		},
 		blockDownstream(on) {
 			downBlocked = on;
+		},
+		stallDownstream(on) {
+			downStalled = on;
+			for (const upstream of upstreams) {
+				if (on) upstream.pause();
+				else upstream.resume();
+			}
 		},
 	};
 }

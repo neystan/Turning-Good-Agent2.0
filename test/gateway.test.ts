@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { Result, ServerMessage } from "../src/protocol/messages.ts";
 import { acquireLock } from "../src/server/data-dir.ts";
-import { handshakeStatus, type TestClient } from "./fixtures/test-client.ts";
+import { startTcpProxy } from "./fixtures/tcp-proxy.ts";
+import { connect as connectTo, handshakeStatus, type TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, isIdle } from "./fixtures/view.ts";
 
@@ -203,4 +204,36 @@ describe("关闭（阶段文档第 6.8 节）", () => {
 		await expect(handshakeStatus(server.port, { Authorization: `Bearer ${server.token}` })).rejects.toThrow();
 		acquireLock(dataDir)();
 	});
+
+	it("有客户端不读数据时最多等 5 秒，到时强行断开剩下的连接，关闭照常完成", async () => {
+		// 上下文窗口放大，免得这些大消息触发压缩。
+		const { server, faux, connect } = await startTestServer({ contextWindow: 100_000_000 });
+		faux.setResponses(Array.from({ length: 20 }, () => fauxAssistantMessage("好")));
+		// 20 条约 900 KB 的消息：对话视图约 18 MB，比本机的网络缓冲区大得多。
+		const writer = await connect();
+		const big = "测".repeat(300_000);
+		for (let i = 0; i < 20; i++) {
+			const result = await writer.request({
+				type: "submit",
+				conversationId: 1,
+				requestId: `big-${i}`,
+				text: `${i}${big}`,
+			});
+			expect(result.ok).toBe(true);
+		}
+		// 经代理订阅，代理不读后端发来的数据：watch.value 积在缓冲区里，后端的发送一直交不出去。
+		const proxy = await startTcpProxy(server.port);
+		const stalled = await connectTo(proxy.port, server.token);
+		proxy.stallDownstream(true);
+		stalled.sendRaw(JSON.stringify({ type: "watch", id: "w", conversationId: 1 }));
+		// 后端收到 watch、开始推送只要几毫秒，但客户端这边什么也看不到，只能等一会儿。
+		await sleep(1000);
+
+		const started = Date.now();
+		await server.close();
+		const elapsed = Date.now() - started;
+		// 等满了 5 秒的上限（不到 5 秒说明推送没有卡住，没测到要测的情况），并且没有一直等下去。
+		expect(elapsed).toBeGreaterThanOrEqual(4900);
+		expect(elapsed).toBeLessThan(10_000);
+	}, 30_000);
 });

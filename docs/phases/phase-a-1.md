@@ -230,7 +230,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 1. 停止接受新连接；之后收到的请求回 `unavailable`。
 2. `harness.close(ctx)`：所有 watch 以 `ended` 结束，并推送 `watch.end`。正在进行的模型请求被停下；正常关闭不算崩溃，下次启动时会重新发送这个请求。
-3. 等正在处理的请求回完、`watch.end` 推送完，关闭所有连接（关闭码 1001），释放单实例锁，退出码 0。
+3. 等正在处理的请求回完、`watch.end` 推送完，关闭所有连接（关闭码 1001），释放单实例锁，退出码 0。这一步最多等 5 秒：客户端不读数据时（比如那台电脑睡眠了），发给它的推送一直交不出去，到时强行断开剩下的所有连接。
 
 关闭过程中再按一次 Ctrl+C，立即退出，退出码 1。关闭开始和完成时各打印一行日志（"正在关闭""已关闭"）。
 
@@ -453,7 +453,7 @@ config.json（`cli/config.ts`）：
 - 模型用 pi-ai 的假模型 `fauxProvider`：可以预设回答、设定流式速度（`tokensPerSecond`）和上下文窗口（`contextWindow`），回答也可以写成函数，用来检查发给模型的上下文。
 - 后端测试直接调用 `startServer()`，传入假模型；需要"强行结束进程"的用例（单实例、崩溃重启），由 `test/fixtures/` 里的脚本在子进程中启动后端。
 - 协议测试用 `ws` 写测试客户端（`test/fixtures/test-client.ts`：按请求编号配对回应，用 `applyImmutable` 维护本地视图）；断线重连和后端重启的测试用 `connection.ts` 本身。
-- 断线用 `test/fixtures/tcp-proxy.ts`：CLI 经这个 TCP 代理连后端，代理可以切断连接、拒绝新连接，或者丢掉一个方向的数据，用来模拟"消息到了后端、回应没传回"和"请求没到后端"。强行结束后端用子进程（`test/fixtures/child-server.ts`），重启时传入同一端口和预设的回答。
+- 断线用 `test/fixtures/tcp-proxy.ts`：CLI 经这个 TCP 代理连后端，代理可以切断连接、拒绝新连接，或者丢掉一个方向的数据，用来模拟"消息到了后端、回应没传回"和"请求没到后端"；也可以暂停读取后端发来的数据，模拟客户端不读数据（6.8 的 5 秒上限）。强行结束后端用子进程（`test/fixtures/child-server.ts`），重启时传入同一端口和预设的回答。
 - 压缩用 pi-durable 的默认设置触发：默认保留最近约 2 万 token，历史超过这个量才有可压缩的部分，所以把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
 - 后端的心跳用 vitest 的假定时器（只替换 `setInterval`）把时间快进，不为测试加配置项；不回 pong 的客户端用 `ws` 的 `autoPong: false` 模拟。
 - CLI 的心跳超时和出错的情况用一个简易后端（`ws` 的 `WebSocketServer`，从不 ping，回应可以定制）；心跳配合 vitest 的假定时器（只替换 `setTimeout`、`clearTimeout`）快进时间。

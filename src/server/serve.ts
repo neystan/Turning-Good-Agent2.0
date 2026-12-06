@@ -72,7 +72,8 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 
 /**
  * 生成后端的关闭函数，重复调用时返回同一个结果。顺序：停止接受新连接；关闭 Harness（所有 watch 以 ended 结束，
- * 正在进行的模型请求被停下，下次启动时重新发送）；等 watch.end 推送完，用 1001 关闭所有连接；释放锁。
+ * 正在进行的模型请求被停下，下次启动时重新发送）；等 watch.end 推送完，用 1001 关闭所有连接（最多等 5 秒，
+ * 到时强行断开剩下的连接）；释放锁。
  */
 function closer(harness: Harness, gateway: Gateway, releaseLock: () => void): () => Promise<void> {
 	let closing: Promise<void> | undefined;

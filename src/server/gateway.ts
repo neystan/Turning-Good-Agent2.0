@@ -16,6 +16,11 @@ const HOST = "127.0.0.1";
 const HEARTBEAT_MS = 30_000;
 /** 客户端发来的单条消息的上限，超过时 ws 断开这个连接（关闭码 1009）。 */
 const MAX_PAYLOAD = 1024 * 1024;
+/**
+ * 关闭时，等正在进行的工作做完、连接正常关闭的最长时间。客户端不读数据时（比如那台电脑睡眠了），
+ * 发给它的推送一直交不出去，所以到时强行断开剩下的连接。
+ */
+const CLOSE_WAIT_MS = 5000;
 
 export type GatewayOptions = {
 	readonly harness: Harness;
@@ -31,7 +36,7 @@ export type Gateway = {
 	readonly port: number;
 	/** 关闭的第一步：停止接受新连接，之后收到的请求回 unavailable。 */
 	stopAccepting(): void;
-	/** 关闭的最后一步：等正在处理的请求回完、watch.end 推送完，再用 1001 关闭所有连接。 */
+	/** 关闭的最后一步：等正在处理的请求回完、watch.end 推送完，再用 1001 关闭所有连接；最多等 5 秒，到时强行断开剩下的连接。 */
 	closeConnections(): Promise<void>;
 };
 
@@ -156,13 +161,21 @@ export async function startGateway(options: GatewayOptions): Promise<Gateway> {
 		stopAccepting,
 		async closeConnections() {
 			stopAccepting();
-			// 等处理中的请求回完；Harness 关闭后所有 watch 都已结束，这里也等它们的 watch.end 推送完。
-			while (inflight.size > 0) await Promise.all(inflight);
-			const closed = [...connections].map((connection) => {
-				return new Promise<void>((resolve) => connection.socket.once("close", () => resolve()));
-			});
-			for (const connection of connections) connection.socket.close(1001);
-			await Promise.all(closed);
+			// 到时强行断开剩下的连接：挂起的发送随之结束，下面的等待也就都能完成。
+			const deadline = setTimeout(() => {
+				for (const connection of connections) connection.socket.terminate();
+			}, CLOSE_WAIT_MS);
+			try {
+				// 等处理中的请求回完；Harness 关闭后所有 watch 都已结束，这里也等它们的 watch.end 推送完。
+				while (inflight.size > 0) await Promise.all(inflight);
+				const closed = [...connections].map((connection) => {
+					return new Promise<void>((resolve) => connection.socket.once("close", () => resolve()));
+				});
+				for (const connection of connections) connection.socket.close(1001);
+				await Promise.all(closed);
+			} finally {
+				clearTimeout(deadline);
+			}
 			await serverClosed;
 		},
 	};
