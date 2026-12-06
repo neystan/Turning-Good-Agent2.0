@@ -1,5 +1,5 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
-// tga 命令的入口。第一行的参数用来关掉 node:sqlite 的实验性警告（阶段 A-1 文档第 6.3 节）。
+// tga 命令的入口。第一行的参数用来关掉 node:sqlite 的实验性警告。
 
 const HELP = `用法：tga <命令>
 

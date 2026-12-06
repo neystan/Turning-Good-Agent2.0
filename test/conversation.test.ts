@@ -37,7 +37,7 @@ function isSummaryRequest(messages: readonly ModelMessage[]): boolean {
 	);
 }
 
-describe("连续对话（完成标准第 4 条）", () => {
+describe("连续对话", () => {
 	it("能收到流式增量并得到完整回答；第二轮发给模型的上下文里包含第一轮的内容", async () => {
 		const { faux, connect } = await startTestServer({ tokensPerSecond: 200 });
 		const first = "这是第一轮的回答，会一点一点地出来。".repeat(20);
@@ -75,7 +75,7 @@ describe("连续对话（完成标准第 4 条）", () => {
 	});
 });
 
-describe("去重（完成标准第 5 条）", () => {
+describe("去重", () => {
 	it("同一个 requestId 提交两次，对话里只有一条用户消息，两次的 submissionId 相同", async () => {
 		const { faux, connect } = await startTestServer();
 		faux.setResponses([fauxAssistantMessage("好的")]);
@@ -100,8 +100,8 @@ describe("去重（完成标准第 5 条）", () => {
 	});
 });
 
-describe("忙时与中止（完成标准第 8 条）", () => {
-	// A-1 没有工具，回答结束是唯一的衔接点。pi-durable 在这里先结算当前 run 的输入，再用排队的消息开始下一个 run，
+describe("忙时与中止", () => {
+	// 目前没有工具，回答结束是唯一的衔接点。pi-durable 在这里先结算当前 run 的输入，再用排队的消息开始下一个 run，
 	// 两件事在同一次提交里完成，所以对话中间不会空闲（pi-durable 规范 spec.md 的 final boundary）。
 	it("回答过程中再发一条：先进收件箱，当前回答结束后紧接着得到回答，中间对话不空闲", async () => {
 		const { faux, connect } = await startTestServer({ tokensPerSecond: 100 });
@@ -167,7 +167,7 @@ describe("忙时与中止（完成标准第 8 条）", () => {
 	});
 });
 
-describe("压缩（完成标准第 10 条）", () => {
+describe("压缩", () => {
 	it("上下文窗口很小时自动压缩，压缩后对话能继续", async () => {
 		// pi-durable 默认保留最近约 2 万 token，所以历史要超过这个量才有可压缩的部分。
 		const { faux, connect } = await startTestServer({ contextWindow: 30_000 });

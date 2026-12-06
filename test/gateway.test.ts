@@ -21,7 +21,7 @@ function errorOf(result: Result): { code: string; message: string } | undefined 
 /** 毫秒级的真实等待（心跳测试里 setInterval 是假的，setTimeout 仍是真的）。 */
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe("握手（完成标准第 2 条）", () => {
+describe("握手", () => {
 	it("没有令牌、令牌错误、带 Origin 头都被拒绝；令牌正确时能连上", async () => {
 		const { server } = await startTestServer();
 		const { port, token } = server;
@@ -40,7 +40,7 @@ describe("握手（完成标准第 2 条）", () => {
 	});
 });
 
-describe("协议（完成标准第 3 条）", () => {
+describe("协议", () => {
 	it("格式错误的消息回 bad_request，同一连接上后面的请求照常处理", async () => {
 		const { connect } = await startTestServer();
 		const client = await connect();
@@ -191,7 +191,7 @@ describe("心跳", () => {
 	});
 });
 
-describe("关闭（阶段文档第 6.8 节）", () => {
+describe("关闭", () => {
 	it("推送 watch.end（ended），用 1001 关闭连接，不再接受新连接，释放单实例锁", async () => {
 		const { server, connect, dataDir } = await startTestServer();
 		const client = await connect();

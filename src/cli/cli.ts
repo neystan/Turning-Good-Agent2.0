@@ -1,4 +1,4 @@
-// tga cli：读配置，打开连接和界面；按 Ctrl+C 退出，后端不受影响（阶段 A-1 文档第 8.1、8.4 节）。
+// tga cli：读配置，打开连接和界面；按 Ctrl+C 退出，后端不受影响。
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { inspect, parseArgs } from "node:util";
@@ -37,7 +37,7 @@ export async function cliCommand(args: readonly string[]): Promise<number> {
 		return 0;
 	}
 
-	// CLI 的数据目录固定是 ~/.tgagent/cli/；令牌从本机后端的默认数据目录复制（阶段 A-1 文档第 5 节）。
+	// CLI 的数据目录固定是 ~/.tgagent/cli/；令牌从本机后端的默认数据目录复制。
 	const home = join(homedir(), ".tgagent");
 	let config: ReadyConfig;
 	try {

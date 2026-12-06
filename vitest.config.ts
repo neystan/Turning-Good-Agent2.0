@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
 	test: {
 		include: ["test/**/*.test.ts"],
-		// 测试进程会加载 node:sqlite，关掉它的实验性警告（阶段 A-1 文档第 6.3 节）。
+		// 测试进程会加载 node:sqlite，关掉它的实验性警告。
 		execArgv: ["--disable-warning=ExperimentalWarning"],
 	},
 });

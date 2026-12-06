@@ -1,4 +1,4 @@
-// 读取并校验 models.json，构建 pi-ai 的 Models，算出默认模型（阶段 A-1 文档第 6.5 节）。
+// 读取并校验 models.json，构建 pi-ai 的 Models，算出默认模型。
 // 密钥只来自 models.json，不读环境变量；报错时只说字段位置和原因，永远不带字段的值，避免泄露密钥。
 import { readFile } from "node:fs/promises";
 import {

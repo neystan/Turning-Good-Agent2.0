@@ -89,7 +89,7 @@ describe("startServer", () => {
 	});
 });
 
-describe("startServer：models.json 有问题时拒绝启动（完成标准第 9 条）", () => {
+describe("startServer：models.json 有问题时拒绝启动", () => {
 	const cases: [string, string | undefined, string][] = [
 		["文件不存在", undefined, "找不到这个文件"],
 		["不是合法的 JSON", `{ "providers": { "deepseek": { "apiKey": "${KEY}", } } }`, "不是合法的 JSON"],
@@ -120,7 +120,7 @@ describe("startServer：models.json 有问题时拒绝启动（完成标准第 9
 	});
 });
 
-describe("单实例（完成标准第 1 条）", () => {
+describe("单实例", () => {
 	// 夹具在报告就绪前做垃圾回收，顺带确认锁不会因为没人引用而丢失。
 	it("同一个数据目录起第二个后端会失败；第一个被强行结束后，能立刻重新启动", async () => {
 		const a = await spawnChild(dataDir);

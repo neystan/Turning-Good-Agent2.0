@@ -1,4 +1,4 @@
-// CLI 界面的显示规则（阶段 A-1 文档第 8.4 节）：对话条目、正在生成的回答、排队和待发的消息、状态栏各显示成什么样。
+// CLI 界面的显示规则：对话条目、正在生成的回答、排队和待发的消息、状态栏各显示成什么样。
 // 这里只把数据变成 pi-tui 的组件或文字，不碰终端。颜色只用终端调色板里的 16 色，跟着终端的深色或浅色主题走。
 import type { AgentState, EntryRecord, InboxState, LiveState, RunFailure } from "@earendil-works/pi-durable";
 import {
@@ -42,7 +42,7 @@ const MARKDOWN_THEME: MarkdownTheme = {
 	underline: paint({ underline: true }),
 };
 
-/** 输入框的样式。A-1 没有自动补全，补全列表的样式只是类型要求。 */
+/** 输入框的样式。目前没有自动补全，补全列表的样式只是类型要求。 */
 export const EDITOR_THEME: EditorTheme = {
 	borderColor: gray,
 	selectList: {
@@ -72,7 +72,7 @@ export function entryView(entry: EntryRecord): Component {
 		case "pi.reset":
 			return note("开始了新的上下文");
 		default:
-			// A-1 没有工具，正常不会出现别的种类。
+			// 目前没有工具，正常不会出现别的种类。
 			return note(entry.kind);
 	}
 }

@@ -1,6 +1,6 @@
 # 阶段 A-1：最小闭环
 
-状态：实施中，进度见 [STATUS.md](../STATUS.md)。本文的问题已和开发者讨论完（2026-12-05），是 A-1 的开发依据。A-1 完成后，本文按 AGENTS.md 归档到 `docs/phases/done/`，此后以 `docs/SPEC.md` 和 `docs/ARCHITECTURE.md` 为准。
+状态：已完成（2026-12-06），已归档。本文只作历史记录，不作为开发依据：当前行为以 [SPEC.md](../../SPEC.md) 为准，代码怎么组织以 [ARCHITECTURE.md](../../ARCHITECTURE.md) 为准。
 
 ## 1. 目标
 

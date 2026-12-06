@@ -1,4 +1,4 @@
-// watch / unwatch / submit / abort / entries 五种请求的处理函数（阶段 A-1 文档第 6.7 节）。
+// watch / unwatch / submit / abort / entries 五种请求的处理函数。
 // 每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -54,7 +54,7 @@ export function errorResult(id: string | null, code: ErrorCode, message: string)
 	return { type: "result", id, ok: false, error: { code, message } };
 }
 
-/** 处理一个请求，恰好回一条 result。出错时按阶段文档第 7.5 节转成错误码。 */
+/** 处理一个请求，恰好回一条 result。出错时转成协议规定的错误码。 */
 export async function handleRequest(context: HandlerContext, peer: Peer, request: Request): Promise<void> {
 	try {
 		// watch 回 result 之后还要接着推送，所以自己回 result。

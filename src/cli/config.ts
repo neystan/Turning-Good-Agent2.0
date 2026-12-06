@@ -1,4 +1,4 @@
-// CLI 的配置 config.json（阶段 A-1 文档第 5、8.1 节）：后端地址、访问令牌、当前对话。
+// CLI 的配置 config.json：后端地址、访问令牌、当前对话。
 // 文件不存在时用默认值创建；没有令牌时从本机后端的令牌文件复制。报错只说位置和原因，永远不带字段的值。
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";

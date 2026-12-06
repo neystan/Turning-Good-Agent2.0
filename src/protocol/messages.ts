@@ -1,4 +1,4 @@
-// 前后端之间的消息格式（阶段 A-1 文档第 7 节），两端共用。
+// 前后端之间的消息格式，两端共用。
 // CLI 发来的请求用 pi-schema 描述，后端用 parseRequest() 校验；后端发出的回应和推送只用类型描述，
 // 内容是 pi-durable 自己的类型，运行时不依赖 pi-durable。
 import type { Op } from "@earendil-works/chord/delta";

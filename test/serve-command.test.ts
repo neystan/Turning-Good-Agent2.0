@@ -155,7 +155,7 @@ describe("tga serve", () => {
 		expect(serve.output.stdout).not.toContain("已关闭");
 	});
 
-	it("models.json 有问题时拒绝启动：只打印说明和正确写法，没有调用栈和密钥（完成标准第 9 条）", async () => {
+	it("models.json 有问题时拒绝启动：只打印说明和正确写法，没有调用栈和密钥", async () => {
 		const path = join(dataDir, "models.json");
 		await writeFile(
 			path,

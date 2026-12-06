@@ -1,4 +1,4 @@
-// 打开 pi-durable 的 SQLite 存储和 Harness，确保根对话存在（阶段 A-1 文档第 6.2、6.6 节）。
+// 打开 pi-durable 的 SQLite 存储和 Harness，确保根对话存在。
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";

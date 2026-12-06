@@ -1,4 +1,4 @@
-// WebSocket 网关（阶段 A-1 文档第 6.4、6.7、6.8 节）：握手检查、心跳、连接状态、分发请求、推送。
+// WebSocket 网关：握手检查、心跳、连接状态、分发请求、推送。
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, STATUS_CODES } from "node:http";
 import type { AddressInfo } from "node:net";

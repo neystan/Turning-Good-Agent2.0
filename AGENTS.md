@@ -48,7 +48,7 @@
 
 1. 读 [docs/STATUS.md](docs/STATUS.md)，了解当前进度、待办和等待决定的问题。
 2. 运行 `git log -10`，核对 STATUS.md 是否和最近的提交一致；不一致时以代码为准，并先修正文档。
-3. 任务涉及某个模块时，读规格和架构说明的对应部分（建立后分别为 `docs/SPEC.md`、`docs/ARCHITECTURE.md`）；有对应的阶段文档时一并阅读。
+3. 任务涉及某个模块时，读规格和架构说明的对应部分（分别为 `docs/SPEC.md`、`docs/ARCHITECTURE.md`）；有对应的阶段文档时一并阅读。
 4. 遇到需要取舍的地方，先查 [docs/DECISIONS.md](docs/DECISIONS.md)；没有相关决定时，停下来问所有者，不自行决定。
 5. 动手前先用几句话说明做法，得到所有者确认后再修改。
 

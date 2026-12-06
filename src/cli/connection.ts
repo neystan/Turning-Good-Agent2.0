@@ -1,4 +1,4 @@
-// CLI 和后端之间的连接与同步（阶段 A-1 文档第 8.2、8.3 节），不依赖界面。
+// CLI 和后端之间的连接与同步，不依赖界面。
 // 负责握手、请求和回应配对、心跳超时、断线重连、按输入顺序发送消息，并用 ConversationTranscript 维护要显示的对话内容。
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -207,7 +207,7 @@ export function openConnection(options: ConnectionOptions): Connection {
 				fillGaps();
 				return;
 			case "watch.end":
-				// A-1 的 CLI 不发 unwatch，所以订阅结束一律当作连接出了问题：断开重连。
+				// CLI 不发 unwatch，所以订阅结束一律当作连接出了问题：断开重连。
 				current.terminate();
 				return;
 		}

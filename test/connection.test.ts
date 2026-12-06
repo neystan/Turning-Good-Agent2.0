@@ -232,7 +232,7 @@ describe("连接", () => {
 		expect(proxy.connections).toBe(1);
 	});
 
-	it("回答过程中断线：重连后补齐，最终内容和一直连着的客户端一致（完成标准第 6 条）", async () => {
+	it("回答过程中断线：重连后补齐，最终内容和一直连着的客户端一致", async () => {
 		const { server, faux, connect: connectDirectly } = await startTestServer({ tokensPerSecond: 50 });
 		faux.setResponses([fauxAssistantMessage(SLOW_ANSWER)]);
 		const other = await connectDirectly();
@@ -286,7 +286,7 @@ describe("连接", () => {
 	}, 30_000);
 });
 
-describe("后端重启（完成标准第 7 条）", () => {
+describe("后端重启", () => {
 	it("回答过程中正常关闭后端，再在同一端口重启：自动重连，最终拿到完整的回答", async () => {
 		const dataDir = await tempDir();
 		const first = await startInProcess(dataDir, 0, [SLOW_ANSWER], 50);

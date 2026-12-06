@@ -1,4 +1,4 @@
-// 后端的数据目录：单实例锁和访问令牌（阶段 A-1 文档第 5、6.3、6.4 节）。
+// 后端的数据目录：单实例锁和访问令牌。
 import { randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";

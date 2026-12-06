@@ -1,4 +1,4 @@
-// tga cli 的界面（阶段 A-1 文档第 8.4 节）：pi-tui 的主屏模式，保留终端原有的滚动记录。
+// tga cli 的界面：pi-tui 的主屏模式，保留终端原有的滚动记录。
 // 从上到下依次是对话内容、正在生成的回答、排队和待发的消息、状态栏、输入框。只通过 Connection 拿数据、发请求。
 import type { TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
 import {
@@ -58,7 +58,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	const shown = new Map<number, Component>();
 	let shownItems: readonly TranscriptItem[] | undefined;
 
-	/** 对话内容变了时，按 items 的顺序重新排列条目组件。缺口很快会补齐，"更早的历史"在 A-1 不提供，两者都不显示。 */
+	/** 对话内容变了时，按 items 的顺序重新排列条目组件。缺口很快会补齐，"更早的历史"目前不提供，两者都不显示。 */
 	function showTranscript(view: TranscriptView | undefined): void {
 		if (view?.items === shownItems) return;
 		shownItems = view?.items;

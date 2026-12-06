@@ -1,4 +1,4 @@
-// tga serve：解析参数，按顺序启动后端，收到退出信号时关闭（阶段 A-1 文档第 6.1、6.2、6.8 节）。
+// tga serve：解析参数，按顺序启动后端，收到退出信号或存储出错时关闭。
 // 启动和关闭都在 startServer() 里，tga serve 和测试共用。
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -46,7 +46,7 @@ export type Server = {
 	 * 重新启动会从已提交的状态恢复。正常运行时一直不完成。
 	 */
 	failed: Promise<unknown>;
-	/** 按阶段文档第 6.8 节关闭后端，并释放单实例锁。可以重复调用。 */
+	/** 关闭后端（顺序见 closer()），并释放单实例锁。可以重复调用。 */
 	close(): Promise<void>;
 };
 

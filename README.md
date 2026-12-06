@@ -12,4 +12,13 @@
 
 ## 状态
 
-早期设计阶段，还没有可运行的代码。
+阶段 A-1（最小闭环）已完成：在本机启动后端，用命令行客户端和一个模型连续对话。断线重连、后端重启后，对话不丢，没答完的回答会接着答完。进度见 [docs/STATUS.md](docs/STATUS.md)。
+
+## 试用
+
+需要 Node 24，目前只在 Windows 上验证过。
+
+1. 安装：`npm install`，再运行 `npm link`，之后就能使用 `tga` 命令。
+2. 写模型配置 `~/.tgagent/server/models.json`，例如 `{ "providers": { "deepseek": { "apiKey": "<你的密钥>" } } }`。格式见 [docs/SPEC.md](docs/SPEC.md) 第 4 节。
+3. 在一个终端里运行 `tga serve`，启动后端。
+4. 在另一个终端里运行 `tga cli`，开始对话。回车发送，Ctrl+J 换行，Esc 中止回答，Ctrl+C 退出。

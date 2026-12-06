@@ -1,4 +1,4 @@
-// 测试用的 WebSocket 客户端，在 CLI 做好之前代替它：按请求编号配对回应，用 applyImmutable 维护每个对话的本地视图。
+// 协议测试用的 WebSocket 客户端：按请求编号配对回应，用 applyImmutable 维护每个对话的本地视图。
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { type ClientOptions, WebSocket } from "ws";
