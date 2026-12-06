@@ -1,0 +1,73 @@
+// tga cli：读配置，打开连接和界面；按 Ctrl+C 退出，后端不受影响（阶段 A-1 文档第 8.1、8.4 节）。
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { inspect, parseArgs } from "node:util";
+import { ProcessTerminal } from "@earendil-works/pi-tui";
+import { ConfigError, loadCliConfig, type ReadyConfig } from "./config.ts";
+import { openConnection } from "./connection.ts";
+import { type App, startApp } from "./ui/app.ts";
+
+const CLI_HELP = `用法：tga cli [选项]
+
+打开命令行客户端，连接 ~/.tgagent/cli/config.json 里配置的后端。
+第一次打开时用默认值创建这个文件，并从本机后端的 ~/.tgagent/server/token 复制访问令牌。
+
+按键：
+  回车     发送
+  Ctrl+J   换行（终端支持的话，Shift+回车也可以）
+  ↑ ↓      输入框为空时，翻看发过的消息
+  Esc      中止正在进行的回答
+  Ctrl+C   退出（后端不受影响，没答完的回答照常答完）
+
+选项：
+  -h, --help   显示这段帮助
+`;
+
+/** tga cli 命令：解析参数，读配置，打开界面。返回进程的退出码；在界面里按 Ctrl+C 退出时直接结束进程。 */
+export async function cliCommand(args: readonly string[]): Promise<number> {
+	let values: { help?: boolean };
+	try {
+		({ values } = parseArgs({ args: [...args], options: { help: { type: "boolean", short: "h" } } }));
+	} catch (error) {
+		process.stderr.write(`参数有误：${(error as Error).message}\n\n${CLI_HELP}`);
+		return 1;
+	}
+	if (values.help) {
+		process.stdout.write(CLI_HELP);
+		return 0;
+	}
+
+	// CLI 的数据目录固定是 ~/.tgagent/cli/；令牌从本机后端的默认数据目录复制（阶段 A-1 文档第 5 节）。
+	const home = join(homedir(), ".tgagent");
+	let config: ReadyConfig;
+	try {
+		config = await loadCliConfig(join(home, "cli"), join(home, "server", "token"));
+	} catch (error) {
+		// 配置问题只打印说明；其他异常是程序错误，打印调用栈。
+		process.stderr.write(`${error instanceof ConfigError ? error.message : inspect(error)}\n`);
+		return 1;
+	}
+	if (!process.stdin.isTTY || !process.stdout.isTTY) {
+		process.stderr.write("tga cli 需要在终端里运行。\n");
+		return 1;
+	}
+	return runUi(config);
+}
+
+/** 打开连接和界面，等用户按 Ctrl+C；然后恢复终端、关闭连接，直接结束进程。 */
+async function runUi(config: ReadyConfig): Promise<never> {
+	let app: App | undefined;
+	const connection = openConnection({
+		url: config.server,
+		token: config.token,
+		conversationId: config.currentConversation,
+		// 连接不会在 openConnection 返回之前调用 onChange，所以这时 app 一定已经建好。
+		onChange: (state) => app?.update(state),
+	});
+	app = startApp(new ProcessTerminal(), connection);
+	await app.quit;
+	await app.stop();
+	await connection.close();
+	// 和 pi-coding-agent 一样直接结束进程，不让终端或连接残留的句柄把进程挂住。
+	process.exit(0);
+}

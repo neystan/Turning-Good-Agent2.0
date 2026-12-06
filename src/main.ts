@@ -23,9 +23,8 @@ async function main(args: readonly string[]): Promise<number> {
 		return serveCommand(rest);
 	}
 	if (command === "cli") {
-		// cli 在 A-1 第 6 步实现。
-		process.stderr.write("tga cli 还没有实现。\n");
-		return 1;
+		const { cliCommand } = await import("./cli/cli.ts");
+		return cliCommand(rest);
 	}
 	process.stderr.write(`不认识的命令：${command}\n\n${HELP}`);
 	return 1;

@@ -340,8 +340,11 @@ type Push =
 
 1. 读 `~/.tgagent/cli/config.json`。不存在就用默认值创建：`{ "server": "ws://127.0.0.1:7420", "currentConversation": 1 }`。
 2. 配置里没有 `token` 时，从本机的 `~/.tgagent/server/token` 复制进配置。那个文件也不存在（或去掉空白后为空）时，提示"先在这台电脑上启动一次 tga serve"并退出。
-3. 启动 pi-tui 界面，状态栏显示"连接中"。
-4. 连接后端（8.2），watch `currentConversation`，显示最近的消息，等待输入。
+3. 不在终端里运行（标准输入或输出不是终端）时，提示"tga cli 需要在终端里运行"并退出。
+4. 启动 pi-tui 界面，状态栏显示"连接中"。
+5. 连接后端（8.2），watch `currentConversation`，显示最近的消息，等待输入。
+
+读配置出错时只打印说明，不打印调用栈，退出码 1；`tga cli --help` 显示用法和按键。
 
 config.json（`cli/config.ts`）：
 - 字段：`server`（以 `ws://` 或 `wss://` 开头，能解析成地址，不带 `#`）、`token`（可省略，省略时按第 2 条复制）、`currentConversation`（正整数）。出现其他字段就报错。
@@ -386,7 +389,7 @@ config.json（`cli/config.ts`）：
 ### 8.4 界面（ui/，pi-tui 1.5.0）
 
 - 用主屏模式（pi-tui 的 `TuiMainScreen`），保留终端原有的滚动记录。启动时显示 watch 窗口里的最近消息。
-- 从上到下依次是：对话内容、正在生成的回答、排队和待发的消息、状态栏、输入框。
+- 从上到下依次是：对话内容、正在生成的回答、排队和待发的消息、状态栏、输入框，各块之间空一行。显示过的条目按编号缓存组件，只给新条目建组件；缺口和"更早的历史"不显示。
 - 条目对应的显示（`render.ts`）。颜色只用终端调色板里的 16 色，跟着终端的深色或浅色主题走。
 
 | 内容 | 显示 |
@@ -406,7 +409,8 @@ config.json（`cli/config.ts`）：
   - 排队数：来自 `pi.inbox`，只算用户消息，没有排队时不显示；
   - 当前模型：来自 `pi.agent`；
   - 上次失败的原因：另起一行用红色显示，依次取：连接层的失败（令牌被拒，订阅、发送、中止失败）、`pi.live` 里正在等待重试的模型请求（`generation.retry`）、`runFailure`（用户自己中止的不算）。
-- 按键：回车发送（空输入不发）；Esc 发 `abort`；Ctrl+C 退出 CLI（后端不受影响，没答完的回答照常答完）。多行输入用 pi-tui `Editor` 的默认按键。
+- 按键：回车发送（空输入不发）；Esc 发 `abort`；Ctrl+C 退出 CLI（后端不受影响，没答完的回答照常答完）。其余用 pi-tui `Editor` 的默认按键：Ctrl+J 换行（终端支持的话 Shift+回车也可以），输入框为空时 ↑↓ 翻看发过的消息。Esc 和 Ctrl+C 在交给输入框之前处理，并跳过 Kitty 键盘协议报告的按键松开，一次按键只算一次。
+- 退出：先读掉还没处理的输入、恢复终端，再关闭连接（最多等 1 秒），然后直接结束进程（pi-coding-agent 也这样做），不让残留的句柄把进程挂住。
 - A-1 没有斜杠命令，以 `/` 开头的输入也当普通消息发送。
 
 ## 9. 关键流程
@@ -453,6 +457,7 @@ config.json（`cli/config.ts`）：
 - 压缩用 pi-durable 的默认设置触发：默认保留最近约 2 万 token，历史超过这个量才有可压缩的部分，所以把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
 - 后端的心跳用 vitest 的假定时器（只替换 `setInterval`）把时间快进，不为测试加配置项；不回 pong 的客户端用 `ws` 的 `autoPong: false` 模拟。
 - CLI 的心跳超时和出错的情况用一个简易后端（`ws` 的 `WebSocketServer`，从不 ping，回应可以定制）；心跳配合 vitest 的假定时器（只替换 `setTimeout`、`clearTimeout`）快进时间。
+- 界面用假终端（`test/fixtures/fake-terminal.ts`，实现 pi-tui 的 `Terminal` 接口）测试：按键、各区域的上下顺序，以及接上真实后端后的收发。`tga cli` 命令在子进程里运行，主目录指向临时目录，不碰开发者自己的 `~/.tgagent`。真实终端里的显示和输入法由开发者手动验证（第 11 到 14 条）。
 - Windows 上 Node 给子进程发 SIGINT 等于强行结束它。测试在子进程里用 `node --import` 预先加载 `test/fixtures/emit-sigint.ts`：标准输入每收到一行 `SIGINT`，就让进程触发一次 SIGINT 事件，以此模拟按 Ctrl+C。在真实终端里按 Ctrl+C 由开发者手动验证（第 13 条）。
 - 测试只用虚构数据，不读开发者的 models.json 和密钥。
 

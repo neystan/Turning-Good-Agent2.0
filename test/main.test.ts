@@ -36,10 +36,4 @@ describe("tga 入口", () => {
 		expect(stderr).toContain("不认识的命令：unknown");
 		expect(stderr).toContain("用法：tga <命令>");
 	});
-
-	it("cli 还没有实现，退出码为 1", () => {
-		const { status, stderr } = runTga("cli");
-		expect(status).toBe(1);
-		expect(stderr).toContain("tga cli 还没有实现");
-	});
 });
