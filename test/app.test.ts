@@ -43,9 +43,14 @@ const FULL: ConnectionState = {
 	error: undefined,
 };
 
-/** 假连接：记下界面发出的请求。 */
+/** 假连接：记下界面发出的请求。消息默认都能加进待发列表。 */
 function fakeConnection(state: ConnectionState) {
-	return { state, send: vi.fn(), abort: vi.fn(async () => {}), close: vi.fn(async () => {}) } satisfies Connection;
+	return {
+		state,
+		send: vi.fn((_text: string) => true),
+		abort: vi.fn(async () => {}),
+		close: vi.fn(async () => {}),
+	} satisfies Connection;
 }
 
 /** 在假终端上打开界面，测试结束时停止。 */
@@ -97,6 +102,23 @@ describe("界面", () => {
 		terminal.type("第二行");
 		terminal.type("\r");
 		expect(connection.send).toHaveBeenLastCalledWith("第一行\n第二行");
+	});
+
+	it("消息没有发出（比如太长）时，文字按粘贴的方式放回输入框，再按回车会重发同样的内容", async () => {
+		const { terminal, connection } = open(EMPTY);
+		connection.send.mockReturnValue(false);
+		const pasted = "很长的消息".repeat(300);
+		terminal.type("开头");
+		// 超过 1000 个字符的粘贴，输入框显示成 [paste #1 1500 chars] 标记。
+		terminal.type(`\x1b[200~${pasted}\x1b[201~`);
+		terminal.type("\r");
+		expect(connection.send).toHaveBeenCalledWith(`开头${pasted}`);
+		// 放回的是整段文字（1502 个字符），显示成一个标记，没有把全文铺进输入框。
+		await vi.waitFor(() => expect(terminal.output).toContain("[paste #1 1502 chars]"));
+
+		terminal.type("\r");
+		expect(connection.send).toHaveBeenCalledTimes(2);
+		expect(connection.send).toHaveBeenLastCalledWith(`开头${pasted}`);
 	});
 
 	it("Esc 发中止请求；Ctrl+C 退出界面，不发别的请求", async () => {

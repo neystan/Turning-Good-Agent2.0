@@ -5,7 +5,13 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import { ConversationTranscript, type ConversationView, type TranscriptView } from "@earendil-works/pi-durable";
 import { type ClientOptions, WebSocket } from "ws";
-import type { RequestBody, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
+import {
+	MAX_MESSAGE_BYTES,
+	type RequestBody,
+	type Result,
+	type ResultValue,
+	type ServerMessage,
+} from "../protocol/messages.ts";
 
 /** 超过这么久没收到后端的 ping，就当作断线。后端每 30 秒 ping 一次。 */
 const HEARTBEAT_TIMEOUT_MS = 45_000;
@@ -14,6 +20,12 @@ const CLOSE_TIMEOUT_MS = 1000;
 /** 重连间隔的上限。 */
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const REJECTED_TEXT = "令牌被拒绝：删掉 cli/config.json 里的 token，再重新打开 tga cli";
+/**
+ * 一条消息的文字最多多少字节，按 JSON 转义后的 UTF-8 算（比如换行要写成两个字节的 \n）。整条 submit 请求超过
+ * 后端的上限时，后端会断开连接，重连后重发又被断开，所以发送前检查；这里给请求的其余字段留出 1 KiB。
+ */
+export const MAX_TEXT_BYTES = MAX_MESSAGE_BYTES - 1024;
+const TOO_LONG_TEXT = "消息太长，没有发送：一条消息最多约 1 MB（大约 35 万个汉字）";
 
 /** 第 attempt 次重连（从 0 数）之前等多久：1、2、4、8、16 秒，之后一直是 30 秒。 */
 export function reconnectDelay(attempt: number): number {
@@ -58,8 +70,11 @@ export type ConnectionOptions = {
 
 export type Connection = {
 	readonly state: ConnectionState;
-	/** 把一条消息加进待发列表，空字符串不发。已连接时立即发出，否则连上后按输入顺序发出。 */
-	send(text: string): void;
+	/**
+	 * 把一条消息加进待发列表：已连接时立即发出，否则连上后按输入顺序发出。返回是否加进去了：
+	 * 空字符串和正在关闭时不加；太长的消息也不加，并设置 error。
+	 */
+	send(text: string): boolean;
 	/** 中止对话当前的工作。没连上或失败时设置 error。 */
 	abort(): Promise<void>;
 	/** 断开并停止重连，丢弃待发列表。连接关闭后完成。 */
@@ -277,9 +292,14 @@ export function openConnection(options: ConnectionOptions): Connection {
 			return state;
 		},
 		send(text) {
-			if (text === "" || closing) return;
+			if (text === "" || closing) return false;
+			if (Buffer.byteLength(JSON.stringify(text)) > MAX_TEXT_BYTES) {
+				update({ error: TOO_LONG_TEXT });
+				return false;
+			}
 			update({ pending: [...state.pending, { requestId: randomUUID(), text, status: "waiting" }] });
 			void flush();
+			return true;
 		},
 		async abort() {
 			if (state.status !== "connected") {

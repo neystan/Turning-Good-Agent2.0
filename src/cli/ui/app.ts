@@ -101,8 +101,13 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	// 输入框提交时已经去掉首尾空白并清空了自己；空输入不发。发过的消息可以用 ↑↓ 翻出来。
 	editor.onSubmit = (text) => {
 		if (text === "") return;
-		editor.addToHistory(text);
-		connection.send(text);
+		if (connection.send(text)) {
+			editor.addToHistory(text);
+			return;
+		}
+		// 没有发出（比如消息太长，原因显示在状态栏）：按粘贴的方式放回输入框，长文字显示成 [paste #1 …] 标记。
+		// 不用 setText：它把全文铺进输入框，之后每按一次键都要重排全文，约 1 MB 时每次要 0.3 秒。
+		editor.handleInput(`\x1b[200~${text}\x1b[201~`);
 	};
 	tui.setFocus(editor);
 	tui.start();

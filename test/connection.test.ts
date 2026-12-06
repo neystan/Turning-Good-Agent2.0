@@ -15,6 +15,7 @@ import {
 	type ConnectionOptions,
 	type ConnectionState,
 	type ConnectionStatus,
+	MAX_TEXT_BYTES,
 	openConnection,
 	reconnectDelay,
 } from "../src/cli/connection.ts";
@@ -375,6 +376,28 @@ describe("发送", () => {
 		});
 		expect(userTexts(view)).toEqual(["第一条", "第二条", "第三条"]);
 	}, 30_000);
+
+	it("太长的消息不进待发列表，提示原因，连接不受影响；正好在上限以内的消息照常发出", async () => {
+		// 上下文窗口放大，免得这条约 1 MB 的消息触发压缩。
+		const { server, faux } = await startTestServer({ contextWindow: 100_000_000 });
+		faux.setResponses([fauxAssistantMessage("收到")]);
+		const probe = openProbe({ url: urlOf(server.port), token: server.token, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		// 按 JSON 转义后的 UTF-8 字节数算：35 万个汉字不到 1 MiB 个字符，却超过 1 MiB 字节；换行转义后占两个字节。
+		for (const text of ["测".repeat(350_000), "\n".repeat(600_000), "a".repeat(MAX_TEXT_BYTES - 1)]) {
+			expect(probe.connection.send(text)).toBe(false);
+		}
+		expect(probe.connection.state.pending).toEqual([]);
+		expect(probe.connection.state.error).toContain("消息太长");
+
+		// 加上 JSON 的两个引号正好到上限：能发出去，后端不会断开连接。
+		const longest = "a".repeat(MAX_TEXT_BYTES - 2);
+		expect(probe.connection.send(longest)).toBe(true);
+		await probe.waitFor(finishedWith("收到"));
+		expect(userTexts(flatten(probe.connection.state.view))).toEqual([longest]);
+		expect(probe.history.some((state) => state.status === "reconnecting")).toBe(false);
+	});
 
 	it("关闭连接时后端没有回应：最多等 1 秒左右就断开", async () => {
 		const { server } = await startTestServer();

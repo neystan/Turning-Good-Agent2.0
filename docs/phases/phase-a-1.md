@@ -46,7 +46,7 @@ A-1 只打通"后端常驻 → 协议 → CLI"这条链路，A-2 到 A-6 都在�
 │  ├─ main.ts          tga 入口：serve → server/serve.ts；cli → cli/cli.ts（按需加载，tga --help 不加载后端依赖）；
 │  │                   没有子命令或 --help 显示帮助；不认识的子命令显示帮助，退出码 1
 │  ├─ protocol/
-│  │  └─ messages.ts   各种消息的定义（pi-schema）和错误码
+│  │  └─ messages.ts   各种消息的定义（pi-schema）、错误码和单条消息的上限
 │  ├─ server/
 │  │  ├─ serve.ts      tga serve：解析参数，按顺序启动，收到退出信号时关闭
 │  │  ├─ startup-error.ts  预料之中的启动失败（StartupError）：只打印说明，不打印调用栈
@@ -200,7 +200,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 ### 6.7 网关
 
-**监听**：`http.createServer()` 加上 `ws` 的 `WebSocketServer({ noServer: true, maxPayload: 1 MiB })`。在 HTTP 的 `upgrade` 事件里做 6.4 的检查，通过后调用 `handleUpgrade`；被拒时回只有状态行的 HTTP 响应并关闭连接，正在关闭时回 503。普通 HTTP 请求一律回 426。客户端发来的单条消息超过 1 MiB 时，`ws` 会断开这个连接（关闭码 1009）。端口被占用时报 `StartupError`（"端口 N 已被占用"）。
+**监听**：`http.createServer()` 加上 `ws` 的 `WebSocketServer({ noServer: true, maxPayload: 1 MiB })`。在 HTTP 的 `upgrade` 事件里做 6.4 的检查，通过后调用 `handleUpgrade`；被拒时回只有状态行的 HTTP 响应并关闭连接，正在关闭时回 503。普通 HTTP 请求一律回 426。客户端发来的单条消息超过 1 MiB 时，`ws` 会断开这个连接（关闭码 1009）；CLI 发送前按同一个上限检查（8.3）。端口被占用时报 `StartupError`（"端口 N 已被占用"）。
 
 **每个连接记住**：是否还活着（心跳用）；开着哪些 watch（按对话编号）。
 
@@ -242,7 +242,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 ### 7.1 总则
 
-- 传输：一条 WebSocket 连接，每条消息是一个 JSON 文本帧。
+- 传输：一条 WebSocket 连接，每条消息是一个 JSON 文本帧。单条消息最多 1 MiB，按 UTF-8 字节算（`protocol/` 的 `MAX_MESSAGE_BYTES`）。
 - 三类消息：
   - 请求：CLI → 后端，带 `id`；
   - 回应：后端 → CLI，`type` 为 `result`，用 `id` 和请求配对；
@@ -377,7 +377,8 @@ config.json（`cli/config.ts`）：
 
 ### 8.3 消息状态
 
-- 回车后生成 `requestId`，消息进入待发列表：
+- 回车后先检查大小：文字按 JSON 转义后的 UTF-8 字节数，超过 1 MiB 减 1 KiB（给请求的其余字段留出余量）时不发送。文字按粘贴的方式放回输入框（长文字显示成 `[paste #1 …]` 标记），状态栏显示"消息太长"。否则后端会断开连接，重连后重发又被断开。
+- 大小没问题时生成 `requestId`，消息进入待发列表：
   - 已连接：发出 `submit`，状态为"未确认"；
   - 未连接：状态为"等待发送"。
 - 逐条发送：前一条收到回应后才发下一条，保证对话里的顺序和输入顺序一致。所以前面还有消息没收到回应时，新输入的消息先是"等待发送"。
@@ -408,7 +409,7 @@ config.json（`cli/config.ts`）：
   - 忙闲：`pi.live` 里有正在进行的 run 就是"回答中"；
   - 排队数：来自 `pi.inbox`，只算用户消息，没有排队时不显示；
   - 当前模型：来自 `pi.agent`；
-  - 上次失败的原因：另起一行用红色显示，依次取：连接层的失败（令牌被拒，订阅、发送、中止失败）、`pi.live` 里正在等待重试的模型请求（`generation.retry`）、`runFailure`（用户自己中止的不算）。
+  - 上次失败的原因：另起一行用红色显示，依次取：连接层的失败（令牌被拒，订阅、发送、中止失败，消息太长）、`pi.live` 里正在等待重试的模型请求（`generation.retry`）、`runFailure`（用户自己中止的不算）。
 - 按键：回车发送（空输入不发）；Esc 发 `abort`；Ctrl+C 退出 CLI（后端不受影响，没答完的回答照常答完）。其余用 pi-tui `Editor` 的默认按键：Ctrl+J 换行（终端支持的话 Shift+回车也可以），输入框为空时 ↑↓ 翻看发过的消息。Esc 和 Ctrl+C 在交给输入框之前处理，并跳过 Kitty 键盘协议报告的按键松开，一次按键只算一次。
 - 退出：先读掉还没处理的输入、恢复终端，再关闭连接（最多等 1 秒），然后直接结束进程（pi-coding-agent 也这样做），不让残留的句柄把进程挂住。
 - A-1 没有斜杠命令，以 `/` 开头的输入也当普通消息发送。

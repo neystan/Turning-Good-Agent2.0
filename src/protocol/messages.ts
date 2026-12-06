@@ -18,6 +18,9 @@ import {
 	type ValidationError,
 } from "@earendil-works/pi-schema";
 
+/** 单条消息（一帧）最多多少字节。后端收到更大的消息时断开这个连接（关闭码 1009），CLI 发送前按它检查。 */
+export const MAX_MESSAGE_BYTES = 1024 * 1024;
+
 /** 对话编号和条目编号：正整数。 */
 const PositiveId = int({ minimum: 1 });
 /** 请求编号、requestId 和消息文字：非空字符串。 */

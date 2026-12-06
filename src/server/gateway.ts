@@ -6,7 +6,7 @@ import type { Duplex } from "node:stream";
 import { inspect } from "node:util";
 import type { Harness } from "@earendil-works/pi-durable";
 import { WebSocket, WebSocketServer } from "ws";
-import { parseRequest, type ServerMessage } from "../protocol/messages.ts";
+import { MAX_MESSAGE_BYTES, parseRequest, type ServerMessage } from "../protocol/messages.ts";
 import { errorResult, type HandlerContext, handleRequest, type Peer } from "./handlers.ts";
 import { StartupError } from "./startup-error.ts";
 
@@ -14,8 +14,6 @@ import { StartupError } from "./startup-error.ts";
 const HOST = "127.0.0.1";
 /** 心跳：每隔这么久检查一遍所有连接。 */
 const HEARTBEAT_MS = 30_000;
-/** 客户端发来的单条消息的上限，超过时 ws 断开这个连接（关闭码 1009）。 */
-const MAX_PAYLOAD = 1024 * 1024;
 /**
  * 关闭时，等正在进行的工作做完、连接正常关闭的最长时间。客户端不读数据时（比如那台电脑睡眠了），
  * 发给它的推送一直交不出去，所以到时强行断开剩下的连接。
@@ -108,7 +106,8 @@ export async function startGateway(options: GatewayOptions): Promise<Gateway> {
 		});
 	};
 
-	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
+	// 客户端发来的单条消息超过上限时，ws 断开这个连接（关闭码 1009）。
+	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
 	const server = createServer((_request, response) => {
 		// 这里只提供 WebSocket，普通 HTTP 请求一律回 426。
 		response.writeHead(426, { Connection: "close", Upgrade: "websocket" }).end();
