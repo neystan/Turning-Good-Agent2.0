@@ -7,7 +7,13 @@ import { type App, startApp } from "../src/cli/ui/app.ts";
 import { FakeTerminal } from "./fixtures/fake-terminal.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 
-const EMPTY: ConnectionState = { status: "connecting", view: undefined, pending: [], error: undefined };
+const EMPTY: ConnectionState = {
+	status: "connecting",
+	conversationId: 1,
+	view: undefined,
+	pending: [],
+	error: undefined,
+};
 
 /** 测试用的条目。 */
 function entry(id: number, kind: string, message: unknown): EntryRecord {
@@ -17,6 +23,7 @@ function entry(id: number, kind: string, message: unknown): EntryRecord {
 /** 各区域都有内容的状态：两条正式条目、一段正在生成的回答、一条排队的消息、一条待发的消息。 */
 const FULL: ConnectionState = {
 	status: "connected",
+	conversationId: 1,
 	view: {
 		conversation: {} as ConversationRecord,
 		items: [
@@ -49,6 +56,9 @@ function fakeConnection(state: ConnectionState) {
 		state,
 		send: vi.fn((_text: string) => true),
 		abort: vi.fn(async () => {}),
+		list: vi.fn(async () => []),
+		create: vi.fn(async () => {}),
+		switchTo: vi.fn(async (_conversationId: number) => {}),
 		close: vi.fn(async () => {}),
 	} satisfies Connection;
 }

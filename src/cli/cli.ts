@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { inspect, parseArgs } from "node:util";
 import { ProcessTerminal } from "@earendil-works/pi-tui";
-import { ConfigError, loadCliConfig, type ReadyConfig } from "./config.ts";
+import { ConfigError, loadCliConfig, type ReadyConfig, saveCurrentConversation } from "./config.ts";
 import { openConnection } from "./connection.ts";
 import { type App, startApp } from "./ui/app.ts";
 
@@ -39,9 +39,10 @@ export async function cliCommand(args: readonly string[]): Promise<number> {
 
 	// CLI 的数据目录固定是 ~/.tgagent/cli/；令牌从本机后端的默认数据目录复制。
 	const home = join(homedir(), ".tgagent");
+	const cliDir = join(home, "cli");
 	let config: ReadyConfig;
 	try {
-		config = await loadCliConfig(join(home, "cli"), join(home, "server", "token"));
+		config = await loadCliConfig(cliDir, join(home, "server", "token"));
 	} catch (error) {
 		// 配置问题只打印说明；其他异常是程序错误，打印调用栈。
 		process.stderr.write(`${error instanceof ConfigError ? error.message : inspect(error)}\n`);
@@ -51,11 +52,11 @@ export async function cliCommand(args: readonly string[]): Promise<number> {
 		process.stderr.write("tga cli 需要在终端里运行。\n");
 		return 1;
 	}
-	return runUi(config);
+	return runUi(cliDir, config);
 }
 
-/** 打开连接和界面，等用户按 Ctrl+C；然后恢复终端、关闭连接，直接结束进程。 */
-async function runUi(config: ReadyConfig): Promise<never> {
+/** 打开连接和界面，等用户按 Ctrl+C；然后恢复终端、关闭连接，直接结束进程。当前对话换了就写回 config.json。 */
+async function runUi(cliDir: string, config: ReadyConfig): Promise<never> {
 	let app: App | undefined;
 	const connection = openConnection({
 		url: config.server,
@@ -63,6 +64,7 @@ async function runUi(config: ReadyConfig): Promise<never> {
 		conversationId: config.currentConversation,
 		// 连接不会在 openConnection 返回之前调用 onChange，所以这时 app 一定已经建好。
 		onChange: (state) => app?.update(state),
+		onConversationChange: (conversationId) => saveCurrentConversation(cliDir, config, conversationId),
 	});
 	app = startApp(new ProcessTerminal(), connection);
 	await app.quit;

@@ -164,10 +164,12 @@ async function allEntries(client: TestClient): Promise<EntryRecord[]> {
 type FakeReply = { ok: true; value: unknown } | { ok: false; error: { code: ErrorCode; message: string } };
 
 /**
- * 简易后端：接受任何令牌，按 reply 回应每个请求，从不主动 ping，也不推送视图。用来单独测试心跳和出错的情况。
- * sockets 是它接受的连接，按顺序。测试结束时断开所有连接并关闭。
+ * 简易后端：接受任何令牌，按 reply 回应每个请求，从不主动 ping，也不主动推送视图。用来单独测试心跳和出错的情况。
+ * reply 可以返回 Promise，用来推迟某个回应。sockets 是它接受的连接，按顺序。测试结束时断开所有连接并关闭。
  */
-async function startFakeBackend(reply: (request: Request) => FakeReply = () => ({ ok: true, value: null })) {
+async function startFakeBackend(
+	reply: (request: Request) => FakeReply | Promise<FakeReply> = () => ({ ok: true, value: null }),
+) {
 	const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
 	await once(server, "listening");
 	const sockets: WebSocket[] = [];
@@ -175,7 +177,11 @@ async function startFakeBackend(reply: (request: Request) => FakeReply = () => (
 		sockets.push(socket);
 		socket.on("message", (data) => {
 			const request = JSON.parse(data.toString()) as Request;
-			socket.send(JSON.stringify({ type: "result", id: request.id, ...reply(request) }));
+			void Promise.resolve(reply(request)).then((result) => {
+				if (socket.readyState === socket.OPEN) {
+					socket.send(JSON.stringify({ type: "result", id: request.id, ...result }));
+				}
+			});
 		});
 	});
 	onTestFinished(
@@ -500,6 +506,238 @@ describe("出错的情况（简易后端）", () => {
 		probe.connection.send("会被拒绝");
 		const state = await probe.waitFor((current) => (current.pending.length === 0 ? current : undefined));
 		expect(state.error).toBe("发送失败：/text：不对");
+	});
+});
+
+describe("新建、列出和切换对话", () => {
+	/** 已经收到当前对话的视图时满足，返回展开后的视图。 */
+	function viewed(state: ConnectionState): ConversationView | undefined {
+		return flatten(state.view);
+	}
+
+	it("新建：沿用当前对话的模型，建好后切过去，只显示新对话的内容，并通知记下它", async () => {
+		const { server, faux } = await startTestServer();
+		faux.setResponses([fauxAssistantMessage("根对话的回答"), fauxAssistantMessage("新对话的回答")]);
+		const saved: number[] = [];
+		const probe = openProbe({
+			url: urlOf(server.port),
+			token: server.token,
+			conversationId: 1,
+			onConversationChange: async (id) => {
+				saved.push(id);
+			},
+		});
+		await probe.waitFor(statusIs("connected"));
+		probe.connection.send("根对话的问题");
+		await probe.waitFor(finishedWith("根对话的回答"));
+
+		await probe.connection.create();
+		const id = probe.connection.state.conversationId;
+		expect(id).toBeGreaterThan(1);
+		const empty = await probe.waitFor(viewed);
+		expect(empty.conversation.id).toBe(id);
+		expect(empty.entries).toEqual([]);
+		expect(empty.docs["pi.agent"]).toMatchObject({ model: { provider: "faux", modelId: "faux-1" } });
+		expect(saved).toEqual([id]);
+
+		probe.connection.send("新对话的问题");
+		const view = await probe.waitFor(finishedWith("新对话的回答"));
+		expect(userTexts(view)).toEqual(["新对话的问题"]);
+	});
+
+	it("切换：切走的对话在后端接着回答；切回来先看到已经生成的部分，再接着流式输出到完整的回答", async () => {
+		const { server, faux } = await startTestServer({ tokensPerSecond: 50 });
+		faux.setResponses([fauxAssistantMessage(SLOW_ANSWER)]);
+		const probe = openProbe({ url: urlOf(server.port), token: server.token, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+		probe.connection.send("请慢慢回答");
+		await probe.waitFor((state) => (streaming(state) && state.pending.length === 0 ? true : undefined));
+		const before = liveText(flatten(probe.connection.state.view));
+
+		await probe.connection.create();
+		const other = await probe.waitFor(viewed);
+		// 新对话里看不到根对话的内容，也看不到它正在生成的回答。
+		expect(other.entries).toEqual([]);
+		expect(liveText(other)).toBe("");
+
+		await realSleep(300);
+		await probe.connection.switchTo(1);
+		expect(probe.connection.state.conversationId).toBe(1);
+		const partial = await probe.waitFor((state) => {
+			const text = liveText(flatten(state.view));
+			return text === "" ? undefined : text;
+		});
+		// 切走期间后端照常在生成：切回来时已经比切走时多，但还没完。
+		expect(partial.length).toBeGreaterThan(before.length);
+		expect(partial.length).toBeLessThan(SLOW_ANSWER.length);
+		const view = await probe.waitFor(finishedWith(SLOW_ANSWER));
+		expect(userTexts(view)).toEqual(["请慢慢回答"]);
+	}, 30_000);
+
+	it("切换到不存在的对话：留在原处，提示没有这个对话，也不记下；切到当前对话本身什么都不做", async () => {
+		const { server, faux } = await startTestServer();
+		faux.setResponses([fauxAssistantMessage("收到")]);
+		const saved: number[] = [];
+		const probe = openProbe({
+			url: urlOf(server.port),
+			token: server.token,
+			conversationId: 1,
+			onConversationChange: async (id) => {
+				saved.push(id);
+			},
+		});
+		await probe.waitFor(statusIs("connected"));
+		probe.connection.send("你好");
+		const before = await probe.waitFor(finishedWith("收到"));
+		const changes = probe.history.length;
+
+		await probe.connection.switchTo(999_999);
+		expect(probe.connection.state.error).toBe("没有对话 #999999");
+		expect(probe.connection.state.conversationId).toBe(1);
+		expect(viewed(probe.connection.state)?.entries).toEqual(before.entries);
+
+		await probe.connection.switchTo(1);
+		// 两次都没有换对话，视图也从没清空过。
+		const after = probe.history.slice(changes);
+		expect(after.every((state) => state.conversationId === 1 && state.view !== undefined)).toBe(true);
+		expect(probe.connection.state.error).toBe("没有对话 #999999");
+		expect(saved).toEqual([]);
+	});
+
+	it("有消息还没确认送达、或者断线时，不能新建和切换，并提示原因", async () => {
+		const { server, connect: connectDirectly } = await startTestServer();
+		const proxy = await startTcpProxy(server.port);
+		const probe = openProbe({ url: urlOf(proxy.port), token: server.token, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		proxy.blockUpstream(true);
+		probe.connection.send("还没送到");
+		await probe.connection.create();
+		expect(probe.connection.state.error).toBe("还有消息没确认送达，稍后再试");
+		await probe.connection.switchTo(2);
+		expect(probe.connection.state.error).toBe("还有消息没确认送达，稍后再试");
+
+		proxy.refuse(true);
+		proxy.drop();
+		await probe.waitFor(statusIs("reconnecting"));
+		await probe.connection.create();
+		expect(probe.connection.state.error).toBe("没有连上后端，无法新建对话");
+		await probe.connection.switchTo(2);
+		expect(probe.connection.state.error).toBe("没有连上后端，无法切换对话");
+		expect(await probe.connection.list()).toBeUndefined();
+		expect(probe.connection.state.error).toBe("没有连上后端，无法读取对话列表");
+		expect(probe.connection.state.conversationId).toBe(1);
+
+		// 后端里确实没有多出对话。
+		const result = await (await connectDirectly()).request({ type: "list" });
+		expect(result).toMatchObject({ ok: true, value: { items: [{ conversationId: 1 }] } });
+	});
+
+	it("列出对话：内容和后端给的一致，最近有活动的在前", async () => {
+		const { server, faux } = await startTestServer();
+		faux.setResponses([fauxAssistantMessage("收到")]);
+		const probe = openProbe({ url: urlOf(server.port), token: server.token, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+		await probe.connection.create();
+		const created = probe.connection.state.conversationId;
+		probe.connection.send("新对话里的问题");
+		await probe.waitFor(finishedWith("收到"));
+
+		const items = await probe.connection.list();
+		expect(items?.map((item) => [item.conversationId, item.title, item.busy])).toEqual([
+			[created, "新对话里的问题", false],
+			[1, "", false],
+		]);
+		expect(probe.connection.state.error).toBeUndefined();
+	});
+
+	it("记下的对话不存在（比如重置过数据目录）：改看 #1，提示一行，并通知记下 #1", async () => {
+		const { server, faux } = await startTestServer();
+		faux.setResponses([fauxAssistantMessage("收到")]);
+		const saved: number[] = [];
+		const probe = openProbe({
+			url: urlOf(server.port),
+			token: server.token,
+			conversationId: 999_999,
+			onConversationChange: async (id) => {
+				saved.push(id);
+			},
+		});
+		const state = await probe.waitFor((current) => (current.status === "connected" ? current : undefined));
+		expect(state.conversationId).toBe(1);
+		expect(state.error).toBe("对话 #999999 不存在，已改看 #1");
+		await vi.waitFor(() => expect(saved).toEqual([1]));
+
+		probe.connection.send("你好");
+		const view = await probe.waitFor(finishedWith("收到"));
+		expect(view.conversation.id).toBe(1);
+	});
+
+	it("记下当前对话失败：状态栏提示原因，切换照常完成", async () => {
+		const { server } = await startTestServer();
+		const probe = openProbe({
+			url: urlOf(server.port),
+			token: server.token,
+			conversationId: 1,
+			onConversationChange: async () => {
+				throw new Error("磁盘满了");
+			},
+		});
+		await probe.waitFor(statusIs("connected"));
+		await probe.connection.create();
+		const state = await probe.waitFor((current) => (current.error === undefined ? undefined : current));
+		expect(state.error).toBe("没能记下当前对话：磁盘满了");
+		expect(state.conversationId).toBeGreaterThan(1);
+		const view = await probe.waitFor(viewed);
+		expect(view.conversation.id).toBe(state.conversationId);
+	});
+
+	it("切换以后，原来那个对话的推送、watch.end 和补缺口的结果都被丢掉（简易后端）", async () => {
+		/** 测试用的条目。 */
+		const note = (id: number, conversationId: number) => ({ id, conversationId, kind: "test.note", data: { id } });
+		/** 测试用的对话视图：before 是窗口前一条的编号。 */
+		const viewOf = (conversationId: number, entries: object[], before?: number) => ({
+			conversation: { id: conversationId },
+			entries,
+			...(before === undefined ? {} : { before }),
+			docs: {},
+		});
+		const held = Promise.withResolvers<FakeReply>();
+		let fillRequested = false;
+		const backend = await startFakeBackend((request) => {
+			if (request.type !== "entries") return { ok: true, value: null };
+			if (request.conversationId === 2) return { ok: true, value: { items: [] } };
+			// 对话 1 的补缺口：先扣住，切换以后再回。
+			fillRequested = true;
+			return held.promise;
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+		const socket = backend.sockets[0] as WebSocket;
+		const push = (message: object) => socket.send(JSON.stringify(message));
+
+		// 先有条目 10，再整体换成"窗口从 50 之后开始、只有条目 60"：中间出现缺口，CLI 开始补。
+		push({ type: "watch.value", conversationId: 1, value: viewOf(1, [note(10, 1)]) });
+		push({ type: "watch.ops", conversationId: 1, ops: [["r", viewOf(1, [note(60, 1)], 50)]] });
+		await probe.waitFor((state) => (state.view?.items.some((item) => item.kind === "gap") ? true : undefined));
+		await vi.waitFor(() => expect(fillRequested).toBe(true));
+
+		const switching = probe.connection.switchTo(2);
+		await switching;
+		push({ type: "watch.value", conversationId: 2, value: viewOf(2, [note(70, 2)]) });
+		await probe.waitFor((state) => (viewed(state)?.conversation.id === 2 ? true : undefined));
+
+		// 原来那个对话的推送和 watch.end 还在路上，补缺口的结果也才回来。
+		push({ type: "watch.ops", conversationId: 1, ops: [["r", viewOf(1, [note(80, 1)])]] });
+		push({ type: "watch.end", conversationId: 1, reason: "stopped" });
+		held.resolve({ ok: true, value: { items: [note(20, 1), note(30, 1)] } });
+		await realSleep(300);
+
+		const state = probe.connection.state;
+		expect(state.status).toBe("connected");
+		expect(state.conversationId).toBe(2);
+		expect(viewed(state)?.entries.map((entry) => entry.id)).toEqual([70]);
+		expect(backend.sockets).toHaveLength(1);
 	});
 });
 

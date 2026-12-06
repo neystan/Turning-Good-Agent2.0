@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ConfigError, loadCliConfig } from "../src/cli/config.ts";
+import { ConfigError, loadCliConfig, saveCurrentConversation } from "../src/cli/config.ts";
 
 // 全部是虚构的令牌。
 const SERVER_TOKEN = "test-token-from-server";
@@ -124,5 +124,20 @@ describe("loadCliConfig", () => {
 		const { message } = await loadError();
 		expect(message).toContain("/server：类型不对");
 		expect(message).not.toContain(CONFIG_TOKEN);
+	});
+});
+
+describe("saveCurrentConversation", () => {
+	it("只换掉 currentConversation，其他字段照旧；写回后再读出来就是新的对话", async () => {
+		await writeFile(serverTokenPath, SERVER_TOKEN);
+		const config = await loadCliConfig(cliDir, serverTokenPath);
+
+		await saveCurrentConversation(cliDir, config, 41);
+		expect(await savedConfig()).toEqual({
+			server: "ws://127.0.0.1:7420",
+			token: SERVER_TOKEN,
+			currentConversation: 41,
+		});
+		expect(await loadCliConfig(cliDir, serverTokenPath)).toEqual({ ...config, currentConversation: 41 });
 	});
 });

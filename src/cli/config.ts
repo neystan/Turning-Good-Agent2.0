@@ -59,6 +59,18 @@ export async function loadCliConfig(cliDir: string, serverTokenPath: string): Pr
 	return { ...config, token };
 }
 
+/**
+ * 把当前对话写回 config.json，其他字段用 config 里的（也就是启动时读到的）。
+ * 几个 CLI 同时开着时各写各的，文件里留下最后写入的那个。
+ */
+export async function saveCurrentConversation(
+	cliDir: string,
+	config: CliConfig,
+	conversationId: number,
+): Promise<void> {
+	await saveConfig(cliDir, { ...config, currentConversation: conversationId });
+}
+
 /** 读取并校验 config.json；文件不存在时返回 undefined。 */
 async function readConfig(path: string): Promise<CliConfig | undefined> {
 	let text: string;

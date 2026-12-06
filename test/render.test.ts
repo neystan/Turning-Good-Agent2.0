@@ -44,7 +44,13 @@ function stateWith(options: {
 		options.docs === undefined
 			? undefined
 			: ({ conversation: {} as ConversationRecord, docs: options.docs, items: [] } as unknown as TranscriptView);
-	return { status: options.status ?? "connected", view, pending: options.pending ?? [], error: options.error };
+	return {
+		status: options.status ?? "connected",
+		conversationId: 1,
+		view,
+		pending: options.pending ?? [],
+		error: options.error,
+	};
 }
 
 describe("条目的显示", () => {

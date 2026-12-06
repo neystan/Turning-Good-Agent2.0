@@ -1,11 +1,13 @@
 // CLI 和后端之间的连接与同步，不依赖界面。
-// 负责握手、请求和回应配对、心跳超时、断线重连、按输入顺序发送消息，并用 ConversationTranscript 维护要显示的对话内容。
+// 负责握手、请求和回应配对、心跳超时、断线重连、按输入顺序发送消息，以及新建、列出和切换对话；
+// 用 ConversationTranscript 维护当前对话要显示的内容。
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import { ConversationTranscript, type ConversationView, type TranscriptView } from "@earendil-works/pi-durable";
 import { type ClientOptions, WebSocket } from "ws";
 import {
+	type ConversationSummary,
 	MAX_MESSAGE_BYTES,
 	type RequestBody,
 	type Result,
@@ -26,6 +28,8 @@ const REJECTED_TEXT = "令牌被拒绝：删掉 cli/config.json 里的 token，�
  */
 export const MAX_TEXT_BYTES = MAX_MESSAGE_BYTES - 1024;
 const TOO_LONG_TEXT = "消息太长，没有发送：一条消息最多约 1 MB（大约 35 万个汉字）";
+/** 根对话的编号：pi-durable 的根对话总是 1，后端启动时确保它存在。记下的对话找不到时改看它。 */
+const ROOT_CONVERSATION = 1;
 
 /** 第 attempt 次重连（从 0 数）之前等多久：1、2、4、8、16 秒，之后一直是 30 秒。 */
 export function reconnectDelay(attempt: number): number {
@@ -51,7 +55,9 @@ export type PendingMessage = {
 /** 界面需要的全部状态。每次变化都换一个新对象。 */
 export type ConnectionState = {
 	readonly status: ConnectionStatus;
-	/** 要显示的对话内容；还没收到过后端的视图时为 undefined。断线期间保留断线前的内容。 */
+	/** 当前看的对话的编号。 */
+	readonly conversationId: number;
+	/** 当前对话要显示的内容；还没收到过后端的视图时为 undefined。断线期间保留断线前的内容，切换时清空。 */
 	readonly view: TranscriptView | undefined;
 	/** 待发列表，按输入顺序。 */
 	readonly pending: readonly PendingMessage[];
@@ -63,9 +69,12 @@ export type ConnectionOptions = {
 	/** 后端地址，ws:// 或 wss:// 开头。 */
 	readonly url: string;
 	readonly token: string;
+	/** 一开始看的对话，通常是 config.json 里记下的那个。 */
 	readonly conversationId: number;
 	/** 状态每次变化时调用。 */
 	readonly onChange?: (state: ConnectionState) => void;
+	/** 当前对话换了、并且订阅成功时调用，用来写回 config.json。失败时把原因显示在状态栏，不影响切换。 */
+	readonly onConversationChange?: (conversationId: number) => Promise<void>;
 };
 
 export type Connection = {
@@ -77,14 +86,30 @@ export type Connection = {
 	send(text: string): boolean;
 	/** 中止对话当前的工作。没连上或失败时设置 error。 */
 	abort(): Promise<void>;
+	/** 列出所有对话，最近有活动的在前。没连上或失败时设置 error，返回 undefined。 */
+	list(): Promise<ConversationSummary[] | undefined>;
+	/** 新建一个对话（沿用当前对话的模型），然后切过去。不能新建或失败时设置 error。 */
+	create(): Promise<void>;
+	/** 切换到另一个对话。目标就是当前对话时什么都不做；不能切换或失败时设置 error。 */
+	switchTo(conversationId: number): Promise<void>;
 	/** 断开并停止重连，丢弃待发列表。连接关闭后完成。 */
 	close(): Promise<void>;
 };
 
 /** 连接后端并开始同步。断线后自动重连，直到调用 close() 或令牌被拒绝。地址写错时直接抛出异常。 */
 export function openConnection(options: ConnectionOptions): Connection {
-	const { url, token, conversationId } = options;
-	let state: ConnectionState = { status: "connecting", view: undefined, pending: [], error: undefined };
+	const { url, token } = options;
+	/** 当前看的对话。只在切换和改看根对话时变化，变化时本地视图和 transcript 一起换掉。 */
+	let conversationId = options.conversationId;
+	/** 上一次交给 onConversationChange 记下的对话。 */
+	let remembered = conversationId;
+	let state: ConnectionState = {
+		status: "connecting",
+		conversationId,
+		view: undefined,
+		pending: [],
+		error: undefined,
+	};
 	/** 当前的连接；关闭后为 undefined，直到下一次重连。 */
 	let socket: WebSocket | undefined;
 	/** 等待回应的请求，按请求编号。 */
@@ -102,17 +127,40 @@ export function openConnection(options: ConnectionOptions): Connection {
 	let raw: ConversationView | undefined;
 	let sending = false;
 	let filling = false;
+	/** 正在新建或切换对话：同一时间只做一件。 */
+	let switching = false;
+	let transcript = newTranscript(conversationId);
 
-	const transcript = new ConversationTranscript(async (query, limit) => {
-		const result = await request({ type: "entries", conversationId, query, limit });
-		if (!result.ok) throw new Error(result.error.message);
-		return result.value as ResultValue["entries"];
-	});
+	/** 为一个对话新建 ConversationTranscript：补缺口时读的是这个对话的条目，切换以后也不会读错。 */
+	function newTranscript(id: number): ConversationTranscript {
+		return new ConversationTranscript(async (query, limit) => {
+			const result = await request({ type: "entries", conversationId: id, query, limit });
+			if (!result.ok) throw new Error(result.error.message);
+			return result.value as ResultValue["entries"];
+		});
+	}
 
 	/** 更新状态并通知界面。 */
 	function update(patch: Partial<ConnectionState>): void {
 		state = { ...state, ...patch };
 		options.onChange?.(state);
+	}
+
+	/** 改看 id 这个对话：清空本地视图，换一个新的 transcript。旧对话还在路上的推送和补缺口结果都会被丢掉。 */
+	function showConversation(id: number): void {
+		conversationId = id;
+		raw = undefined;
+		transcript = newTranscript(id);
+		update({ conversationId: id, view: undefined });
+	}
+
+	/** 订阅成功后记下当前对话：和上次记下的不同时交给 onConversationChange，失败时设置 error。 */
+	function remember(): void {
+		if (conversationId === remembered) return;
+		remembered = conversationId;
+		options.onConversationChange?.(conversationId).catch((error: unknown) => {
+			update({ error: `没能记下当前对话：${error instanceof Error ? error.message : String(error)}` });
+		});
 	}
 
 	/** 建立一次连接。连接关闭后，除非已经 close() 或令牌被拒绝，按重连间隔再来一次。 */
@@ -147,12 +195,22 @@ export function openConnection(options: ConnectionOptions): Connection {
 		heartbeatTimer = setTimeout(() => current.terminate(), HEARTBEAT_TIMEOUT_MS);
 	}
 
-	/** 握手成功后订阅对话，从本地已有内容之后开始；成功后开始发送待发列表，失败就断开重连。 */
+	/**
+	 * 握手成功后订阅当前对话，从本地已有内容之后开始；成功后开始发送待发列表，失败就断开重连。
+	 * 当前对话不存在了（比如重置过数据目录）时，改看根对话，并提示一行。
+	 */
 	async function subscribe(current: WebSocket): Promise<void> {
 		resetHeartbeat(current);
 		let result: Result;
+		let notice: string | undefined;
 		try {
 			result = await request({ type: "watch", conversationId, from: transcript.resume?.from });
+			if (current !== socket) return;
+			if (!result.ok && result.error.code === "not_found" && conversationId !== ROOT_CONVERSATION) {
+				notice = `对话 #${conversationId} 不存在，已改看 #${ROOT_CONVERSATION}`;
+				showConversation(ROOT_CONVERSATION);
+				result = await request({ type: "watch", conversationId: ROOT_CONVERSATION });
+			}
 		} catch {
 			return; // 连接已断开，close 事件会安排重连。
 		}
@@ -164,7 +222,8 @@ export function openConnection(options: ConnectionOptions): Connection {
 		}
 		attempt = 0;
 		everConnected = true;
-		update({ status: "connected", error: undefined });
+		update({ status: "connected", error: notice });
+		remember();
 		void flush();
 	}
 
@@ -201,13 +260,18 @@ export function openConnection(options: ConnectionOptions): Connection {
 			}
 			case "watch.value":
 			case "watch.ops":
+				// 只处理当前对话的推送：切换以后，原来那个对话的推送可能还在路上。
 				if (message.conversationId !== conversationId) return;
+				// 还没有视图时收到的增量来自已经退订的旧订阅（切走又切回来时），丢掉：新的订阅总是先推送 watch.value。
+				if (message.type === "watch.ops" && raw === undefined) return;
 				raw = message.type === "watch.value" ? message.value : applyImmutable(raw, message.ops);
 				update({ view: transcript.merge(raw) });
 				fillGaps();
 				return;
 			case "watch.end":
-				// CLI 不发 unwatch，所以订阅结束一律当作连接出了问题：断开重连。
+				// 切换时退订原来的对话也会收到 watch.end，不用管。CLI 只在切换时退订，
+				// 所以当前对话的订阅结束一律当作连接出了问题：断开重连。
+				if (message.conversationId !== conversationId) return;
 				current.terminate();
 				return;
 		}
@@ -234,17 +298,18 @@ export function openConnection(options: ConnectionOptions): Connection {
 
 	/**
 	 * 补齐视图里的缺口：一次读一页，读完再找下一个缺口，直到没有缺口。
-	 * 读取失败（多半是断线）就停下，下次视图更新时再接着补。
+	 * 读取失败（多半是断线）就停下，下次视图更新时再接着补。读的过程中换了对话，结果丢掉，接着补新对话的缺口。
 	 */
 	function fillGaps(): void {
 		if (filling) return;
 		const gap = state.view?.items.find((item) => item.kind === "gap");
 		if (gap === undefined) return;
 		filling = true;
-		transcript.fillGap(gap, BACKGROUND_CONTEXT).then(
+		const owner = transcript;
+		owner.fillGap(gap, BACKGROUND_CONTEXT).then(
 			(view) => {
 				filling = false;
-				update({ view });
+				if (owner === transcript) update({ view });
 				fillGaps();
 			},
 			() => {
@@ -285,6 +350,46 @@ export function openConnection(options: ConnectionOptions): Connection {
 		}
 	}
 
+	/** 能不能换看别的对话：要连着后端、没有消息等着确认、没有别的切换正在进行。不能时设置 error，返回 false。 */
+	function canChange(action: string): boolean {
+		if (state.status !== "connected") {
+			update({ error: `没有连上后端，无法${action}` });
+			return false;
+		}
+		if (state.pending.length > 0) {
+			update({ error: "还有消息没确认送达，稍后再试" });
+			return false;
+		}
+		if (switching) {
+			update({ error: "正在切换对话，稍后再试" });
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * 改看 target：先清空本地视图，再退订原来的对话、订阅 target。
+	 * 退订的结果不用管：原来的订阅已经结束也没关系，它的 watch.end 会被忽略。订阅失败时断开重连，重连后接着订阅 target。
+	 */
+	async function watchInstead(target: number): Promise<void> {
+		const previous = conversationId;
+		showConversation(target);
+		request({ type: "unwatch", conversationId: previous }).catch(() => {});
+		let result: Result;
+		try {
+			result = await request({ type: "watch", conversationId: target });
+		} catch {
+			return; // 连接已断开：重连后订阅 target。
+		}
+		if (!result.ok) {
+			update({ error: `订阅对话失败：${result.error.message}` });
+			socket?.terminate();
+			return;
+		}
+		update({ error: undefined });
+		remember();
+	}
+
 	connect();
 
 	return {
@@ -314,6 +419,69 @@ export function openConnection(options: ConnectionOptions): Connection {
 				return;
 			}
 			update({ error: result.ok ? undefined : `中止失败：${result.error.message}` });
+		},
+		async list() {
+			if (state.status !== "connected") {
+				update({ error: "没有连上后端，无法读取对话列表" });
+				return undefined;
+			}
+			let result: Result;
+			try {
+				result = await request({ type: "list" });
+			} catch {
+				update({ error: "读取对话列表失败：连接断开" });
+				return undefined;
+			}
+			if (!result.ok) {
+				update({ error: `读取对话列表失败：${result.error.message}` });
+				return undefined;
+			}
+			update({ error: undefined });
+			return (result.value as ResultValue["list"]).items;
+		},
+		async create() {
+			if (!canChange("新建对话")) return;
+			switching = true;
+			try {
+				let result: Result;
+				try {
+					result = await request({ type: "create", modelFrom: conversationId });
+				} catch {
+					// 请求可能已经到了后端：不重发，免得建出两个。
+					update({ error: "不确定是否已经新建，用 /list 看看" });
+					return;
+				}
+				if (!result.ok) {
+					update({ error: `新建对话失败：${result.error.message}` });
+					return;
+				}
+				await watchInstead((result.value as ResultValue["create"]).conversationId);
+			} finally {
+				switching = false;
+			}
+		},
+		async switchTo(target) {
+			if (target === conversationId || !canChange("切换对话")) return;
+			switching = true;
+			try {
+				// 先确认目标存在：读一条条目，没有这个对话时回 not_found。对话不会被删除，确认过就不会在退订了原来的对话以后才发现订阅不了。
+				let check: Result;
+				try {
+					check = await request({ type: "entries", conversationId: target, query: {}, limit: 1 });
+				} catch {
+					update({ error: "切换对话失败：连接断开" });
+					return;
+				}
+				if (!check.ok) {
+					const reason =
+						check.error.code === "not_found" ? `没有对话 #${target}` : `切换对话失败：${check.error.message}`;
+					update({ error: reason });
+					return;
+				}
+				await watchInstead(target);
+			} finally {
+				switching = false;
+			}
 		},
 		close() {
 			if (!closing) {

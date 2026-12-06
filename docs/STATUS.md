@@ -8,7 +8,7 @@
 - 当前行为见 [SPEC.md](./SPEC.md)，代码怎么组织见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)，整体审查报告见 [reviews/2026-12-06.md](./reviews/2026-12-06.md)。
 
-正在进行 A-2（多对话）：第 1 步（协议和后端的新建、列出对话）已完成，下一步是第 2 步（CLI 连接层：切换、新建、列出），分步计划见阶段文档 [phases/phase-a-2.md](./phases/phase-a-2.md)。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
+正在进行 A-2（多对话）：第 1 步（协议和后端的新建、列出对话）、第 2 步（CLI 连接层的新建、列出、切换和记住当前对话）已完成，下一步是第 3 步（CLI 界面），分步计划见阶段文档 [phases/phase-a-2.md](./phases/phase-a-2.md)。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
 
 ## 等待开发者决定
 
