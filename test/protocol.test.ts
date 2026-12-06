@@ -23,6 +23,8 @@ describe("parseRequest：合法的请求", () => {
 			limit: 200,
 			cursor: { after: 10 },
 		},
+		{ type: "create", id: "9", modelFrom: 1 },
+		{ type: "list", id: "10" },
 	];
 
 	it.each(valid)("$type（请求编号 $id）通过校验", (request) => {
@@ -59,6 +61,10 @@ describe("parseRequest：被拒绝的请求", () => {
 		["query 里有多余字段", { ...entries, query: { limit: 5 } }, "/query/limit：不认识的字段"],
 		["order 取值不对", { ...entries, query: { order: "newest" } }, "/query/order：取值不对"],
 		["cursor 不是对象", { ...entries, cursor: "abc" }, "/cursor：类型不对"],
+		["create 缺 modelFrom", { type: "create", id: "9" }, "/modelFrom：缺少这个字段"],
+		["modelFrom 为 0", { type: "create", id: "9", modelFrom: 0 }, "/modelFrom：超出允许的范围"],
+		["modelFrom 不是数字", { type: "create", id: "9", modelFrom: "1" }, "/modelFrom：类型不对"],
+		["list 带多余字段", { type: "list", id: "9", conversationId: 1 }, "/conversationId：不认识的字段"],
 	];
 
 	it.each(rejected)("%s：回 bad_request 的原因，并带上请求编号", (_name, value, message) => {

@@ -49,8 +49,18 @@ const EntriesRequest = obj({
 	limit: int({ minimum: 1, maximum: 200 }),
 	cursor: opt(map(unknown())),
 });
+const CreateRequest = obj({ type: lit("create"), id: NonEmpty, modelFrom: PositiveId });
+const ListRequest = obj({ type: lit("list"), id: NonEmpty });
 
-const RequestSchema = union([WatchRequest, UnwatchRequest, SubmitRequest, AbortRequest, EntriesRequest]);
+const RequestSchema = union([
+	WatchRequest,
+	UnwatchRequest,
+	SubmitRequest,
+	AbortRequest,
+	EntriesRequest,
+	CreateRequest,
+	ListRequest,
+]);
 const requestValidator = compile(RequestSchema);
 
 /** CLI 发给后端的请求。 */
@@ -67,6 +77,21 @@ export type ResultValue = {
 	abort: null;
 	/** pi-durable 的一页条目：{ items, next? }。 */
 	entries: Page<EntryRecord, Cursor>;
+	/** 新对话的编号。 */
+	create: { conversationId: number };
+	/** 所有对话，最近有活动的在前。 */
+	list: { items: ConversationSummary[] };
+};
+
+/** 对话列表里的一项。 */
+export type ConversationSummary = {
+	conversationId: number;
+	/** 第一条用户消息的开头，最多 50 个字；还没有用户消息时为空字符串。 */
+	title: string;
+	/** 最近一条消息的时间（Unix 毫秒）；还没有消息时省略。回答取的是开始请求模型的时间。 */
+	lastActivity?: number;
+	/** 是否正在回答：pi.live 里有 run。 */
+	busy: boolean;
 };
 
 export type ErrorCode = "bad_request" | "not_found" | "already_watching" | "not_watching" | "unavailable" | "internal";

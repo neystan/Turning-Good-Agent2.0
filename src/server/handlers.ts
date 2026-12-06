@@ -1,4 +1,4 @@
-// watch / unwatch / submit / abort / entries 五种请求的处理函数。
+// watch / unwatch / submit / abort / entries / create / list 七种请求的处理函数。
 // 每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -12,6 +12,7 @@ import {
 	StorageRequestError,
 } from "@earendil-works/pi-durable";
 import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
+import { listConversations } from "./conversations.ts";
 
 /** 处理函数用到的后端状态。 */
 export type HandlerContext = {
@@ -37,6 +38,7 @@ type UnwatchRequest = Extract<Request, { type: "unwatch" }>;
 type SubmitRequest = Extract<Request, { type: "submit" }>;
 type AbortRequest = Extract<Request, { type: "abort" }>;
 type EntriesRequest = Extract<Request, { type: "entries" }>;
+type CreateRequest = Extract<Request, { type: "create" }>;
 
 /** 能预料到的请求错误：带上错误码和给人看的中文说明。 */
 class RequestError extends Error {
@@ -77,6 +79,10 @@ function respond(harness: Harness, peer: Peer, request: Exclude<Request, WatchRe
 			return abort(harness, request);
 		case "entries":
 			return entries(harness, request);
+		case "create":
+			return create(harness, request);
+		case "list":
+			return list(harness);
 	}
 }
 
@@ -189,4 +195,24 @@ async function entries(harness: Harness, request: EntriesRequest): Promise<Resul
 		if (error instanceof StorageRequestError) throw new RequestError("bad_request", "/cursor：不是上一页给出的值");
 		throw error;
 	}
+}
+
+/**
+ * 新建一个对话，沿用 modelFrom 这个对话当前的模型。
+ * 用户建的对话没有上级任务，所以是无归属的；无归属的新对话的 pi.agent 是空的，模型要在创建时传入。
+ * 不按请求去重：CLI 没收到回应时不重发，最多多出一个空对话。
+ */
+async function create(harness: Harness, request: CreateRequest): Promise<ResultValue["create"]> {
+	const source = await findConversation(harness, request.modelFrom);
+	const { model } = await source.agent(BACKGROUND_CONTEXT);
+	const conversation = await harness.createConversation(
+		{ ownership: { kind: "ownerless" }, ...(model === undefined ? {} : { agent: { model } }) },
+		BACKGROUND_CONTEXT,
+	);
+	return { conversationId: conversation.id };
+}
+
+/** 列出所有对话，最近有活动的在前。 */
+async function list(harness: Harness): Promise<ResultValue["list"]> {
+	return { items: await listConversations(harness) };
 }
