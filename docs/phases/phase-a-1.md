@@ -339,9 +339,14 @@ type Push =
 ### 8.1 启动
 
 1. 读 `~/.tgagent/cli/config.json`。不存在就用默认值创建：`{ "server": "ws://127.0.0.1:7420", "currentConversation": 1 }`。
-2. 配置里没有 `token` 时，从本机的 `~/.tgagent/server/token` 复制进配置。那个文件也不存在时，提示"先在这台电脑上启动一次 tga serve"并退出。
+2. 配置里没有 `token` 时，从本机的 `~/.tgagent/server/token` 复制进配置。那个文件也不存在（或去掉空白后为空）时，提示"先在这台电脑上启动一次 tga serve"并退出。
 3. 启动 pi-tui 界面，状态栏显示"连接中"。
 4. 连接后端（8.2），watch `currentConversation`，显示最近的消息，等待输入。
+
+config.json（`cli/config.ts`）：
+- 字段：`server`（以 `ws://` 或 `wss://` 开头）、`token`（可省略，省略时按第 2 条复制）、`currentConversation`（正整数）。出现其他字段就报错。
+- 写错时给出文件路径、具体问题（"字段位置：原因"）和正确格式，不带字段的值；JSON 语法错误只给行号和列号。开头带 BOM 的文件也接受。用 0o600 权限写入。
+- `server/` 和 `cli/` 互不依赖，后端令牌文件的路径由 `tga cli` 自己算出（`~/.tgagent/server/token`）。读取函数的目录作为参数传入，测试用临时目录。
 
 ### 8.2 连接与同步（connection.ts，和界面无关）
 
