@@ -633,6 +633,58 @@ describe("新建、列出和切换对话", () => {
 		expect(result).toMatchObject({ ok: true, value: { items: [{ conversationId: 1 }] } });
 	});
 
+	it("新建还没完成时，再新建或切换都不做，提示正在切换对话；完成后又能切换（简易后端）", async () => {
+		const held = Promise.withResolvers<FakeReply>();
+		const requests: Request["type"][] = [];
+		const backend = await startFakeBackend((request) => {
+			requests.push(request.type);
+			// 扣住新建的回应，模拟后端还没处理完。
+			return request.type === "create" ? held.promise : { ok: true, value: null };
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		const creating = probe.connection.create();
+		await vi.waitFor(() => expect(requests).toContain("create"));
+		await probe.connection.switchTo(2);
+		expect(probe.connection.state.error).toBe("正在切换对话，稍后再试");
+		await probe.connection.create();
+		expect(probe.connection.state.error).toBe("正在切换对话，稍后再试");
+		// 后端只收到一次新建，也没收到切换前确认目标存在用的 entries。
+		expect(requests.filter((type) => type === "create")).toHaveLength(1);
+		expect(requests).not.toContain("entries");
+
+		held.resolve({ ok: true, value: { conversationId: 5 } });
+		await creating;
+		expect(probe.connection.state.conversationId).toBe(5);
+		await probe.connection.switchTo(1);
+		expect(probe.connection.state.conversationId).toBe(1);
+	});
+
+	it("新建发出后没收到回应就断线：提示不确定是否已经新建，重连后不重发（简易后端）", async () => {
+		const requests: Request["type"][] = [];
+		const backend = await startFakeBackend((request) => {
+			requests.push(request.type);
+			// 新建的回应一直不来：模拟请求已经到了后端、回应还在路上时断线。
+			return request.type === "create" ? new Promise<FakeReply>(() => {}) : { ok: true, value: null };
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		const creating = probe.connection.create();
+		await vi.waitFor(() => expect(requests).toContain("create"));
+		backend.sockets[0]?.terminate();
+		await creating;
+		expect(probe.connection.state.error).toBe("不确定是否已经新建，用 /list 看看");
+		expect(probe.connection.state.conversationId).toBe(1);
+
+		// 重连成功以后，后端没有收到第二次新建。
+		await probe.waitFor(statusIs("connected"));
+		await realSleep(300);
+		expect(backend.sockets).toHaveLength(2);
+		expect(requests.filter((type) => type === "create")).toHaveLength(1);
+	});
+
 	it("列出对话：内容和后端给的一致，最近有活动的在前", async () => {
 		const { server, faux } = await startTestServer();
 		faux.setResponses([fauxAssistantMessage("收到")]);
