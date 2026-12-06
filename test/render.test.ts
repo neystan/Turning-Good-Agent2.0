@@ -1,0 +1,168 @@
+import type { ConversationRecord, EntryRecord, TranscriptView } from "@earendil-works/pi-durable";
+import { type Component, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { describe, expect, it } from "vitest";
+import type { ConnectionState, PendingMessage } from "../src/cli/connection.ts";
+import { AnswerView, entryView, liveAnswer, queueText, statusText } from "../src/cli/ui/render.ts";
+
+/** 组件按 width 渲染后的文字：去掉颜色等控制序列和行尾空格。同时检查每行都不超过宽度。 */
+function textOf(component: Component, width = 40): string[] {
+	const lines = component.render(width);
+	for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+	return lines.map((line) => stripTerminalSequences(line).trimEnd());
+}
+
+/** 一段多行文字去掉控制序列后的各行。 */
+function plain(text: string): string[] {
+	return text === "" ? [] : text.split("\n").map((line) => stripTerminalSequences(line));
+}
+
+let nextId = 1;
+
+/** 测试用的条目。 */
+function entry(kind: string, model?: unknown): EntryRecord {
+	return { id: nextId++, conversationId: 1, kind, model: model === undefined ? undefined : [model] } as EntryRecord;
+}
+
+/** 测试用的用户消息条目。 */
+function userEntry(content: unknown): EntryRecord {
+	return entry("pi.user", { role: "user", content, timestamp: 0 });
+}
+
+/** 测试用的回答条目。 */
+function answerEntry(content: unknown[], stopReason = "stop", errorMessage?: string): EntryRecord {
+	return entry("pi.assistant", { role: "assistant", content, stopReason, errorMessage });
+}
+
+/** 测试用的连接状态：docs 是视图里的内置文档；不给 docs 时还没有视图。 */
+function stateWith(options: {
+	status?: ConnectionState["status"];
+	docs?: Record<string, unknown>;
+	pending?: PendingMessage[];
+	error?: string;
+}): ConnectionState {
+	const view =
+		options.docs === undefined
+			? undefined
+			: ({ conversation: {} as ConversationRecord, docs: options.docs, items: [] } as unknown as TranscriptView);
+	return { status: options.status ?? "connected", view, pending: options.pending ?? [], error: options.error };
+}
+
+describe("条目的显示", () => {
+	it("用户消息：第一行前面是 ›，换行和折行后对齐缩进，原样显示不按 Markdown 渲染", () => {
+		expect(textOf(entryView(userEntry("你好\n**不加粗**")))).toEqual(["› 你好", "  **不加粗**"]);
+		// 宽度 12：每行除去前缀最多 10 列，也就是 5 个汉字。
+		expect(textOf(entryView(userEntry("一二三四五六七八九十")), 12)).toEqual(["› 一二三四五", "  六七八九十"]);
+		expect(textOf(entryView(userEntry([{ type: "text", text: "看图：" }, { type: "image" }])))).toEqual([
+			"› 看图：[图片]",
+		]);
+	});
+
+	it("回答：思考内容灰色斜体在上，空一行后是按 Markdown 渲染的正文", () => {
+		const view = entryView(
+			answerEntry([
+				{ type: "thinking", thinking: "先想一想" },
+				{ type: "text", text: "**答案**是 42" },
+			]),
+		);
+		expect(textOf(view)).toEqual(["先想一想", "", "答案是 42"]);
+		const [thinking] = view.render(40);
+		expect(thinking).toContain("\x1b[3m");
+		expect(thinking).toContain("\x1b[38;5;8m");
+	});
+
+	it("回答没有正常结束：末尾加一句说明", () => {
+		const text = [{ type: "text", text: "说到一半" }];
+		expect(textOf(entryView(answerEntry(text, "aborted")))).toEqual(["说到一半", "（已中断）"]);
+		expect(textOf(entryView(answerEntry(text, "error", "额度不足")))).toEqual(["说到一半", "出错：额度不足"]);
+		expect(textOf(entryView(answerEntry([], "error")))).toEqual(["出错：原因不明"]);
+		expect(textOf(entryView(answerEntry(text, "length")))).toEqual(["说到一半", "（回答达到长度上限，被截断了）"]);
+	});
+
+	it("压缩、系统提示、重置和其他种类各显示一行提示", () => {
+		expect(textOf(entryView(entry("pi.compaction")))).toEqual(["已压缩较早的内容"]);
+		expect(textOf(entryView(entry("pi.system")))).toEqual(["系统提示已更新"]);
+		expect(textOf(entryView(entry("pi.reset")))).toEqual(["开始了新的上下文"]);
+		expect(textOf(entryView(entry("test.note")))).toEqual(["test.note"]);
+	});
+});
+
+describe("正在生成的回答", () => {
+	it("每次更新复用已有的 Markdown 组件，只换文字；没有回答时什么也不显示", () => {
+		const answer = new AnswerView();
+		answer.update({ content: [{ type: "text", text: "正在" }] });
+		const [markdown] = answer.children;
+		answer.update({ content: [{ type: "text", text: "正在生成" }] });
+		expect(answer.children[0]).toBe(markdown);
+		expect(textOf(answer)).toEqual(["正在生成"]);
+		answer.update(undefined);
+		expect(textOf(answer)).toEqual([]);
+	});
+
+	it("从 pi.live 里取出正在生成的回答", () => {
+		const live = {
+			run: { taskId: 1, inputs: [1], turns: 0 },
+			generation: { attempt: 1, message: { content: [{ type: "text", text: "一半" }] } },
+		};
+		expect(liveAnswer(stateWith({ docs: { "pi.live": live } }))?.content).toEqual([{ type: "text", text: "一半" }]);
+		expect(liveAnswer(stateWith({ docs: {} }))).toBeUndefined();
+		expect(liveAnswer(stateWith({}))).toBeUndefined();
+	});
+});
+
+describe("排队和待发的消息", () => {
+	it("先列收件箱里排队的用户消息，再列待发列表；直接写入条目的提交不算", () => {
+		const state = stateWith({
+			docs: {
+				"pi.inbox": {
+					items: [
+						{ id: 5, mode: "steer", content: "排队的一条" },
+						{ id: 6, mode: "write", entry: { kind: "test.note" } },
+					],
+				},
+			},
+			pending: [
+				{ requestId: "r-1", text: "已经发出", status: "unconfirmed" },
+				{ requestId: "r-2", text: "还没发出", status: "waiting" },
+			],
+		});
+		expect(plain(queueText(state))).toEqual(["排队中：排队的一条", "等待发送：已经发出", "等待发送：还没发出"]);
+		expect(queueText(stateWith({ docs: {} }))).toBe("");
+	});
+});
+
+describe("状态栏", () => {
+	const docs = {
+		"pi.live": { run: { taskId: 1, inputs: [1], turns: 0 } },
+		"pi.inbox": { items: [{ id: 2, mode: "steer", content: "第二条" }] },
+		"pi.agent": { model: { provider: "faux", modelId: "faux-1" } },
+	};
+
+	it("连接状态、忙闲、排队数和当前模型", () => {
+		expect(plain(statusText(stateWith({ status: "connecting" })))).toEqual(["连接中"]);
+		expect(plain(statusText(stateWith({ docs })))).toEqual(["已连接 · 回答中 · 排队 1 · faux/faux-1"]);
+		expect(plain(statusText(stateWith({ status: "reconnecting", docs: { "pi.live": {} } })))).toEqual([
+			"重连中 · 空闲",
+		]);
+	});
+
+	it("失败原因另起一行：连接层的失败优先，其次是等待重试的模型请求，再次是上一次 run 的失败；自己中止的不算", () => {
+		const failed = { runFailure: { taskId: 1, inputs: [1], reason: "model_error", detail: "401 Unauthorized" } };
+		const retrying = { ...failed, generation: { attempt: 2, retry: { at: 0, error: "连接超时" } } };
+		const lines = (state: ConnectionState) => plain(statusText(state)).slice(1);
+
+		expect(lines(stateWith({ docs: { "pi.live": failed } }))).toEqual(["模型出错：401 Unauthorized"]);
+		expect(lines(stateWith({ docs: { "pi.live": retrying } }))).toEqual(["模型请求失败，稍后重试：连接超时"]);
+		expect(lines(stateWith({ docs: { "pi.live": retrying }, error: "发送失败：后端内部错误" }))).toEqual([
+			"发送失败：后端内部错误",
+		]);
+		expect(
+			lines(stateWith({ docs: { "pi.live": { runFailure: { ...failed.runFailure, reason: "aborted" } } } })),
+		).toEqual([]);
+		expect(
+			lines(
+				stateWith({ docs: { "pi.live": { runFailure: { taskId: 1, inputs: [1], reason: "nothing_to_answer" } } } }),
+			),
+		).toEqual(["没有需要回答的内容"]);
+		expect(lines(stateWith({ status: "rejected", error: "令牌被拒绝：……" }))).toEqual(["令牌被拒绝：……"]);
+	});
+});
