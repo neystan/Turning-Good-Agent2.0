@@ -1,0 +1,192 @@
+// watch / unwatch / submit / abort / entries 五种请求的处理函数（阶段 A-1 文档第 6.7 节）。
+// 每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
+import { inspect } from "node:util";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import {
+	type Conversation,
+	type ConversationId,
+	type ConversationWatch,
+	type Cursor,
+	type EntryId,
+	type Harness,
+	StorageRequestError,
+} from "@earendil-works/pi-durable";
+import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
+
+/** 处理函数用到的后端状态。 */
+export type HandlerContext = {
+	readonly harness: Harness;
+	/** 后端是否正在关闭：关闭期间出的错一律回 unavailable。 */
+	readonly closing: () => boolean;
+	/** 写后端日志。不能写入令牌、密钥和对话内容。 */
+	readonly log: (line: string) => void;
+};
+
+/** 处理函数眼里的一个连接。 */
+export type Peer = {
+	/** 发出一条消息，等它交给网络后返回；连接已经断开时直接返回。从不抛错。 */
+	send(message: ServerMessage): Promise<void>;
+	/** 这个连接开着的 watch，按对话编号。值是建立中的 watch，建立失败时得到 undefined。 */
+	readonly watches: Map<number, Promise<ConversationWatch | undefined>>;
+	/** 登记一件在请求之外继续进行的工作（watch 结束时的推送）；后端关闭时，等它做完再断开连接。 */
+	track(work: Promise<void>): void;
+};
+
+type WatchRequest = Extract<Request, { type: "watch" }>;
+type UnwatchRequest = Extract<Request, { type: "unwatch" }>;
+type SubmitRequest = Extract<Request, { type: "submit" }>;
+type AbortRequest = Extract<Request, { type: "abort" }>;
+type EntriesRequest = Extract<Request, { type: "entries" }>;
+
+/** 能预料到的请求错误：带上错误码和给人看的中文说明。 */
+class RequestError extends Error {
+	readonly code: ErrorCode;
+
+	constructor(code: ErrorCode, message: string) {
+		super(message);
+		this.name = "RequestError";
+		this.code = code;
+	}
+}
+
+/** 构造一条错误回应。 */
+export function errorResult(id: string | null, code: ErrorCode, message: string): Result {
+	return { type: "result", id, ok: false, error: { code, message } };
+}
+
+/** 处理一个请求，恰好回一条 result。出错时按阶段文档第 7.5 节转成错误码。 */
+export async function handleRequest(context: HandlerContext, peer: Peer, request: Request): Promise<void> {
+	try {
+		// watch 回 result 之后还要接着推送，所以自己回 result。
+		if (request.type === "watch") return await watch(context, peer, request);
+		const value = await respond(context.harness, peer, request);
+		await peer.send({ type: "result", id: request.id, ok: true, value });
+	} catch (error) {
+		await peer.send(failure(context, request.id, error));
+	}
+}
+
+/** 处理 watch 以外的请求，返回回应里的 value。 */
+function respond(harness: Harness, peer: Peer, request: Exclude<Request, WatchRequest>): Promise<unknown> {
+	switch (request.type) {
+		case "unwatch":
+			return unwatch(peer, request);
+		case "submit":
+			return submit(harness, request);
+		case "abort":
+			return abort(harness, request);
+		case "entries":
+			return entries(harness, request);
+	}
+}
+
+/** 把处理请求时的异常转成错误回应。不认识的异常只把详情写进日志，回应里不带。 */
+function failure(context: HandlerContext, id: string, error: unknown): Result {
+	if (error instanceof RequestError) return errorResult(id, error.code, error.message);
+	if (context.closing()) return errorResult(id, "unavailable", "后端正在关闭");
+	context.log(`处理请求时出错：${inspect(error)}`);
+	return errorResult(id, "internal", "后端内部错误，详情见后端日志");
+}
+
+/** 按编号找对话，找不到时报 not_found。 */
+async function findConversation(harness: Harness, id: number): Promise<Conversation> {
+	const conversation = await harness.conversation(id as ConversationId, BACKGROUND_CONTEXT);
+	if (conversation === undefined) throw new RequestError("not_found", `没有编号为 ${id} 的对话`);
+	return conversation;
+}
+
+/**
+ * 开始看一个对话。顺序固定：先回 result，再推送 watch.value，之后才推送 watch.ops；watch 结束时推送 watch.end。
+ * 每次推送都等交给网络后才返回，这期间 pi-durable 把新的变化合并起来，所以客户端很慢时后端也不会无限堆积。
+ */
+async function watch(context: HandlerContext, peer: Peer, request: WatchRequest): Promise<void> {
+	const { conversationId } = request;
+	if (peer.watches.has(conversationId)) {
+		throw new RequestError("already_watching", "这个连接已经在看这个对话");
+	}
+	// 在第一次 await 之前占好位置：同时到达的第二个 watch 会看到它。
+	const opening = openWatch(context.harness, request);
+	const slot = opening.catch(() => undefined);
+	peer.watches.set(conversationId, slot);
+	let handle: ConversationWatch;
+	try {
+		handle = await opening;
+	} catch (error) {
+		if (peer.watches.get(conversationId) === slot) peer.watches.delete(conversationId);
+		throw error;
+	}
+
+	// 记下开始时的视图；之后的每批变化都相对它，watch.value 必须发这一份。
+	const initial = handle.value;
+	const delivered = Promise.withResolvers<void>();
+	handle.start(async (call) => {
+		await delivered.promise;
+		if (call.kind === "value") {
+			await peer.send({ type: "watch.ops", conversationId, ops: call.ops });
+		} else {
+			// pi-durable 暂时算不出这个对话的视图：watch 还开着，下一批变化会整体替换视图，这里只记日志。
+			context.log(`对话 ${conversationId} 的视图暂时出错：${inspect(call.error)}`);
+		}
+	});
+	peer.track(
+		handle.closed.then(async (end) => {
+			await delivered.promise;
+			if (peer.watches.get(conversationId) === slot) peer.watches.delete(conversationId);
+			await peer.send({ type: "watch.end", conversationId, reason: end.kind });
+		}),
+	);
+	await peer.send({ type: "result", id: request.id, ok: true, value: null });
+	await peer.send({ type: "watch.value", conversationId, value: initial });
+	delivered.resolve();
+}
+
+/** 找到对话并建立 watch；from 有值时，视图的条目窗口从这一条开始。 */
+async function openWatch(harness: Harness, request: WatchRequest): Promise<ConversationWatch> {
+	const conversation = await findConversation(harness, request.conversationId);
+	const window = request.from === undefined ? undefined : { from: request.from as EntryId };
+	return conversation.watch(BACKGROUND_CONTEXT, window);
+}
+
+/** 停止看一个对话。watch.end 由 watch 的结束处理推送。 */
+async function unwatch(peer: Peer, request: UnwatchRequest): Promise<ResultValue["unwatch"]> {
+	const { conversationId } = request;
+	const slot = peer.watches.get(conversationId);
+	const handle = await slot;
+	if (handle === undefined) throw new RequestError("not_watching", "这个连接没在看这个对话");
+	// 先让出位置：收到回应后可以马上重新 watch。
+	if (peer.watches.get(conversationId) === slot) peer.watches.delete(conversationId);
+	await handle.stop();
+	return null;
+}
+
+/**
+ * 提交一条消息。成功只表示消息已经存下，不表示已经回答。
+ * 同一对话里 requestId 相同的提交，pi-durable 返回已有的那一个，不会存两次。
+ */
+async function submit(harness: Harness, request: SubmitRequest): Promise<ResultValue["submit"]> {
+	const conversation = await findConversation(harness, request.conversationId);
+	const submission = await conversation.submit(
+		{ type: "input", content: request.text, requestId: request.requestId, whenBusy: request.whenBusy ?? "steer" },
+		BACKGROUND_CONTEXT,
+	);
+	return { submissionId: submission.id };
+}
+
+/** 中止对话当前的工作：撤回排队的输入，中止正在进行的回答，等对话空闲才返回。 */
+async function abort(harness: Harness, request: AbortRequest): Promise<ResultValue["abort"]> {
+	const conversation = await findConversation(harness, request.conversationId);
+	await conversation.abort(BACKGROUND_CONTEXT);
+	return null;
+}
+
+/** 分页读取对话的条目。cursor 要原样传回上一页的 next，否则 pi-durable 报 StorageRequestError。 */
+async function entries(harness: Harness, request: EntriesRequest): Promise<ResultValue["entries"]> {
+	const conversation = await findConversation(harness, request.conversationId);
+	const query = request.query as { minEntryId?: EntryId; maxEntryId?: EntryId; order?: "ascending" | "descending" };
+	try {
+		return await conversation.entries(query, request.limit, request.cursor as Cursor | undefined, BACKGROUND_CONTEXT);
+	} catch (error) {
+		if (error instanceof StorageRequestError) throw new RequestError("bad_request", "/cursor：不是上一页给出的值");
+		throw error;
+	}
+}

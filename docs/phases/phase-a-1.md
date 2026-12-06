@@ -15,7 +15,7 @@ A-1 只打通"后端常驻 → 协议 → CLI"这条链路，A-2 到 A-6 都在�
 | 后端 `tga serve`：单实例锁、令牌、读取 models.json、pi-durable、WebSocket 网关 | 多个对话，`/new` `/list` `/switch`（A-2） |
 | 协议：5 种请求、3 种推送、统一的回应和错误码 | `/model`、models.json 热加载（A-3） |
 | CLI `tga cli`：连接与同步、pi-tui 界面 | 读写文件、bash 等工具（A-4） |
-| 连续对话、自动压缩、忙时并入当前 run、Esc 中止 | 网页搜索和抓取（A-5） |
+| 连续对话、自动压缩、忙时排队并在回答完后接着答、Esc 中止 | 网页搜索和抓取（A-5） |
 | 断线重连、消息去重、后端重启后接着做 | 用户画像和系统提示（A-6） |
 
 两个前提：
@@ -64,7 +64,7 @@ A-1 只打通"后端常驻 → 协议 → CLI"这条链路，A-2 到 A-6 都在�
 │        └─ render.ts  把条目和状态对应成显示组件
 └─ test/
    ├─ *.test.ts
-   └─ fixtures/        测试用的后端启动脚本（用假模型）等
+   └─ fixtures/        测试用的假模型、后端启动脚本、测试客户端等
 ```
 
 依赖方向：
@@ -116,7 +116,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 `tga serve [--data <目录>] [--port <端口>]`：数据目录默认 `~/.tgagent/server`，端口默认 7420，只监听 127.0.0.1。
 
-`serve.ts` 导出一个启动函数（例如 `startServer({ dataDir, port, models? })`），`tga serve` 和测试都用它。测试可以通过 `models` 直接传入假模型和默认模型，跳过 models.json；`port` 传 0 时由系统分配。函数返回实际端口和关闭方法，关闭方法可以重复调用。
+`serve.ts` 导出一个启动函数 `startServer({ dataDir, port, models?, log? })`，`tga serve` 和测试都用它。测试可以通过 `models` 直接传入假模型和默认模型，跳过 models.json；`port` 传 0 时由系统分配；`log` 用来写 6.9 的日志，`tga serve` 打印到终端，测试不传就不写。函数返回实际端口和关闭方法，关闭方法按 6.8 关闭，可以重复调用。
 
 ### 6.2 启动顺序
 
@@ -196,7 +196,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 ### 6.7 网关
 
-**监听**：`http.createServer()` 加上 `ws` 的 `WebSocketServer({ noServer: true, maxPayload: 1 MiB })`。在 HTTP 的 `upgrade` 事件里做 6.4 的检查，通过后调用 `handleUpgrade`。普通 HTTP 请求一律回 426。客户端发来的单条消息超过 1 MiB 时，`ws` 会断开这个连接。
+**监听**：`http.createServer()` 加上 `ws` 的 `WebSocketServer({ noServer: true, maxPayload: 1 MiB })`。在 HTTP 的 `upgrade` 事件里做 6.4 的检查，通过后调用 `handleUpgrade`；被拒时回只有状态行的 HTTP 响应并关闭连接，正在关闭时回 503。普通 HTTP 请求一律回 426。客户端发来的单条消息超过 1 MiB 时，`ws` 会断开这个连接（关闭码 1009）。端口被占用时报 `StartupError`（"端口 N 已被占用"）。
 
 **每个连接记住**：是否还活着（心跳用）；开着哪些 watch（按对话编号）。
 
@@ -212,13 +212,13 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 | 请求 | 做什么 |
 |---|---|
-| `watch` | 用 `harness.conversation(编号, ctx)` 找对话，找不到回 `not_found`；这个连接已经在看这个对话，回 `already_watching`（同时到达的两个 watch 也要正确处理）。调用 `conversation.watch(ctx, from 有值 ? { from } : undefined)`，回 `result`（值为 `null`），推送 `watch.value`（`handle.value`），然后 `handle.start()`：每次 `kind === "value"` 的调用推送一条 `watch.ops`（`call.ops`）。`handle.closed` 结束时，从连接里移除这个 watch；连接还在，就推送 `watch.end`（`reason` 为 WatchEnd 的 `kind`）。 |
-| `unwatch` | 没在看，回 `not_watching`；否则 `await handle.stop()`，回 `result`（值为 `null`）。`watch.end` 由上面的结束处理推送。 |
+| `watch` | 用 `harness.conversation(编号, ctx)` 找对话，找不到回 `not_found`；这个连接已经在看这个对话，回 `already_watching`（同时到达的两个 watch 也要正确处理：在第一次 await 之前就占好位置）。调用 `conversation.watch(ctx, from 有值 ? { from } : undefined)`，回 `result`（值为 `null`），推送 `watch.value`（`handle.value`），之后每次 `kind === "value"` 的调用推送一条 `watch.ops`（`call.ops`）。实现上拿到 handle 就记下 `handle.value` 并 `start()`，监听函数等 `watch.value` 发出后才推送，消息顺序不变。`kind === "failed"` 的调用（pi-durable 暂时算不出视图，watch 还开着，下一批变化会整体替换视图）不推送，只记日志。`handle.closed` 结束时，从连接里移除这个 watch；连接还在，就推送 `watch.end`（`reason` 为 WatchEnd 的 `kind`）。 |
+| `unwatch` | 没在看，回 `not_watching`；否则先从连接里移除这个 watch（收到回应后可以马上重新 watch），再 `await handle.stop()`，回 `result`（值为 `null`）。`watch.end` 由上面的结束处理推送。 |
 | `submit` | 找对话；调用 `conversation.submit({ type: "input", content: text, requestId, whenBusy }, ctx)`，`whenBusy` 省略时用 `"steer"`；回 `{ submissionId }`。这只表示消息已经存下，不表示已经回答。同一对话里 `requestId` 相同的提交，pi-durable 返回已有的那一个，不会存两次。 |
 | `abort` | 找对话；`await conversation.abort(ctx)`，回 `result`（值为 `null`）。pi-durable 会撤回排队的输入，中止当前的工作，等对话变成空闲才返回；对话本来就空闲时直接成功。 |
-| `entries` | 找对话；调用 `conversation.entries(query, limit, cursor, ctx)`，回 `{ items, next }`。 |
+| `entries` | 找对话；调用 `conversation.entries(query, limit, cursor, ctx)`，回 `{ items, next }`。`cursor` 不是上一页给出的值时，pi-durable 报 `StorageRequestError`，回 `bad_request`（"/cursor：不是上一页给出的值"）。 |
 
-**错误**：异常按 7.5 转成错误码；不认识的错误回 `internal`，详情只打印到后端日志。
+**错误**：异常按 7.5 转成错误码；后端正在关闭时出的错回 `unavailable`；不认识的错误回 `internal`，详情只打印到后端日志。
 
 ### 6.8 关闭
 
@@ -226,7 +226,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 1. 停止接受新连接；之后收到的请求回 `unavailable`。
 2. `harness.close(ctx)`：所有 watch 以 `ended` 结束，并推送 `watch.end`。正在进行的模型请求被停下；正常关闭不算崩溃，下次启动时会重新发送这个请求。
-3. 关闭所有连接（关闭码 1001），释放单实例锁，退出码 0。
+3. 等正在处理的请求回完、`watch.end` 推送完，关闭所有连接（关闭码 1001），释放单实例锁，退出码 0。
 
 关闭过程中再按一次 Ctrl+C，立即退出。
 
@@ -399,7 +399,7 @@ type Push =
    1. 回车，CLI 发 `submit`；后端提交这条消息（存进 tga.db；对话空闲时开始一次 run），回 `result`。
    2. 模型流式返回，pi-durable 最多每 100 ms 把新内容提交到 `pi.live`；后端推送 `watch.ops`，CLI 更新底部的流式区域。
    3. 回答完成，pi-durable 写入 `pi.assistant` 条目；CLI 把流式区域换成正式消息。
-2. **忙时再发一条**：`submit`（`whenBusy: "steer"`）→ 消息进入 `pi.inbox`，界面显示"排队中" → 当前这段回答生成完后，消息并入同一个 run（A-1 没有工具，衔接点就是回答结束时），模型接着回答它。
+2. **忙时再发一条**：`submit`（`whenBusy: "steer"`）→ 消息进入 `pi.inbox`，界面显示"排队中" → 当前这段回答生成完后，模型紧接着回答它，中间对话不空闲。A-1 没有工具，回答结束是唯一的衔接点：pi-durable 在这里先结算当前 run 的输入，再用排队的消息开始下一个 run，两件事在同一次提交里完成（pi-durable 规范 `spec.md` 的 final boundary）。所以这条消息不是并入当前 run，而是开始下一个 run。
 3. **中止**：Esc → `abort` → 后端撤回排队的消息、中止当前工作、等对话空闲 → `result` → 状态栏回到空闲。已生成的部分保留为一条被中断的回答。
 4. **断线重连**：见 8.2。
 5. **后端重启或崩溃**：
@@ -432,7 +432,10 @@ type Push =
 - vitest。每个用例用自己的临时数据目录，端口传 0。
 - 模型用 pi-ai 的假模型 `fauxProvider`：可以预设回答、设定流式速度（`tokensPerSecond`）和上下文窗口（`contextWindow`），回答也可以写成函数，用来检查发给模型的上下文。
 - 后端测试直接调用 `startServer()`，传入假模型；需要"强行结束进程"的用例（单实例、崩溃重启），由 `test/fixtures/` 里的脚本在子进程中启动后端。
-- 协议测试用 `ws` 写测试客户端；断线重连和后端重启的测试用 `connection.ts` 本身。
+- 协议测试用 `ws` 写测试客户端（`test/fixtures/test-client.ts`：按请求编号配对回应，用 `applyImmutable` 维护本地视图）；断线重连和后端重启的测试用 `connection.ts` 本身。
+- 压缩用 pi-durable 的默认设置触发：默认保留最近约 2 万 token，历史超过这个量才有可压缩的部分，所以把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
+- 心跳用 vitest 的假定时器（只替换 `setInterval`）把时间快进，不为测试加配置项；不回 pong 的客户端用 `ws` 的 `autoPong: false` 模拟。
+- Windows 上 Node 给子进程发 SIGINT 等于强行结束它，测不了 Ctrl+C。关闭流程在进程内调用关闭方法测试，按 Ctrl+C 退出由开发者手动验证。
 - 测试只用虚构数据，不读开发者的 models.json 和密钥。
 
 ## 12. 分步计划
@@ -460,7 +463,7 @@ type Push =
 5. 去重：同一个 requestId 提交两次，对话里只出现一条用户消息，两次回应的 submissionId 相同。
 6. 断线重连：回答过程中断开连接，重连后补齐，最终的对话内容和没断线的客户端一致。
 7. 后端重启：回答过程中正常关闭或强行结束后端，重新启动后能接着回答，客户端最终拿到完整的回答。
-8. 忙时与中止：回答过程中再发一条消息，它会并入当前 run 并得到回答；中止后对话回到空闲。
+8. 忙时与中止：回答过程中再发一条消息，它先排队，当前回答结束后紧接着得到回答，中间对话不空闲（原写"并入当前 run"，与 pi-durable 的实际行为不符，2026-12-05 改正，见第 9 节第 2 条）；中止后对话回到空闲。
 9. 配置出错：models.json 不存在、不是合法 JSON、字段不对时，后端拒绝启动，并给出文件路径和正确格式；输出里没有密钥。
 10. 压缩：用上下文窗口很小的假模型触发自动压缩，压缩后对话能继续进行。
 

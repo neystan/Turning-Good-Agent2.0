@@ -44,39 +44,39 @@ async function rootModel(server: Server) {
 
 describe("startServer", () => {
 	it("第一次启动时用默认模型创建根对话；换了默认模型再启动，根对话的模型不变", async () => {
-		const first = await start({ dataDir, models: fauxModels("faux-1") });
+		const first = await start({ dataDir, port: 0, models: fauxModels({ defaultModel: "faux-1" }) });
 		expect(first.root.id).toBe(ROOT_CONVERSATION_ID);
 		expect(await rootModel(first)).toEqual({ provider: "faux", modelId: "faux-1" });
 		await first.close();
 
-		const second = await start({ dataDir, models: fauxModels("faux-2") });
+		const second = await start({ dataDir, port: 0, models: fauxModels({ defaultModel: "faux-2" }) });
 		expect(await rootModel(second)).toEqual({ provider: "faux", modelId: "faux-1" });
 	});
 
 	it("准备令牌，重启后沿用同一个", async () => {
-		const first = await start({ dataDir, models: fauxModels() });
+		const first = await start({ dataDir, port: 0, models: fauxModels() });
 		expect(first.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
 		expect(await readFile(join(dataDir, "token"), "utf8")).toBe(first.token);
 		await first.close();
 
-		const second = await start({ dataDir, models: fauxModels() });
+		const second = await start({ dataDir, port: 0, models: fauxModels() });
 		expect(second.token).toBe(first.token);
 	});
 
 	it("数据目录不存在时自动创建（包括上层目录）", async () => {
 		const nested = join(dataDir, "a", "b", "server");
-		const server = await start({ dataDir: nested, models: fauxModels() });
+		const server = await start({ dataDir: nested, port: 0, models: fauxModels() });
 		expect(await readFile(join(nested, "token"), "utf8")).toBe(server.token);
 	});
 
 	it("不传模型时读取数据目录下的 models.json", async () => {
 		await writeFile(join(dataDir, "models.json"), JSON.stringify({ providers: { deepseek: { apiKey: KEY } } }));
-		const server = await start({ dataDir });
+		const server = await start({ dataDir, port: 0 });
 		expect(await rootModel(server)).toEqual({ provider: "deepseek", modelId: "deepseek-flash" });
 	});
 
 	it("关闭后释放单实例锁，关闭可以重复调用", async () => {
-		const server = await startServer({ dataDir, models: fauxModels() });
+		const server = await startServer({ dataDir, port: 0, models: fauxModels() });
 		await server.close();
 		await server.close();
 		acquireLock(dataDir)();
@@ -97,7 +97,7 @@ describe("startServer：models.json 有问题时拒绝启动（完成标准第 9
 	it.each(cases)("%s：给出文件路径、问题和正确写法，不带密钥，并释放锁", async (_name, content, problem) => {
 		const path = join(dataDir, "models.json");
 		if (content !== undefined) await writeFile(path, content);
-		const error = await startServer({ dataDir }).then(
+		const error = await startServer({ dataDir, port: 0 }).then(
 			(server) => {
 				servers.push(server);
 				return undefined;

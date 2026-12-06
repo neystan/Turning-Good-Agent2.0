@@ -2,7 +2,7 @@
 // CLI 发来的请求用 pi-schema 描述，后端用 parseRequest() 校验；后端发出的回应和推送只用类型描述，
 // 内容是 pi-durable 自己的类型，运行时不依赖 pi-durable。
 import type { Op } from "@earendil-works/chord/delta";
-import type { ConversationView, Cursor, EntryRecord, WatchEnd } from "@earendil-works/pi-durable";
+import type { ConversationView, Cursor, EntryRecord, Page, WatchEnd } from "@earendil-works/pi-durable";
 import {
 	compile,
 	int,
@@ -60,7 +60,8 @@ export type ResultValue = {
 	unwatch: null;
 	submit: { submissionId: number };
 	abort: null;
-	entries: { items: EntryRecord[]; next?: Cursor };
+	/** pi-durable 的一页条目：{ items, next? }。 */
+	entries: Page<EntryRecord, Cursor>;
 };
 
 export type ErrorCode = "bad_request" | "not_found" | "already_watching" | "not_watching" | "unavailable" | "internal";

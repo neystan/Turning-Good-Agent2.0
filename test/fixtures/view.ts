@@ -1,0 +1,60 @@
+// 测试用：从 pi-durable 的对话视图里读出要检查的内容。
+import type { ConversationView, EntryRecord } from "@earendil-works/pi-durable";
+
+type Block = { type: string; text?: string };
+type MessageJson = { role: string; content: string | Block[]; stopReason?: string };
+
+/** 一条消息里的文字。 */
+export function messageText(message: { content: unknown }): string {
+	const { content } = message as MessageJson;
+	if (typeof content === "string") return content;
+	return content.map((block) => (block.type === "text" ? (block.text ?? "") : "")).join("");
+}
+
+/** 条目对应的模型消息（pi.user、pi.assistant 各有一条）。 */
+function entryMessage(entry: EntryRecord): MessageJson {
+	return entry.model?.[0] as unknown as MessageJson;
+}
+
+/** 某一种条目，按顺序。 */
+export function entriesOf(view: ConversationView | undefined, kind: string): EntryRecord[] {
+	return view?.entries.filter((entry) => entry.kind === kind) ?? [];
+}
+
+/** 用户消息的文字，按顺序。 */
+export function userTexts(view: ConversationView | undefined): string[] {
+	return entriesOf(view, "pi.user").map((entry) => messageText(entryMessage(entry)));
+}
+
+/** 回答的文字和结束原因，按顺序。 */
+export function answers(view: ConversationView | undefined): { text: string; stopReason?: string }[] {
+	return entriesOf(view, "pi.assistant").map((entry) => {
+		const message = entryMessage(entry);
+		return { text: messageText(message), stopReason: message.stopReason };
+	});
+}
+
+/** pi.live 文档：正在进行的 run 和正在生成的回答。 */
+export function live(view: ConversationView | undefined): {
+	run?: { taskId: number; inputs: number[] };
+	generation?: { message?: MessageJson };
+} {
+	return (view?.docs["pi.live"] ?? {}) as ReturnType<typeof live>;
+}
+
+/** 正在生成、还没写成正式条目的回答文字；没有时为空字符串。 */
+export function liveText(view: ConversationView | undefined): string {
+	const message = live(view).generation?.message;
+	return message === undefined ? "" : messageText(message);
+}
+
+/** 对话是否空闲：没有正在进行的 run。 */
+export function isIdle(view: ConversationView | undefined): boolean {
+	return view !== undefined && live(view).run === undefined;
+}
+
+/** 收件箱里排队的提交编号。 */
+export function inboxIds(view: ConversationView | undefined): number[] {
+	const inbox = view?.docs["pi.inbox"] as { items?: { id: number }[] } | undefined;
+	return inbox?.items?.map((item) => item.id) ?? [];
+}
