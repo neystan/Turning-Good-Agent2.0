@@ -6,20 +6,21 @@
 
 ```
 tga cli（开发者的终端）
-  cli/ui           pi-tui 界面：显示对话，读按键
-      ↑ 状态     ↓ 发送、中止
-  cli/connection   连接与同步：请求配对、心跳、重连、重发、补缺口
+  cli/ui           pi-tui 界面：显示对话，读按键，斜杠命令和对话列表
+      ↑ 状态     ↓ 发送、中止、新建、列出、切换
+  cli/connection   连接与同步：请求配对、心跳、重连、重发、补缺口、切换对话
       ⇅ 一条 WebSocket，消息格式定义在 protocol/
 tga serve（后端进程，只监听 127.0.0.1）
   server/gateway   握手检查、心跳、连接、分发请求、推送
       ↓ 请求     ↑ watch 的视图和增量
-  server/handlers  watch / unwatch / submit / abort / entries
+  server/handlers  watch / unwatch / submit / abort / entries / create / list
       ↓
-  pi-durable 的 Harness（根对话）→ tga.db（SQLite）
+  pi-durable 的 Harness（所有对话）→ tga.db（SQLite）
 ```
 
 - 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
+- CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
 - 一个 tga.db 只能由一个后端进程打开，单实例锁保证这一点。
 
 ## 2. 代码地图
@@ -28,8 +29,8 @@ tga serve（后端进程，只监听 127.0.0.1）
 src/
 ├─ main.ts
 ├─ protocol/messages.ts
-├─ server/   serve.ts  startup-error.ts  data-dir.ts  models.ts  harness.ts  gateway.ts  handlers.ts
-└─ cli/      cli.ts  config.ts  connection.ts  ui/app.ts  ui/render.ts
+├─ server/   serve.ts  startup-error.ts  data-dir.ts  models.ts  harness.ts  gateway.ts  handlers.ts  conversations.ts
+└─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/render.ts
 test/
 ├─ *.test.ts
 └─ fixtures/
@@ -40,7 +41,7 @@ test/
 - `main.ts`：tga 的入口，按子命令分发；`serve` 和 `cli` 的模块按需加载，`tga --help` 不加载后端的依赖。第一行是 `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`，用来关掉 node:sqlite 的实验性警告：`npm link` 生成的包装脚本会带上这个参数，直接用 `node src/main.ts` 运行时不经过这一行。
 - `protocol/messages.ts`：前后端共用的消息格式。
   - 请求用 pi-schema 描述；`parseRequest()` 解析并校验一帧文字，失败时给出"字段位置：原因"。
-  - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入。
+  - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入；`list` 回应里每个对话的摘要是 `ConversationSummary`。
   - 另外还有错误码 `ErrorCode` 和单条消息的上限 `MAX_MESSAGE_BYTES`。
 
 **后端（server/）**
@@ -67,26 +68,40 @@ test/
   - 每个连接记住是否回应了心跳、开着哪些 watch。
   - 每帧交给 `parseRequest()` 和处理函数。
   - 用 `track()` 登记正在进行的工作，关闭时等它们做完，最多 5 秒。
-- `handlers.ts`：`handleRequest()` 处理五种请求，恰好回一条 `result`；`watch()` 负责推送的顺序。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
+- `handlers.ts`：`handleRequest()` 处理七种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
+  - `watch()` 负责推送的顺序。
+  - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
+- `conversations.ts`：`listConversations()` 列出对话，在一次只读的 `harness.commit()` 里完成。
+  - 用 `scanConversations` 分页读出所有对话；每个对话读 `pi.live`（`LiveDoc`）、从前往后第一条用户消息、从后往前第一条消息，再排序。
+  - `titleOf()` 把用户消息变成标题。
 
 **CLI（cli/）**
 
-- `cli.ts`：`cliCommand()` 是 `tga cli`：解析参数，读配置，检查是否在终端里，再由 `runUi()` 打开连接和界面。退出时，先读掉残留输入、恢复终端，再关闭连接，然后调 `process.exit(0)`（pi-coding-agent 也这样），不让残留的句柄把进程挂住。
-- `config.ts`：`loadCliConfig()` 读写 `cli/config.json`，从本机后端复制令牌。目录和令牌路径由调用方传入，测试用临时目录。
-- `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`close()` 四个成员。
-  - 状态每次变化都换一个新对象，并调用 `onChange`。
+- `cli.ts`：`cliCommand()` 是 `tga cli`：解析参数，读配置，检查是否在终端里，再由 `runUi()` 打开连接和界面。
+  - 当前对话变了，由传给连接的 `onConversationChange` 调 `saveCurrentConversation()` 写回 config.json。
+  - 退出时，先读掉残留输入、恢复终端，再关闭连接，然后调 `process.exit(0)`（pi-coding-agent 也这样），不让残留的句柄把进程挂住。
+- `config.ts`：`loadCliConfig()` 读写 `cli/config.json`，从本机后端复制令牌；`saveCurrentConversation()` 只换掉 `currentConversation`，其他字段照旧。目录和令牌路径由调用方传入，测试用临时目录。
+- `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`close()` 七个成员。
+  - 状态每次变化都换一个新对象，并调用 `onChange`。状态里有当前对话的编号 `conversationId`。
   - 内部负责：请求编号配对、心跳超时、重连间隔（`reconnectDelay()`）、按输入顺序逐条发送（`flush()`）、本地视图和 `ConversationTranscript`、补缺口（`fillGaps()`）、发送前检查大小（`MAX_TEXT_BYTES`）。
+  - 切换对话：`canChange()` 检查前提，`switchTo()` 先用 `entries` 确认目标存在，`watchInstead()` 换掉当前对话、退订旧对话、订阅目标。
+  - 订阅成功后，当前对话和上次记下的不同（切换过，或回退到了根对话）时，`remember()` 调 `onConversationChange`。连接层不碰配置文件。
   - 不依赖 pi-tui。
+- `commands.ts`：斜杠命令。
+  - `parseCommand()` 把提交的文字解析成命令、"参数不对"（附上用法）或普通消息。
+  - `commandAutocomplete()` 是命令菜单的补全来源：包一层 pi-tui 的 `CombinedAutocompleteProvider`，只在以 `/` 开头时给出命令名，不给文件路径。
 - `ui/app.ts`：`startApp()` 在 pi-tui 的 `TuiMainScreen` 上搭界面。
-  - 从上到下依次是：对话内容、正在生成的回答、排队和待发的消息、状态栏、输入框。
-  - 条目组件按条目编号缓存，只给新条目建组件。
-  - 按键监听在输入框之前处理 Esc 和 Ctrl+C。
+  - 从上到下依次是：对话内容、正在生成的回答、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表时换成 pi-tui 的 `SelectList`，关掉再换回来。
+  - 回车时用 `parseCommand()` 分发。命令的用法提示是界面自己的状态，显示在状态栏的失败原因那一行，下次提交时清除。
+  - 条目组件按条目编号缓存，只给新条目建组件；换了对话就清空。
+  - 按键监听在输入框和列表之前处理 Esc 和 Ctrl+C。命令菜单或对话列表打开时，Esc 交给它们去关。
   - 没发出去的消息，按粘贴的方式放回输入框。
 - `ui/render.ts`：显示规则，只把数据变成 pi-tui 的组件或文字，不碰终端。
   - `entryView()`：条目。
   - `AnswerView`：回答。可以反复 `update()`，复用已有的 Markdown 组件。
   - `liveAnswer()`、`queueText()`、`statusText()`：正在生成的回答、排队和待发的消息、状态栏。
-  - 16 色的主题。
+  - `conversationItem()`、`ago()`：对话列表的一行、"多久之前"。
+  - 16 色的主题，输入框、命令菜单和对话列表共用。
 
 ## 3. 依赖方向和不变量
 
@@ -105,8 +120,16 @@ test/
   - 同一连接、同一对话的 watch，在第一次 await 之前就占好位置，同时到达的第二个 watch 会被拒绝。
 - 推送要等交给网络（`ws.send` 的回调）后才返回，客户端慢时的积压交给 pi-durable 合并增量，TGA 不另设队列。
 - 每个请求恰好回一条 `result`，处理函数里的异常都转成错误码。
+- 列出对话只读不写：在一次 `harness.commit()` 里只读数据，不写任何东西，提交照常成功。
 - 日志和错误信息不带令牌、密钥和对话内容。配置文件的报错只说位置和原因，不带值；JSON 语法错误只给行号和列号。
-- CLI 重发消息时 `requestId` 不变，由 pi-durable 去重。CLI 不发 `unwatch`。
+- CLI 重发消息时 `requestId` 不变，由 pi-durable 去重。CLI 只在切换对话时发 `unwatch`，退出时直接断开。
+- CLI 只处理当前对话的推送：
+  - 推送按 `conversationId` 过滤；
+  - 每个 `ConversationTranscript` 只属于一个对话，切换时换新的；
+  - 补缺口读回来的结果，对话已经换了就丢掉。
+
+  ws 可能一口气同步交出几条消息，所以切换时要先改当前对话、再发 watch，旧对话迟到的推送、`watch.end` 和补缺口结果才不会写进新视图。
+- 切换前先用 `entries` 确认目标对话存在，再退订旧对话。不要改成"订阅失败再订阅回原来的对话"：旧订阅迟到的 `watch.end` 会被当成新订阅结束。
 - `ConnectionState` 每次变化都是新对象。界面比较 `view.items` 是不是同一个数组：没变时不重排条目组件。
 
 ## 4. 依赖包和工具链
@@ -152,4 +175,7 @@ test/
   - 压缩：用 pi-durable 的默认设置触发。把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
   - 存储出错：测试进程另开一个连接，拿住 tga.db 的写锁。后端提交时等 5 秒（pi-durable 的默认值）拿不到锁，就会报错。
   - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录。
+  - 列出对话不写存储：先等回答的进度写入落定（最多推迟 1 秒），再在列出前后各用只读连接读一次 `durable_metadata` 的 `next_id`、`next_seq`，两者不变。
+  - 切换对话时旧对话的推送：`connection.test.ts` 里有一个简易后端，可以扣住某个回应，等切换以后再放出旧对话的推送、`watch.end` 和补缺口结果，检查它们没有进入新视图。
+  - 命令菜单和对话列表：用假终端打字、按键。菜单和列表是异步出现的，等它们出现在输出里再按下一个键。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。
