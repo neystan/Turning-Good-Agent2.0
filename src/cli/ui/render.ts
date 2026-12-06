@@ -8,12 +8,14 @@ import {
 	indexedColor,
 	Markdown,
 	type MarkdownTheme,
+	type SelectItem,
 	Spacer,
 	styleText,
 	Text,
 	type TextStyle,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import type { ConversationSummary } from "../../protocol/messages.ts";
 import type { ConnectionState, ConnectionStatus, PendingMessage } from "../connection.ts";
 
 /** 返回一个给文字加样式的函数。只用调色板序号表示的颜色，所以按 256 色输出即可。 */
@@ -42,7 +44,7 @@ const MARKDOWN_THEME: MarkdownTheme = {
 	underline: paint({ underline: true }),
 };
 
-/** 输入框的样式。目前没有自动补全，补全列表的样式只是类型要求。 */
+/** 输入框的样式。命令菜单和对话列表都用其中的 selectList：选中的一行用强调色，说明用灰色。 */
 export const EDITOR_THEME: EditorTheme = {
 	borderColor: gray,
 	selectList: {
@@ -206,9 +208,9 @@ const STATUS_TEXT: Readonly<Record<ConnectionStatus, string>> = {
 	rejected: "连接被拒绝",
 };
 
-/** 状态栏：连接状态、忙闲、排队数、当前模型；有失败原因时另起一行用红色显示。 */
+/** 状态栏：连接状态、当前对话编号、忙闲、排队数、当前模型；有失败原因时另起一行用红色显示。 */
 export function statusText(state: ConnectionState): string {
-	const parts = [STATUS_TEXT[state.status]];
+	const parts = [STATUS_TEXT[state.status], `#${state.conversationId}`];
 	if (state.view !== undefined) {
 		parts.push(docOf<LiveState>(state, "pi.live")?.run === undefined ? "空闲" : "回答中");
 		const queued = queuedInputs(state).length;
@@ -219,6 +221,36 @@ export function statusText(state: ConnectionState): string {
 	const failure = failureText(state);
 	const status = gray(parts.join(" · "));
 	return failure === undefined ? status : `${status}\n${red(failure)}`;
+}
+
+/**
+ * 对话列表里的一行：左边是编号和标题，标题为空时写"（还没有消息）"；
+ * 右边是灰色的说明，依次是"当前""回答中"和最近活动时间，没有的项不写。value 是对话编号。
+ */
+export function conversationItem(summary: ConversationSummary, currentId: number, now: number): SelectItem {
+	const title = summary.title === "" ? "（还没有消息）" : summary.title;
+	const notes = [
+		...(summary.conversationId === currentId ? ["当前"] : []),
+		...(summary.busy ? ["回答中"] : []),
+		...(summary.lastActivity === undefined ? [] : [ago(summary.lastActivity, now)]),
+	];
+	const item: SelectItem = { value: String(summary.conversationId), label: `#${summary.conversationId}  ${title}` };
+	if (notes.length > 0) item.description = notes.join(" · ");
+	return item;
+}
+
+/** 多久之前："刚刚""5 分钟前""3 小时前""2 天前"；超过 30 天写日期（本地时间，如 2026-11-02）。时间在将来时也算"刚刚"。 */
+export function ago(timestamp: number, now: number): string {
+	const minutes = Math.floor((now - timestamp) / 60_000);
+	if (minutes < 1) return "刚刚";
+	if (minutes < 60) return `${minutes} 分钟前`;
+	const hours = Math.floor(minutes / 60);
+	if (hours < 24) return `${hours} 小时前`;
+	const days = Math.floor(hours / 24);
+	if (days <= 30) return `${days} 天前`;
+	const date = new Date(timestamp);
+	const pad = (value: number) => String(value).padStart(2, "0");
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 /** run 没有得到回答的原因。 */

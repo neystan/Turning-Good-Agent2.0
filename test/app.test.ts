@@ -4,8 +4,24 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { type Connection, type ConnectionState, openConnection } from "../src/cli/connection.ts";
 import { type App, startApp } from "../src/cli/ui/app.ts";
+import type { ConversationSummary } from "../src/protocol/messages.ts";
 import { FakeTerminal } from "./fixtures/fake-terminal.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
+
+/** 测试里用到的按键。 */
+const KEY = {
+	enter: "\r",
+	esc: "\x1b",
+	tab: "\t",
+	up: "\x1b[A",
+	down: "\x1b[B",
+	backspace: "\x7f",
+};
+
+/** 界面写出的文字，去掉控制序列；from 是 terminal.output 里的位置，只看从那以后写出的部分。 */
+function screen(terminal: FakeTerminal, from = 0): string {
+	return stripTerminalSequences(terminal.output.slice(from));
+}
 
 const EMPTY: ConnectionState = {
 	status: "connecting",
@@ -56,7 +72,7 @@ function fakeConnection(state: ConnectionState) {
 		state,
 		send: vi.fn((_text: string) => true),
 		abort: vi.fn(async () => {}),
-		list: vi.fn(async () => []),
+		list: vi.fn(async (): Promise<ConversationSummary[] | undefined> => []),
 		create: vi.fn(async () => {}),
 		switchTo: vi.fn(async (_conversationId: number) => {}),
 		close: vi.fn(async () => {}),
@@ -70,6 +86,26 @@ function open(state: ConnectionState) {
 	const app = startApp(terminal, connection);
 	onTestFinished(() => app.stop());
 	return { terminal, connection, app };
+}
+
+/** 启动用假模型的后端，在假终端上打开界面并连上它，和 tga cli 一样把连接的状态变化交给界面。等到显示已连接再返回。 */
+async function openWithServer() {
+	const { server, faux } = await startTestServer();
+	const terminal = new FakeTerminal();
+	let app: App | undefined;
+	const connection = openConnection({
+		url: `ws://127.0.0.1:${server.port}`,
+		token: server.token,
+		conversationId: 1,
+		onChange: (state) => app?.update(state),
+	});
+	app = startApp(terminal, connection);
+	onTestFinished(async () => {
+		await app?.stop();
+		await connection.close();
+	});
+	await vi.waitFor(() => expect(screen(terminal)).toContain("已连接 · #1 · 空闲 · faux/faux-1"), { timeout: 10_000 });
+	return { terminal, faux };
 }
 
 describe("界面", () => {
@@ -88,7 +124,7 @@ describe("界面", () => {
 			"正在生成",
 			"排队中：第二个问题",
 			"等待发送：第三个问题",
-			"已连接 · 回答中 · 排队 1 · faux/faux-1",
+			"已连接 · #1 · 回答中 · 排队 1 · faux/faux-1",
 			"─",
 		].map((part) => text.indexOf(part));
 		expect(positions.every((position) => position >= 0)).toBe(true);
@@ -145,28 +181,203 @@ describe("界面", () => {
 	});
 
 	it("接上真实的后端：输入消息回车后，消息和回答都出现在界面上", async () => {
-		const { server, faux } = await startTestServer();
+		const { terminal, faux } = await openWithServer();
 		faux.setResponses([fauxAssistantMessage("你好，我在")]);
-		const terminal = new FakeTerminal();
-		// 和 tga cli 一样连接：连接的状态变化交给界面。
-		let app: App | undefined;
-		const connection = openConnection({
-			url: `ws://127.0.0.1:${server.port}`,
-			token: server.token,
-			conversationId: 1,
-			onChange: (state) => app?.update(state),
-		});
-		app = startApp(terminal, connection);
-		onTestFinished(async () => {
-			await app?.stop();
-			await connection.close();
-		});
-		const screen = () => stripTerminalSequences(terminal.output);
-		await vi.waitFor(() => expect(screen()).toContain("已连接 · 空闲 · faux/faux-1"), { timeout: 10_000 });
-
 		terminal.type("你好");
 		terminal.type("\r");
-		await vi.waitFor(() => expect(screen()).toContain("你好，我在"), { timeout: 10_000 });
-		expect(screen()).toContain("› 你好");
+		await vi.waitFor(() => expect(screen(terminal)).toContain("你好，我在"), { timeout: 10_000 });
+		expect(screen(terminal)).toContain("› 你好");
+	});
+});
+
+describe("斜杠命令和对话列表", () => {
+	it("在第一行打 / 弹出命令菜单：回车补全后直接执行，Tab 只补全；菜单打开时 Esc 只关菜单，不中止回答", async () => {
+		const { terminal, connection } = open(EMPTY);
+		terminal.type("/");
+		await vi.waitFor(() => expect(screen(terminal)).toContain("新建对话"));
+		expect(screen(terminal)).toContain("列出对话，选一个切换过去");
+		expect(screen(terminal)).toContain("[编号] — 切换到这个编号的对话；不带编号时同 /list");
+		// 菜单打开时选中第一项，回车补全成 /new 并执行。
+		terminal.type(KEY.enter);
+		expect(connection.create).toHaveBeenCalledTimes(1);
+
+		// 接着打字按命令名筛选；Tab 补全成 "/switch "，补上编号再回车。
+		let mark = terminal.output.length;
+		terminal.type("/");
+		terminal.type("sw");
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("→ switch"));
+		terminal.type(KEY.tab);
+		terminal.type("41");
+		terminal.type(KEY.enter);
+		expect(connection.switchTo).toHaveBeenCalledWith(41);
+
+		mark = terminal.output.length;
+		terminal.type("/");
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("新建对话"));
+		terminal.type(KEY.esc);
+		expect(connection.abort).not.toHaveBeenCalled();
+		// 菜单关了，Esc 照常中止。
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(1);
+		expect(connection.send).not.toHaveBeenCalled();
+	});
+
+	it("/list 在输入框的位置打开对话列表：每行有编号、标题和说明，选中当前对话；↑↓ 选，回车切换", async () => {
+		const { terminal, connection } = open(EMPTY);
+		const now = Date.now();
+		connection.list.mockResolvedValue([
+			{
+				conversationId: 3,
+				title: "第三个对话的标题比较长，八十列也能完整显示",
+				lastActivity: now - 5 * 60_000 - 1000,
+				busy: true,
+			},
+			{ conversationId: 1, title: "第一个对话", lastActivity: now - 2 * 3_600_000 - 1000, busy: false },
+			{ conversationId: 2, title: "", busy: false },
+		]);
+		const mark = terminal.output.length;
+		terminal.type("/list");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("（还没有消息）"));
+		const text = screen(terminal, mark);
+		const rows = [
+			// 标题列按终端宽度放宽：80 列的终端里，这么长的标题也能完整显示。
+			/ {2}#3 {2}第三个对话的标题比较长，八十列也能完整显示 +回答中 · 5 分钟前/,
+			/→ #1 {2}第一个对话 +当前 · 2 小时前/,
+			/ {2}#2 {2}（还没有消息）/,
+		];
+		const positions = rows.map((row) => text.search(row));
+		expect(positions.every((position) => position >= 0)).toBe(true);
+		expect(positions).toEqual([...positions].sort((a, b) => a - b));
+
+		terminal.type(KEY.down);
+		terminal.type(KEY.enter);
+		expect(connection.switchTo).toHaveBeenCalledWith(2);
+		// 列表关了，输入框回来，可以接着打字发消息。
+		terminal.type("你好");
+		terminal.type(KEY.enter);
+		expect(connection.send).toHaveBeenCalledWith("你好");
+	});
+
+	it("对话多于 10 个时，列表最多显示 10 行，可以滚动", async () => {
+		const { terminal, connection } = open({ ...EMPTY, conversationId: 12 });
+		connection.list.mockResolvedValue(
+			Array.from({ length: 12 }, (_, i) => ({ conversationId: 12 - i, title: `对话 ${12 - i}`, busy: false })),
+		);
+		const mark = terminal.output.length;
+		terminal.type("/list");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("(1/12)"));
+		expect(screen(terminal, mark).match(/#\d+ {2}对话 \d+/g)).toHaveLength(10);
+	});
+
+	it("/switch 不带编号时同 /list；列表打开时 Esc 只关列表，不中止回答；读取列表失败时不打开", async () => {
+		const { terminal, connection } = open(EMPTY);
+		connection.list.mockResolvedValue([{ conversationId: 1, title: "第一个对话", busy: true }]);
+		terminal.type("/switch");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("#1  第一个对话"));
+		terminal.type(KEY.esc);
+		expect(connection.abort).not.toHaveBeenCalled();
+		expect(connection.switchTo).not.toHaveBeenCalled();
+		// 列表关了：Esc 照常中止，打字回车照常发出。
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(1);
+		terminal.type("你好");
+		terminal.type(KEY.enter);
+		expect(connection.send).toHaveBeenCalledWith("你好");
+
+		// 读取失败时原因由连接显示在状态栏，界面不打开列表，Esc 照常中止。
+		connection.list.mockResolvedValue(undefined);
+		terminal.type("/list");
+		terminal.type(KEY.enter);
+		await connection.list.mock.results.at(-1)?.value;
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(2);
+	});
+
+	it("/new 新建对话，/switch 编号直接切换；执行过的命令进输入框历史", () => {
+		const { terminal, connection } = open(EMPTY);
+		terminal.type("/new");
+		terminal.type(KEY.enter);
+		expect(connection.create).toHaveBeenCalledTimes(1);
+		terminal.type("/switch #41");
+		terminal.type(KEY.enter);
+		expect(connection.switchTo).toHaveBeenCalledWith(41);
+
+		// ↑ 翻出上一条命令，回车再执行一次；再往上是 /new。
+		terminal.type(KEY.up);
+		terminal.type(KEY.enter);
+		expect(connection.switchTo).toHaveBeenCalledTimes(2);
+		terminal.type(KEY.up);
+		terminal.type(KEY.up);
+		terminal.type(KEY.enter);
+		expect(connection.create).toHaveBeenCalledTimes(2);
+		expect(connection.send).not.toHaveBeenCalled();
+	});
+
+	it("不认识的命令、/ 前面有文字时，当普通消息发出", () => {
+		const { terminal, connection } = open(EMPTY);
+		for (const text of ["/lis 是什么", "看看 /new"]) {
+			terminal.type(text);
+			terminal.type(KEY.enter);
+			expect(connection.send).toHaveBeenLastCalledWith(text);
+		}
+		expect(connection.create).not.toHaveBeenCalled();
+	});
+
+	it("命令名对、参数不对：状态栏提示用法，不发送，文字放回输入框；下次提交时提示消失", async () => {
+		const { terminal, connection, app } = open(EMPTY);
+		terminal.type("/switch abc");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("用法：/switch [编号]，例如 /switch 41"));
+		expect(connection.send).not.toHaveBeenCalled();
+		expect(connection.switchTo).not.toHaveBeenCalled();
+
+		// 文字放回了输入框：删掉 abc、补上编号再回车，就能切换。
+		for (let i = 0; i < 3; i++) terminal.type(KEY.backspace);
+		terminal.type("41");
+		terminal.type(KEY.enter);
+		expect(connection.switchTo).toHaveBeenCalledWith(41);
+		// 提示已经清除，状态栏的那一行重新显示连接层的失败原因。
+		const mark = terminal.output.length;
+		app.update({ ...EMPTY, error: "连接层的失败原因" });
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("连接层的失败原因"));
+	});
+
+	it("接上真实的后端：/new 切到新建的空对话，/list 选回原来的对话", async () => {
+		const { terminal, faux } = await openWithServer();
+		faux.setResponses([fauxAssistantMessage("你好，我在")]);
+		terminal.type("你好");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("你好，我在"), { timeout: 10_000 });
+
+		// 新对话沿用 #1 的模型；切过去以后不再显示 #1 的内容。
+		let mark = terminal.output.length;
+		terminal.type("/new");
+		terminal.type(KEY.enter);
+		const created = await vi.waitFor(
+			() => {
+				const id = Number(/已连接 · #(\d+) · 空闲 · faux\/faux-1/.exec(screen(terminal, mark))?.[1]);
+				expect(id).toBeGreaterThan(1);
+				return id;
+			},
+			{ timeout: 10_000 },
+		);
+		expect(screen(terminal, mark)).not.toContain("你好，我在");
+
+		// 列表里新对话在上面、标为当前；往下选 #1，回车切回去。
+		mark = terminal.output.length;
+		terminal.type("/list");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toMatch(/#1 {2}你好 +刚刚/), { timeout: 10_000 });
+		expect(screen(terminal, mark)).toMatch(new RegExp(`→ #${created} {2}（还没有消息） +当前`));
+		mark = terminal.output.length;
+		terminal.type(KEY.down);
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("已连接 · #1 · 空闲 · faux/faux-1"), {
+			timeout: 10_000,
+		});
+		expect(screen(terminal, mark)).toContain("你好，我在");
 	});
 });

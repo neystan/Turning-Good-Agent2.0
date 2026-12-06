@@ -2,7 +2,15 @@ import type { ConversationRecord, EntryRecord, TranscriptView } from "@earendil-
 import { type Component, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import type { ConnectionState, PendingMessage } from "../src/cli/connection.ts";
-import { AnswerView, entryView, liveAnswer, queueText, statusText } from "../src/cli/ui/render.ts";
+import {
+	AnswerView,
+	ago,
+	conversationItem,
+	entryView,
+	liveAnswer,
+	queueText,
+	statusText,
+} from "../src/cli/ui/render.ts";
 
 /** 组件按 width 渲染后的文字：去掉颜色等控制序列和行尾空格。同时检查每行都不超过宽度。 */
 function textOf(component: Component, width = 40): string[] {
@@ -36,6 +44,7 @@ function answerEntry(content: unknown[], stopReason = "stop", errorMessage?: str
 /** 测试用的连接状态：docs 是视图里的内置文档；不给 docs 时还没有视图。 */
 function stateWith(options: {
 	status?: ConnectionState["status"];
+	conversationId?: number;
 	docs?: Record<string, unknown>;
 	pending?: PendingMessage[];
 	error?: string;
@@ -46,7 +55,7 @@ function stateWith(options: {
 			: ({ conversation: {} as ConversationRecord, docs: options.docs, items: [] } as unknown as TranscriptView);
 	return {
 		status: options.status ?? "connected",
-		conversationId: 1,
+		conversationId: options.conversationId ?? 1,
 		view,
 		pending: options.pending ?? [],
 		error: options.error,
@@ -143,12 +152,12 @@ describe("状态栏", () => {
 		"pi.agent": { model: { provider: "faux", modelId: "faux-1" } },
 	};
 
-	it("连接状态、忙闲、排队数和当前模型", () => {
-		expect(plain(statusText(stateWith({ status: "connecting" })))).toEqual(["连接中"]);
-		expect(plain(statusText(stateWith({ docs })))).toEqual(["已连接 · 回答中 · 排队 1 · faux/faux-1"]);
-		expect(plain(statusText(stateWith({ status: "reconnecting", docs: { "pi.live": {} } })))).toEqual([
-			"重连中 · 空闲",
-		]);
+	it("连接状态、当前对话编号、忙闲、排队数和当前模型", () => {
+		expect(plain(statusText(stateWith({ status: "connecting" })))).toEqual(["连接中 · #1"]);
+		expect(plain(statusText(stateWith({ docs })))).toEqual(["已连接 · #1 · 回答中 · 排队 1 · faux/faux-1"]);
+		expect(
+			plain(statusText(stateWith({ status: "reconnecting", conversationId: 41, docs: { "pi.live": {} } }))),
+		).toEqual(["重连中 · #41 · 空闲"]);
 	});
 
 	it("失败原因另起一行：连接层的失败优先，其次是等待重试的模型请求，再次是上一次 run 的失败；自己中止的不算", () => {
@@ -170,5 +179,40 @@ describe("状态栏", () => {
 			),
 		).toEqual(["没有需要回答的内容"]);
 		expect(lines(stateWith({ status: "rejected", error: "令牌被拒绝：……" }))).toEqual(["令牌被拒绝：……"]);
+	});
+});
+
+describe("对话列表", () => {
+	const minute = 60_000;
+	const hour = 60 * minute;
+	const day = 24 * hour;
+	const now = new Date(2026, 11, 6, 12).getTime();
+
+	it("每行：编号和标题；说明依次是当前、回答中、最近活动时间，没有的项不写", () => {
+		const summary = { conversationId: 41, title: "帮我看看", lastActivity: now - 5 * minute, busy: true };
+		expect(conversationItem(summary, 41, now)).toEqual({
+			value: "41",
+			label: "#41  帮我看看",
+			description: "当前 · 回答中 · 5 分钟前",
+		});
+		expect(conversationItem({ ...summary, busy: false }, 1, now).description).toBe("5 分钟前");
+		// 还没有消息的对话：标题写"（还没有消息）"，不是当前对话时没有说明。
+		const empty = { conversationId: 3, title: "", busy: false };
+		expect(conversationItem(empty, 1, now)).toEqual({ value: "3", label: "#3  （还没有消息）" });
+		expect(conversationItem(empty, 3, now).description).toBe("当前");
+	});
+
+	it("最近活动时间：刚刚、几分钟前、几小时前、几天前，超过 30 天写日期", () => {
+		expect(ago(now - minute + 1, now)).toBe("刚刚");
+		expect(ago(now + hour, now)).toBe("刚刚");
+		expect(ago(now - minute, now)).toBe("1 分钟前");
+		expect(ago(now - hour + 1, now)).toBe("59 分钟前");
+		expect(ago(now - hour, now)).toBe("1 小时前");
+		expect(ago(now - day + 1, now)).toBe("23 小时前");
+		expect(ago(now - day, now)).toBe("1 天前");
+		expect(ago(now - 31 * day + 1, now)).toBe("30 天前");
+		// 日期按本地时间写，月和日补足两位。
+		expect(ago(now - 31 * day, now)).toBe("2026-11-05");
+		expect(ago(new Date(2025, 1, 3, 9).getTime(), now)).toBe("2025-02-03");
 	});
 });

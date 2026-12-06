@@ -39,11 +39,12 @@ async function put(path: string, content: string): Promise<void> {
 }
 
 describe("tga cli", () => {
-	it("--help 显示用法和按键，退出码 0", () => {
+	it("--help 显示用法、按键和命令，退出码 0", () => {
 		const { status, stdout, stderr } = runCli("--help");
 		expect(status).toBe(0);
 		expect(stdout).toContain("用法：tga cli");
 		expect(stdout).toContain("Ctrl+C");
+		for (const command of ["/new", "/list", "/switch [编号]"]) expect(stdout).toContain(command);
 		expect(stderr).toBe("");
 	});
 
