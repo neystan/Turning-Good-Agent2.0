@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acquireLock } from "../src/server/data-dir.ts";
@@ -114,6 +115,36 @@ describe("tga serve", () => {
 		expect(serve.output.stderr).toBe("");
 		acquireLock(dataDir)();
 	});
+
+	it("存储出错（tga.db 被别的连接锁住）：日志写出后台报告和说明，关闭后退出，退出码 1", async () => {
+		// 自定义厂商指向本机一个没人监听的端口：万一消息存进去、开始回答，也不会访问外网。
+		await writeFile(
+			join(dataDir, "models.json"),
+			JSON.stringify({
+				providers: { local: { baseUrl: "http://127.0.0.1:9/v1", apiKey: KEY, models: [{ id: "model-a" }] } },
+			}),
+		);
+		const serve = runServe(["--data", dataDir, "--port", "0"]);
+		const [, port] = await serve.waitForStdout(/地址：ws:\/\/127\.0\.0\.1:(\d+)\n {2}根对话的模型：.*\n/);
+		// 另开一个连接拿住写锁：后端提交消息时等 5 秒拿不到锁，存储报错。
+		const blocker = new DatabaseSync(join(dataDir, "tga.db"), { timeout: 5000 });
+		blocker.exec("BEGIN IMMEDIATE");
+		try {
+			const token = (await readFile(join(dataDir, "token"), "utf8")).trim();
+			const client = await connect(Number(port), token);
+			client.sendRaw(JSON.stringify({ type: "submit", id: "1", conversationId: 1, requestId: "r-1", text: "你好" }));
+			await serve.waitForStdout(/后台报告 storage_failed/);
+		} finally {
+			// 报错之后就放开：关闭存储时还要写数据库，一直锁着会再等 5 秒。
+			blocker.exec("ROLLBACK");
+			blocker.close();
+		}
+		expect(await serve.exit).toBe(1);
+		expect(serve.output.stdout).toContain("存储出错，后端无法继续运行，正在退出");
+		expect(serve.output.stderr).toBe("");
+		// 退出前已释放单实例锁。
+		acquireLock(dataDir)();
+	}, 30_000);
 
 	it("关闭过程中再按一次 Ctrl+C：立即退出，退出码 1", async () => {
 		await writeValidModels();

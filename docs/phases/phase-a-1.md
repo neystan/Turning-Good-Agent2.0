@@ -120,7 +120,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 - 启动成功后打印"已启动"、数据目录、地址（`ws://127.0.0.1:<端口>`）和根对话的模型（`厂商/模型`）。
 - 启动失败时，`StartupError`（数据目录被占用、models.json 有问题、端口被占用）只打印说明，其他异常打印调用栈，退出码都是 1。
 
-`serve.ts` 导出一个启动函数 `startServer({ dataDir, port, models?, log? })`，`tga serve` 和测试都用它。测试可以通过 `models` 直接传入假模型和默认模型，跳过 models.json；`port` 传 0 时由系统分配；`log` 用来写 6.9 的日志，`tga serve` 打印到终端，测试不传就不写。函数返回实际端口和关闭方法，关闭方法按 6.8 关闭，可以重复调用。
+`serve.ts` 导出一个启动函数 `startServer({ dataDir, port, models?, log? })`，`tga serve` 和测试都用它。测试可以通过 `models` 直接传入假模型和默认模型，跳过 models.json；`port` 传 0 时由系统分配；`log` 用来写 6.9 的日志，`tga serve` 打印到终端，测试不传就不写。函数返回实际端口、关闭方法和 `failed`：关闭方法按 6.8 关闭，可以重复调用；`failed` 在存储出错时完成（6.8）。
 
 ### 6.2 启动顺序
 
@@ -128,7 +128,7 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 2. 加单实例锁（6.3）。失败时打印"另一个后端正在使用这个数据目录：<路径>"，退出码非 0。
 3. 准备令牌（6.4）。
 4. 读取并校验 models.json，构建 pi-ai 的 `Models`（6.5）。文件不存在或不合法时，打印文件路径、具体问题和正确格式的例子，退出码非 0。
-5. `openNodeSqliteStorage(<数据目录>/tga.db)`（`@earendil-works/pi-durable/storage/sqlite/node`）打开存储；`Harness.open(storage, { models, registry: createRegistry() }, BACKGROUND_CONTEXT)` 打开 Harness；然后调用 `harness.resume()`，上次没做完的工作（比如没答完的回答）从这里接着做。
+5. `openNodeSqliteStorage(<数据目录>/tga.db)`（`@earendil-works/pi-durable/storage/sqlite/node`）打开存储；`Harness.open(storage, { models, registry: createRegistry(), onReport }, BACKGROUND_CONTEXT)` 打开 Harness（`onReport` 接收 pi-durable 的后台报告，见 6.8、6.9）；然后调用 `harness.resume()`，上次没做完的工作（比如没答完的回答）从这里接着做。
 6. 确保根对话存在（6.6）。
 7. 在 127.0.0.1:<端口> 开始监听（6.7），打印"已启动"、数据目录、端口和根对话的模型。
 
@@ -234,9 +234,11 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 
 关闭过程中再按一次 Ctrl+C，立即退出，退出码 1。关闭开始和完成时各打印一行日志（"正在关闭""已关闭"）。
 
+存储出错时（pi-durable 报告 `storage_failed`，比如磁盘满），Session 已经自己关闭，之后所有调用都会失败。这时打印一行说明，照上面的步骤断开连接、释放锁，退出码 1；由开发者（上云后由 systemd）重新启动，pi-durable 从已提交的状态恢复。关闭期间收到的请求照常回 `unavailable`，CLI 留着这条消息，重连后重发。
+
 ### 6.9 日志
 
-只打印：启动信息（数据目录、端口、根对话的模型）、连接建立和断开（用连接序号区分）、错误。永远不打印令牌、密钥和对话内容。启动信息之后的每行日志前面加上本地时间，例如 `[23:49:27] 连接 #1 已建立`。
+只打印：启动信息（数据目录、端口、根对话的模型）、连接建立和断开（用连接序号区分）、错误，以及 pi-durable 的后台报告（`onReport`：任务出错、存储出错等，写种类、相关的任务和对话、错误）。永远不打印令牌、密钥和对话内容。启动信息之后的每行日志前面加上本地时间，例如 `[23:49:27] 连接 #1 已建立`。
 
 ## 7. 协议
 
@@ -460,6 +462,7 @@ config.json（`cli/config.ts`）：
 - CLI 的心跳超时和出错的情况用一个简易后端（`ws` 的 `WebSocketServer`，从不 ping，回应可以定制）；心跳配合 vitest 的假定时器（只替换 `setTimeout`、`clearTimeout`）快进时间。
 - 界面用假终端（`test/fixtures/fake-terminal.ts`，实现 pi-tui 的 `Terminal` 接口）测试：按键、各区域的上下顺序，以及接上真实后端后的收发。`tga cli` 命令在子进程里运行，主目录指向临时目录，不碰开发者自己的 `~/.tgagent`。真实终端里的显示和输入法由开发者手动验证（第 11 到 14 条）。
 - Windows 上 Node 给子进程发 SIGINT 等于强行结束它。测试在子进程里用 `node --import` 预先加载 `test/fixtures/emit-sigint.ts`：标准输入每收到一行 `SIGINT`，就让进程触发一次 SIGINT 事件，以此模拟按 Ctrl+C。在真实终端里按 Ctrl+C 由开发者手动验证（第 13 条）。
+- 存储出错：测试进程另开一个连接拿住 tga.db 的写锁，后端提交消息时等 5 秒（pi-durable 的默认值）拿不到锁就报错。
 - 测试只用虚构数据，不读开发者的 models.json 和密钥。
 
 ## 12. 分步计划

@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { inspect, parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Conversation, Harness } from "@earendil-works/pi-durable";
+import type { Conversation, Harness, Report } from "@earendil-works/pi-durable";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
 import { ensureRootConversation, openHarness } from "./harness.ts";
@@ -28,7 +28,7 @@ export type ServerOptions = {
 	port: number;
 	/** 测试用：直接传入模型（比如假模型），不读 models.json。 */
 	models?: ModelSetup;
-	/** 写后端日志（连接建立和断开、错误）；不传就不写。 */
+	/** 写后端日志（连接建立和断开、错误、pi-durable 的后台报告）；不传就不写。 */
 	log?: (line: string) => void;
 };
 
@@ -41,6 +41,11 @@ export type Server = {
 	root: Conversation;
 	/** 访问令牌，握手时检查。 */
 	token: string;
+	/**
+	 * 存储出错时完成，值是出错的原因。这时 pi-durable 已经自己关闭，后端不能再处理任何请求，应当关闭后退出；
+	 * 重新启动会从已提交的状态恢复。正常运行时一直不完成。
+	 */
+	failed: Promise<unknown>;
 	/** 按阶段文档第 6.8 节关闭后端，并释放单实例锁。可以重复调用。 */
 	close(): Promise<void>;
 };
@@ -52,16 +57,22 @@ export type Server = {
  */
 export async function startServer(options: ServerOptions): Promise<Server> {
 	const { dataDir } = options;
+	const log = options.log ?? (() => {});
 	await mkdir(dataDir, { recursive: true });
 	const releaseLock = acquireLock(dataDir);
+	const failed = Promise.withResolvers<unknown>();
 	let harness: Harness | undefined;
 	try {
 		const token = await loadOrCreateToken(dataDir);
 		const { models, defaultModel } = options.models ?? (await loadModels(join(dataDir, "models.json")));
-		harness = await openHarness(dataDir, models);
+		harness = await openHarness(dataDir, models, (report) => {
+			log(reportLine(report));
+			if (report.kind === "storage_failed") failed.resolve(report.error);
+		});
 		const root = await ensureRootConversation(harness, defaultModel);
-		const gateway = await startGateway({ harness, token, port: options.port, log: options.log ?? (() => {}) });
-		return { port: gateway.port, harness, root, token, close: closer(harness, gateway, releaseLock) };
+		const gateway = await startGateway({ harness, token, port: options.port, log });
+		const close = closer(harness, gateway, releaseLock);
+		return { port: gateway.port, harness, root, token, failed: failed.promise, close };
 	} catch (error) {
 		// 要报告的是启动失败的原因；关闭 Harness 时再出的错不再抛出，免得盖住它。
 		await harness?.close(BACKGROUND_CONTEXT).catch(() => {});
@@ -92,7 +103,19 @@ function closer(harness: Harness, gateway: Gateway, releaseLock: () => void): ()
 	};
 }
 
-/** tga serve 命令：解析参数，启动后端，打印启动信息，收到 Ctrl+C 或 SIGTERM 时关闭。返回进程的退出码。 */
+/** 把 pi-durable 的一条后台报告写成一行日志：种类、相关的任务和对话、错误。不写对话内容。 */
+function reportLine(report: Report): string {
+	const task =
+		"task" in report && report.task !== undefined
+			? `（任务 ${report.task.id}：${report.task.kind}，对话 ${report.task.conversationId}）`
+			: "";
+	return `后台报告 ${report.kind}${task}：${inspect(report.error)}`;
+}
+
+/**
+ * tga serve 命令：解析参数，启动后端，打印启动信息，收到 Ctrl+C 或 SIGTERM 时关闭。
+ * 存储出错时也关闭，退出码 1。返回进程的退出码。
+ */
 export async function serveCommand(args: readonly string[]): Promise<number> {
 	let values: { data?: string; port?: string; help?: boolean };
 	try {
@@ -133,7 +156,16 @@ export async function serveCommand(args: readonly string[]): Promise<number> {
 			"",
 		].join("\n"),
 	);
-	await waitForSignal();
+	const failure = await Promise.race([
+		waitForSignal().then(() => undefined),
+		server.failed.then((error) => ({ error })),
+	]);
+	if (failure !== undefined) {
+		// 出错的原因已经随后台报告写进日志。Harness 已经自己关闭，再关一次可能报错；这里只要断开连接、释放锁。
+		printLog("存储出错，后端无法继续运行，正在退出；重新启动 tga serve 会从已提交的状态恢复");
+		await server.close().catch(() => {});
+		return 1;
+	}
 	printLog("正在关闭（再按一次 Ctrl+C 立即退出）");
 	await server.close();
 	printLog("已关闭");
