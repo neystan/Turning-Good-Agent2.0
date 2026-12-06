@@ -1,9 +1,15 @@
 // 后端的数据目录：单实例锁和访问令牌（阶段 A-1 文档第 5、6.3、6.4 节）。
 import { randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { StartupError } from "./startup-error.ts";
+
+/** 默认的数据目录：~/.tgagent/server（Windows 上是 C:\Users\<用户名>\.tgagent\server）。 */
+export function defaultDataDir(): string {
+	return join(homedir(), ".tgagent", "server");
+}
 
 /** SQLite 的 SQLITE_BUSY：锁被另一个连接占着。 */
 const SQLITE_BUSY = 5;

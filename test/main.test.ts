@@ -37,11 +37,9 @@ describe("tga 入口", () => {
 		expect(stderr).toContain("用法：tga <命令>");
 	});
 
-	it("serve 和 cli 还没有实现，退出码为 1", () => {
-		for (const command of ["serve", "cli"]) {
-			const { status, stderr } = runTga(command);
-			expect(status).toBe(1);
-			expect(stderr).toContain(`tga ${command} 还没有实现`);
-		}
+	it("cli 还没有实现，退出码为 1", () => {
+		const { status, stderr } = runTga("cli");
+		expect(status).toBe(1);
+		expect(stderr).toContain("tga cli 还没有实现");
 	});
 });

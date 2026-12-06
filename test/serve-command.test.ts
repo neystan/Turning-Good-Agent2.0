@@ -1,0 +1,180 @@
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { acquireLock } from "../src/server/data-dir.ts";
+import { connect } from "./fixtures/test-client.ts";
+
+const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const EMIT_SIGINT = pathToFileURL(fileURLToPath(new URL("./fixtures/emit-sigint.ts", import.meta.url))).href;
+// 虚构的密钥。
+const KEY = "sk-test-key-in-file";
+
+let dataDir: string;
+const children: ChildProcessWithoutNullStreams[] = [];
+
+beforeEach(async () => {
+	dataDir = await mkdtemp(join(tmpdir(), "tga-serve-command-"));
+});
+
+afterEach(async () => {
+	for (const child of children.splice(0)) {
+		if (child.exitCode === null && child.signalCode === null) {
+			const exited = new Promise((resolve) => child.once("exit", resolve));
+			child.kill("SIGKILL");
+			await exited;
+		}
+	}
+	await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
+});
+
+/** 在 dataDir 里写一个合法的 models.json（虚构密钥）。 */
+function writeValidModels(dir = dataDir): Promise<void> {
+	return writeFile(join(dir, "models.json"), JSON.stringify({ providers: { deepseek: { apiKey: KEY } } }));
+}
+
+type Serve = {
+	readonly child: ChildProcessWithoutNullStreams;
+	readonly output: { stdout: string; stderr: string };
+	/** 进程退出时得到退出码。 */
+	readonly exit: Promise<number | null>;
+	/** 等到标准输出里出现 pattern，返回匹配结果；进程先退出时报错。 */
+	waitForStdout(pattern: RegExp): Promise<RegExpMatchArray>;
+	/** 模拟按一次 Ctrl+C。 */
+	pressCtrlC(times?: number): void;
+};
+
+/** 在子进程里运行 tga serve，数据目录和端口由参数给出。 */
+function runServe(args: string[]): Serve {
+	const child = spawn(process.execPath, [
+		"--disable-warning=ExperimentalWarning",
+		"--import",
+		EMIT_SIGINT,
+		MAIN,
+		"serve",
+		...args,
+	]);
+	children.push(child);
+	const output = { stdout: "", stderr: "" };
+	child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+		output.stdout += chunk;
+	});
+	child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+		output.stderr += chunk;
+	});
+	const exit = new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code)));
+	return {
+		child,
+		output,
+		exit,
+		waitForStdout(pattern) {
+			return new Promise((resolve, reject) => {
+				const check = () => {
+					const match = pattern.exec(output.stdout);
+					if (match === null) return;
+					child.stdout.off("data", check);
+					resolve(match);
+				};
+				child.stdout.on("data", check);
+				void exit.then(() =>
+					reject(new Error(`进程已退出，输出里没有 ${pattern}：${output.stdout}${output.stderr}`)),
+				);
+				check();
+			});
+		},
+		pressCtrlC(times = 1) {
+			child.stdin.write("SIGINT\n".repeat(times));
+		},
+	};
+}
+
+describe("tga serve", () => {
+	it("启动后打印数据目录、地址和根对话的模型，客户端能连上；按 Ctrl+C 正常关闭，退出码 0", async () => {
+		await writeValidModels();
+		const serve = runServe(["--data", dataDir, "--port", "0"]);
+		const [, port] = await serve.waitForStdout(/地址：ws:\/\/127\.0\.0\.1:(\d+)\n {2}根对话的模型：.*\n/);
+		expect(serve.output.stdout).toContain("已启动");
+		expect(serve.output.stdout).toContain(`数据目录：${dataDir}`);
+		expect(serve.output.stdout).toContain("根对话的模型：deepseek/deepseek-flash");
+
+		const token = (await readFile(join(dataDir, "token"), "utf8")).trim();
+		const client = await connect(Number(port), token);
+		expect(await client.request({ type: "watch", conversationId: 1 })).toMatchObject({ ok: true });
+		await serve.waitForStdout(/连接 #1 已建立/);
+
+		serve.pressCtrlC();
+		expect(await client.closed).toBe(1001);
+		expect(client.messages.at(-1)).toEqual({ type: "watch.end", conversationId: 1, reason: "ended" });
+		expect(await serve.exit).toBe(0);
+		expect(serve.output.stdout).toContain("已关闭");
+		expect(serve.output.stdout).not.toContain(token);
+		expect(serve.output.stderr).toBe("");
+		acquireLock(dataDir)();
+	});
+
+	it("关闭过程中再按一次 Ctrl+C：立即退出，退出码 1", async () => {
+		await writeValidModels();
+		const serve = runServe(["--data", dataDir, "--port", "0"]);
+		await serve.waitForStdout(/根对话的模型：/);
+		serve.pressCtrlC(2);
+		expect(await serve.exit).toBe(1);
+		expect(serve.output.stdout).not.toContain("已关闭");
+	});
+
+	it("models.json 有问题时拒绝启动：只打印说明和正确写法，没有调用栈和密钥（完成标准第 9 条）", async () => {
+		const path = join(dataDir, "models.json");
+		await writeFile(
+			path,
+			JSON.stringify({ providers: { deepseek: { apiKey: KEY, baseUrl: "https://example.com" } } }),
+		);
+		const serve = runServe(["--data", dataDir, "--port", "0"]);
+		expect(await serve.exit).toBe(1);
+		const { stdout, stderr } = serve.output;
+		expect(stdout).toBe("");
+		expect(stderr).toContain(`models.json 有问题：${path}`);
+		expect(stderr).toContain("/providers/deepseek/baseUrl：内置厂商只能写 apiKey");
+		expect(stderr).toContain("正确的写法：");
+		expect(stderr).not.toContain(KEY);
+		expect(stderr).not.toMatch(/\n\s+at /);
+	});
+
+	it("同一个数据目录起第二个 tga serve：退出码 1，提示数据目录被占用", async () => {
+		await writeValidModels();
+		const first = runServe(["--data", dataDir, "--port", "0"]);
+		await first.waitForStdout(/根对话的模型：/);
+		const second = runServe(["--data", dataDir, "--port", "0"]);
+		expect(await second.exit).toBe(1);
+		expect(second.output.stderr).toBe(`另一个后端正在使用这个数据目录：${dataDir}\n`);
+	});
+
+	it("端口被占用：退出码 1，提示端口被占用", async () => {
+		const blocker = createServer();
+		await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+		try {
+			const { port } = blocker.address() as { port: number };
+			await writeValidModels();
+			const serve = runServe(["--data", dataDir, "--port", String(port)]);
+			expect(await serve.exit).toBe(1);
+			expect(serve.output.stderr).toBe(`端口 ${port} 已被占用\n`);
+			// 失败后锁已释放。
+			acquireLock(dataDir)();
+		} finally {
+			await new Promise((resolve) => blocker.close(resolve));
+		}
+	});
+
+	it("参数不对时退出码 1；--help 显示用法", async () => {
+		for (const args of [["--port", "abc"], ["--port", "70000"], ["--bogus"], ["extra"]]) {
+			const serve = runServe(["--data", dataDir, ...args]);
+			expect(await serve.exit).toBe(1);
+			expect(serve.output.stderr).toContain("用法：tga serve");
+		}
+		const help = runServe(["--data", dataDir, "--help"]);
+		expect(await help.exit).toBe(0);
+		expect(help.output.stdout).toContain("用法：tga serve");
+		expect(help.output.stdout).toContain("--data <目录>");
+	});
+});

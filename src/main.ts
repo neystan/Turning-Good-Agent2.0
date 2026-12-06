@@ -11,20 +11,24 @@ const HELP = `用法：tga <命令>
   -h, --help   显示这段帮助
 `;
 
-/** 按命令行参数分发到子命令，返回进程的退出码。 */
-function main(args: readonly string[]): number {
-	const [command] = args;
+/** 按命令行参数分发到子命令，返回进程的退出码。子命令的模块按需加载，tga --help 不会加载后端的依赖。 */
+async function main(args: readonly string[]): Promise<number> {
+	const [command, ...rest] = args;
 	if (command === undefined || command === "--help" || command === "-h") {
 		process.stdout.write(HELP);
 		return 0;
 	}
-	if (command === "serve" || command === "cli") {
-		// serve 在 A-1 第 4 步接上，cli 在第 6 步实现。
-		process.stderr.write(`tga ${command} 还没有实现。\n`);
+	if (command === "serve") {
+		const { serveCommand } = await import("./server/serve.ts");
+		return serveCommand(rest);
+	}
+	if (command === "cli") {
+		// cli 在 A-1 第 6 步实现。
+		process.stderr.write("tga cli 还没有实现。\n");
 		return 1;
 	}
 	process.stderr.write(`不认识的命令：${command}\n\n${HELP}`);
 	return 1;
 }
 
-process.exitCode = main(process.argv.slice(2));
+process.exitCode = await main(process.argv.slice(2));

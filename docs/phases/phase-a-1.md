@@ -43,8 +43,8 @@ A-1 只打通"后端常驻 → 协议 → CLI"这条链路，A-2 到 A-6 都在�
 ├─ vitest.config.ts    只跑 test/ 下的测试；测试进程关掉 node:sqlite 的实验性警告
 ├─ .gitignore          *.html、node_modules/
 ├─ src/
-│  ├─ main.ts          tga 入口：serve → server/serve.ts；cli → cli/cli.ts；没有子命令或 --help 显示帮助；
-│  │                   不认识的子命令显示帮助，退出码 1
+│  ├─ main.ts          tga 入口：serve → server/serve.ts；cli → cli/cli.ts（按需加载，tga --help 不加载后端依赖）；
+│  │                   没有子命令或 --help 显示帮助；不认识的子命令显示帮助，退出码 1
 │  ├─ protocol/
 │  │  └─ messages.ts   各种消息的定义（pi-schema）和错误码
 │  ├─ server/
@@ -115,6 +115,10 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 ### 6.1 命令
 
 `tga serve [--data <目录>] [--port <端口>]`：数据目录默认 `~/.tgagent/server`，端口默认 7420，只监听 127.0.0.1。
+
+- 参数用 Node 自带的 `util.parseArgs` 解析。不认识的选项、多余的参数、端口不是 0 到 65535 的整数时，打印原因和用法，退出码 1；`--help` 打印用法，退出码 0。相对路径的数据目录按当前目录转成绝对路径。
+- 启动成功后打印"已启动"、数据目录、地址（`ws://127.0.0.1:<端口>`）和根对话的模型（`厂商/模型`）。
+- 启动失败时，`StartupError`（数据目录被占用、models.json 有问题、端口被占用）只打印说明，其他异常打印调用栈，退出码都是 1。
 
 `serve.ts` 导出一个启动函数 `startServer({ dataDir, port, models?, log? })`，`tga serve` 和测试都用它。测试可以通过 `models` 直接传入假模型和默认模型，跳过 models.json；`port` 传 0 时由系统分配；`log` 用来写 6.9 的日志，`tga serve` 打印到终端，测试不传就不写。函数返回实际端口和关闭方法，关闭方法按 6.8 关闭，可以重复调用。
 
@@ -228,11 +232,11 @@ ws 的版本：chord 1.5.0 把 ws 8.21.0 声明为可选的同伴依赖，而 8.
 2. `harness.close(ctx)`：所有 watch 以 `ended` 结束，并推送 `watch.end`。正在进行的模型请求被停下；正常关闭不算崩溃，下次启动时会重新发送这个请求。
 3. 等正在处理的请求回完、`watch.end` 推送完，关闭所有连接（关闭码 1001），释放单实例锁，退出码 0。
 
-关闭过程中再按一次 Ctrl+C，立即退出。
+关闭过程中再按一次 Ctrl+C，立即退出，退出码 1。关闭开始和完成时各打印一行日志（"正在关闭""已关闭"）。
 
 ### 6.9 日志
 
-只打印：启动信息（数据目录、端口、根对话的模型）、连接建立和断开（用连接序号区分）、错误。永远不打印令牌、密钥和对话内容。
+只打印：启动信息（数据目录、端口、根对话的模型）、连接建立和断开（用连接序号区分）、错误。永远不打印令牌、密钥和对话内容。启动信息之后的每行日志前面加上本地时间，例如 `[23:49:27] 连接 #1 已建立`。
 
 ## 7. 协议
 
@@ -435,7 +439,7 @@ type Push =
 - 协议测试用 `ws` 写测试客户端（`test/fixtures/test-client.ts`：按请求编号配对回应，用 `applyImmutable` 维护本地视图）；断线重连和后端重启的测试用 `connection.ts` 本身。
 - 压缩用 pi-durable 的默认设置触发：默认保留最近约 2 万 token，历史超过这个量才有可压缩的部分，所以把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
 - 心跳用 vitest 的假定时器（只替换 `setInterval`）把时间快进，不为测试加配置项；不回 pong 的客户端用 `ws` 的 `autoPong: false` 模拟。
-- Windows 上 Node 给子进程发 SIGINT 等于强行结束它，测不了 Ctrl+C。关闭流程在进程内调用关闭方法测试，按 Ctrl+C 退出由开发者手动验证。
+- Windows 上 Node 给子进程发 SIGINT 等于强行结束它。测试在子进程里用 `node --import` 预先加载 `test/fixtures/emit-sigint.ts`：标准输入每收到一行 `SIGINT`，就让进程触发一次 SIGINT 事件，以此模拟按 Ctrl+C。在真实终端里按 Ctrl+C 由开发者手动验证（第 13 条）。
 - 测试只用虚构数据，不读开发者的 models.json 和密钥。
 
 ## 12. 分步计划
