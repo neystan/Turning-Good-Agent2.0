@@ -6,21 +6,25 @@
 
 ```
 tga cli（开发者的终端）
-  cli/ui           pi-tui 界面：显示对话，读按键，斜杠命令和对话列表
-      ↑ 状态     ↓ 发送、中止、新建、列出、切换
+  cli/ui           pi-tui 界面：显示对话，读按键，斜杠命令，对话列表、模型列表和添加框
+      ↑ 状态     ↓ 发送、中止、新建、列出、切换，列出模型、换模型、添加厂商
   cli/connection   连接与同步：请求配对、心跳、重连、重发、补缺口、切换对话
       ⇅ 一条 WebSocket，消息格式定义在 protocol/
 tga serve（后端进程，只监听 127.0.0.1）
   server/gateway   握手检查、心跳、连接、分发请求、推送
       ↓ 请求     ↑ watch 的视图和增量
-  server/handlers  watch / unwatch / submit / abort / entries / create / list
+  server/handlers  对话：watch / unwatch / submit / abort / entries / create / list
+                   模型：models / setModel / resolveProvider / addProvider
+      ↓                           ↓ 重新读取、添加厂商
+  pi-durable 的 Harness  ←取模型─  server/model-config ⇄ models.json
       ↓
-  pi-durable 的 Harness（所有对话）→ tga.db（SQLite）
+  tga.db（SQLite，所有对话）
 ```
 
 - 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
 - CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
+- 模型配置由 `server/model-config` 持有：Harness 每次用到模型时向它取当前的 `Models`；列出模型、换模型前重新读取 models.json，读到写错的文件时保留上次读成功的那份；添加厂商时改写文件。每个对话用哪个模型记在它自己的 `pi.agent` 里，换模型就是改这个文档。
 - 一个 tga.db 只能由一个后端进程打开，单实例锁保证这一点。
 
 ## 2. 代码地图
@@ -29,8 +33,8 @@ tga serve（后端进程，只监听 127.0.0.1）
 src/
 ├─ main.ts
 ├─ protocol/messages.ts
-├─ server/   serve.ts  startup-error.ts  data-dir.ts  models.ts  harness.ts  gateway.ts  handlers.ts  conversations.ts
-└─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/render.ts
+├─ server/   serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  gateway.ts  handlers.ts  conversations.ts
+└─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
 ├─ *.test.ts
 └─ fixtures/
@@ -41,13 +45,14 @@ test/
 - `main.ts`：tga 的入口，按子命令分发；`serve` 和 `cli` 的模块按需加载，`tga --help` 不加载后端的依赖。第一行是 `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`，用来关掉 node:sqlite 的实验性警告：`npm link` 生成的包装脚本会带上这个参数，直接用 `node src/main.ts` 运行时不经过这一行。
 - `protocol/messages.ts`：前后端共用的消息格式。
   - 请求用 pi-schema 描述；`parseRequest()` 解析并校验一帧文字，失败时给出"字段位置：原因"。
-  - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入；`list` 回应里每个对话的摘要是 `ConversationSummary`。
+  - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入。`ResultValue` 列出各种请求成功时的 `value`：`list` 回应里每个对话的摘要是 `ConversationSummary`，模型写成 `ModelRef`（厂商 ID 和模型 ID）。
   - 另外还有错误码 `ErrorCode` 和单条消息的上限 `MAX_MESSAGE_BYTES`。
 
 **后端（server/）**
 
 - `serve.ts`：
-  - `startServer()` 按顺序启动后端，返回端口、Harness、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它，测试可以直接传入假模型。
+  - `startServer()` 按顺序启动后端，返回端口、Harness、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。
+  - 模型配置：读 models.json 启动时用 `fileModelConfig()`；测试直接传入假模型时用 `fixedModelConfig()`，不读也不写文件。建好的配置交给 Harness（取当前的 Models）和网关（请求处理）。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。
   - `serveCommand()` 是 `tga serve`：解析参数，打印启动信息，等 Ctrl+C 或存储出错，然后关闭。
   - `reportLine()` 把 pi-durable 的后台报告写成一行日志。
@@ -55,22 +60,32 @@ test/
 - `data-dir.ts`：
   - `acquireLock()` 在 `server.lock` 上用 SQLite 的排他锁（`PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE`）实现单实例。进程被强行结束时，操作系统立即释放这个锁。
   - `loadOrCreateToken()` 读写令牌。
-- `models.ts`：`loadModels()` 读取并校验 models.json，构建 pi-ai 的 `Models`。
+- `models.ts`：models.json 的格式。
+  - `readModels()` 读取并校验文件，`parseModels()` 校验一份内容，都建好 pi-ai 的 `Models`；有问题时返回问题列表，不抛错。启动、运行中重新读取、添加厂商写入前的检查都用它们。
+  - `loadModels()` 是启动时用的：在 `readModels()` 之外再算出默认模型；有问题时抛出 `StartupError`，附上正确写法。
   - 所有密钥放进 `InMemoryCredentialStore`。
   - 内置厂商从 `builtinProviders()` 里取。
   - 其他厂商用 `createProvider()` 加 `openAICompletionsApi()` 注册；认证用环境变量列表为空的 `envApiKeyAuth`，只从凭据存储取密钥。
   - 只注册文件里出现的厂商。
+  - `providerForUrl()` 按主机名把接口地址对应到厂商；`withProvider()` 算出写入一个厂商以后的文件内容，不改传入的对象。
+- `model-config.ts`：运行中的模型配置 `ModelConfig`。
+  - `current()` 返回当前的 Models；`reload()` 重新读取，失败时保留原来的，返回问题列表并写一行日志；`add()` 添加厂商。
+  - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()` 写到临时文件、落盘、改名替换，最后换上检查过的那份。
+  - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
   - `openHarness()` 用 `openNodeSqliteStorage` 打开 tga.db，再调 `Harness.open()`：不装扩展，传入 `onReport`。之后调 `resume()`。
+  - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
   - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
   - 在 `upgrade` 事件里做握手检查。
   - 每个连接记住是否回应了心跳、开着哪些 watch。
   - 每帧交给 `parseRequest()` 和处理函数。
   - 用 `track()` 登记正在进行的工作，关闭时等它们做完，最多 5 秒。
-- `handlers.ts`：`handleRequest()` 处理七种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
+- `handlers.ts`：`handleRequest()` 处理十一种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
   - `watch()` 负责推送的顺序。
   - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
+  - `listModels()`、`setModel()` 先调模型配置的 `reload()`；`setModel()` 用 `Conversation.configure({ model })` 改对话的模型。
+  - `resolveProvider()`、`addProvider()` 用 `providerForUrl()` 认地址；`addProvider()` 检查 `modelIds` 以后交给模型配置的 `add()`。
 - `conversations.ts`：`listConversations()` 列出对话，在一次只读的 `harness.commit()` 里完成。
   - 用 `scanConversations` 分页读出所有对话；每个对话读 `pi.live`（`LiveDoc`）、从前往后第一条用户消息、从后往前第一条消息，再排序。
   - `titleOf()` 把用户消息变成标题。
@@ -81,8 +96,10 @@ test/
   - 当前对话变了，由传给连接的 `onConversationChange` 调 `saveCurrentConversation()` 写回 config.json。
   - 退出时，先读掉残留输入、恢复终端，再关闭连接，然后调 `process.exit(0)`（pi-coding-agent 也这样），不让残留的句柄把进程挂住。
 - `config.ts`：`loadCliConfig()` 读写 `cli/config.json`，从本机后端复制令牌；`saveCurrentConversation()` 只换掉 `currentConversation`，其他字段照旧。目录和令牌路径由调用方传入，测试用临时目录。
-- `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`close()` 七个成员。
+- `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`models()`、`setModel()`、`resolveProvider()`、`addProvider()`、`close()` 十一个成员。
   - 状态每次变化都换一个新对象，并调用 `onChange`。状态里有当前对话的编号 `conversationId`。
+  - 读取类的请求（`list()`、`models()`）共用 `read()`：检查是否连着、发请求，失败时设置失败原因，成功时清除。
+  - `setModel()` 要求已连接、没有切换正在进行，不要求待发列表为空。`setModel()`、`addProvider()` 没收到回应就断线时不重发，提示去看结果。
   - 内部负责：请求编号配对、心跳超时、重连间隔（`reconnectDelay()`）、按输入顺序逐条发送（`flush()`）、本地视图和 `ConversationTranscript`、补缺口（`fillGaps()`）、发送前检查大小（`MAX_TEXT_BYTES`）。
   - 切换对话：`canChange()` 检查前提，`switchTo()` 先用 `entries` 确认目标存在，`watchInstead()` 换掉当前对话、退订旧对话、订阅目标。
   - 订阅成功后，当前对话和上次记下的不同（切换过，或回退到了根对话）时，`remember()` 调 `onConversationChange`。连接层不碰配置文件。
@@ -91,17 +108,23 @@ test/
   - `parseCommand()` 把提交的文字解析成命令、"参数不对"（附上用法）或普通消息。
   - `commandAutocomplete()` 是命令菜单的补全来源：包一层 pi-tui 的 `CombinedAutocompleteProvider`，只在以 `/` 开头时给出命令名，不给文件路径。
 - `ui/app.ts`：`startApp()` 在 pi-tui 的 `TuiMainScreen` 上搭界面。
-  - 从上到下依次是：对话内容、正在生成的回答、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表时换成 pi-tui 的 `SelectList`，关掉再换回来。
-  - 回车时用 `parseCommand()` 分发。命令的用法提示是界面自己的状态，显示在状态栏的失败原因那一行，下次提交时清除。
+  - 从上到下依次是：对话内容、正在生成的回答、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表、模型列表时换成 pi-tui 的 `SelectList`，`/model add` 时换成添加框，关掉再换回来。换上去的东西记在 `panel` 里，由 `showPanel()` 换上、`closePanel()` 换下。
+  - 回车时用 `parseCommand()` 分发。界面自己的提示（`hint`：命令的用法、models.json 的问题、添加成功等）显示在状态栏的失败原因那一行，盖住连接层的失败原因；下次提交或关掉列表、添加框时清除。
+  - `openModelList()` 读出模型列表，选中当前模型；`openAddBox()` 打开添加框，识别地址交给 `Connection.resolveProvider()`，填好后先关掉添加框，再由 `addProvider()` 发出请求、显示灰色提示。
   - 条目组件按条目编号缓存，只给新条目建组件；换了对话就清空。
-  - 按键监听在输入框和列表之前处理 Esc 和 Ctrl+C。命令菜单或对话列表打开时，Esc 交给它们去关。
+  - 按键监听在输入框、列表和添加框之前处理 Esc 和 Ctrl+C。命令菜单、列表或添加框打开时，Esc 交给它们去关。
   - 没发出去的消息，按粘贴的方式放回输入框。
+- `ui/add-provider.ts`：`AddProviderBox` 是添加框，实现 pi-tui 的 `Component` 和 `Focusable`。
+  - 每一项换一个新的单行输入框 `Input`，焦点跟着转过去：输入框靠焦点给出光标位置，输入法的候选框才会出现在对的地方。
+  - 只管填写和显示；识别地址、提交和取消交给调用方。识别期间再按回车不重复发请求。
+  - 填的内容不经过输入框 `Editor`，所以不进它的历史；密钥填完后只显示"已填写"。
 - `ui/render.ts`：显示规则，只把数据变成 pi-tui 的组件或文字，不碰终端。
   - `entryView()`：条目。
   - `AnswerView`：回答。可以反复 `update()`，复用已有的 Markdown 组件。
-  - `liveAnswer()`、`queueText()`、`statusText()`：正在生成的回答、排队和待发的消息、状态栏。
+  - `liveAnswer()`、`queueText()`、`statusText()`：正在生成的回答、排队和待发的消息、状态栏。`statusText()` 有界面的提示（`Hint`）时显示提示，红色或灰色。
   - `conversationItem()`、`ago()`：对话列表的一行、"多久之前"。
-  - 16 色的主题，输入框、命令菜单和对话列表共用。
+  - `modelItem()`、`currentModel()`、`sameModel()`、`problemsText()`：模型列表的一行、当前模型、比较两个模型、models.json 的问题。
+  - 16 色的主题，输入框、命令菜单、对话列表和模型列表共用；灰色 `gray` 也给添加框用。
 
 ## 3. 依赖方向和不变量
 
@@ -122,6 +145,9 @@ test/
 - 每个请求恰好回一条 `result`，处理函数里的异常都转成错误码。
 - 列出对话只读不写：在一次 `harness.commit()` 里只读数据，不写任何东西，提交照常成功。
 - 日志和错误信息不带令牌、密钥和对话内容。配置文件的报错只说位置和原因，不带值；JSON 语法错误只给行号和列号。
+- 密钥只出现在 `addProvider` 请求和 models.json 里：CLI 不把它放进状态、提示和输入框的历史，后端不把它写进日志、回应和报错。
+- 模型配置只在 `model-config.ts` 里换。重新读取和添加厂商排队进行，不能交错：添加要先读出文件再写回，中间插进别的读写会丢掉别人的改动，或者换上旧的那份。添加写好后直接换上写之前检查过的那份，不再重新读文件。
+- Harness 拿到的是取当前配置的函数，不要改成传一份固定的 `Models`：换了配置要对之后的请求马上生效。
 - CLI 重发消息时 `requestId` 不变，由 pi-durable 去重。CLI 只在切换对话时发 `unwatch`，退出时直接断开。
 - CLI 只处理当前对话的推送：
   - 推送按 `conversationId` 过滤；
@@ -163,7 +189,7 @@ test/
 - 只用虚构数据，不读开发者的 models.json、密钥和 `~/.tgagent`。
 - 夹具（`test/fixtures/`）：
   - `faux-models.ts`：pi-ai 的假模型 `fauxProvider`，可以预设回答，设定吐字速度和上下文窗口。
-  - `test-server.ts`：在本进程里用假模型启动后端，测试结束时关闭后端、删除目录。
+  - `test-server.ts`：在本进程里启动后端，测试结束时关闭后端、删除目录。`startTestServer()` 用假模型；`startFileServer()` 先在临时数据目录里写好 models.json，厂商用虚构的地址和密钥，不请求模型。
   - `test-client.ts`：协议测试用的 WebSocket 客户端，按请求编号配对回应，用 `applyImmutable` 维护本地视图。
   - `child-server.ts`、`start-server.ts`：在子进程里启动后端，给需要强行结束进程的用例（单实例、崩溃重启）用。
   - `tcp-proxy.ts`：CLI 和后端之间的 TCP 代理。可以切断连接、拒绝新连接、丢掉一个方向的数据，或者暂停读取后端发来的数据（模拟客户端不读数据）。
@@ -177,5 +203,9 @@ test/
   - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录。
   - 列出对话不写存储：先等回答的进度写入落定（最多推迟 1 秒），再在列出前后各用只读连接读一次 `durable_metadata` 的 `next_id`、`next_seq`，两者不变。
   - 切换对话时旧对话的推送：`connection.test.ts` 里有一个简易后端，可以扣住某个回应，等切换以后再放出旧对话的推送、`watch.end` 和补缺口结果，检查它们没有进入新视图。
-  - 命令菜单和对话列表：用假终端打字、按键。菜单和列表是异步出现的，等它们出现在输出里再按下一个键。
+  - 命令菜单、列表和添加框：用假终端打字、按键。它们是异步出现的，等它们出现在输出里再按下一个键。pi-tui 只写出变了的行，画面和上一次一样时什么都不写，所以要等的是每一步的新画面。
+  - 换模型以后的回答：假模型有 faux-1、faux-2 两个，换成 faux-2 后发消息，看回答记的模型；正在回答时换，正在进行的回答仍是 faux-1。
+  - 重新读取和添加以后，发给厂商的请求用了哪个模型、哪个密钥：`model-requests.test.ts` 在 127.0.0.1 上起一个假厂商，models.json 里的自定义厂商指向它；它记下每个请求的密钥和模型，一律回 401。
+  - 改名替换 models.json 失败：`model-config-write-failure.test.ts` 用 `vi.mock` 换掉 `node:fs/promises` 的 `rename`，让它失败，检查临时文件已删掉、原文件没变。单独一个文件，不影响其他测试。
+  - 密钥：添加成功和各种失败时，收集后端日志和回应，检查都不含密钥。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。

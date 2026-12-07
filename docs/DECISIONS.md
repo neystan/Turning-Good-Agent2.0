@@ -127,4 +127,4 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 自定义厂商的接口格式仍然只支持 openai-completions，添加时自动写上，不问。
 - 地址按主机名（带端口）对应厂商：对上一个内置厂商时只写密钥；对上多个时不写入，提示手工编辑；都对不上时按自定义厂商写，厂商名就是主机名。厂商已经在文件里时换成新密钥；自定义厂商还会更新地址，加上新的模型 ID。
 
-理由：打开 /model 时重新读，是 pi-coding-agent 1.5.0 的做法；监视文件要处理一次保存触发多次、先写临时文件再改名等情况，读到写错的文件时也没有地方提示。pi-coding-agent 在 models.json 写错时让文件里的厂商全部失效，但它的密钥主要存在 auth.json；TGA 的密钥只在 models.json，照搬的话文件一写错，所有对话都没法回答，所以改用 nginx 重新加载配置的做法：新配置检查不过就保留旧的。pi-tui 的输入框不能遮住输入的内容；pi-coding-agent 的 /login 收密钥也是明文显示、不验证，已经有可用模型时也不自动切换。第三方中转和国内厂商大多兼容 openai-completions，需要其他格式时，再在添加流程里加一步选择。细节见 docs/phases/phase-a-3.md。
+理由：打开 /model 时重新读，是 pi-coding-agent 1.5.0 的做法；监视文件要处理一次保存触发多次、先写临时文件再改名等情况，读到写错的文件时也没有地方提示。pi-coding-agent 在 models.json 写错时让文件里的厂商全部失效，但它的密钥主要存在 auth.json；TGA 的密钥只在 models.json，照搬的话文件一写错，所有对话都没法回答，所以改用 nginx 重新加载配置的做法：新配置检查不过就保留旧的。pi-tui 的输入框不能遮住输入的内容；pi-coding-agent 的 /login 收密钥也是明文显示、不验证，已经有可用模型时也不自动切换。第三方中转和国内厂商大多兼容 openai-completions，需要其他格式时，再在添加流程里加一步选择。细节见 docs/phases/done/phase-a-3.md。
