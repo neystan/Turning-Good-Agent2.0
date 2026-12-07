@@ -1,5 +1,5 @@
-// watch / unwatch / submit / abort / entries / create / list / models / setModel 九种请求的处理函数。
-// 每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
+// watch / unwatch / submit / abort / entries / create / list / models / setModel / resolveProvider / addProvider
+// 十一种请求的处理函数。每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -14,6 +14,7 @@ import {
 import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
 import { listConversations } from "./conversations.ts";
 import type { ModelConfig } from "./model-config.ts";
+import { providerForUrl, type ResolvedProvider } from "./models.ts";
 
 /** 处理函数用到的后端状态。 */
 export type HandlerContext = {
@@ -43,6 +44,8 @@ type AbortRequest = Extract<Request, { type: "abort" }>;
 type EntriesRequest = Extract<Request, { type: "entries" }>;
 type CreateRequest = Extract<Request, { type: "create" }>;
 type SetModelRequest = Extract<Request, { type: "setModel" }>;
+type ResolveProviderRequest = Extract<Request, { type: "resolveProvider" }>;
+type AddProviderRequest = Extract<Request, { type: "addProvider" }>;
 
 /** 能预料到的请求错误：带上错误码和给人看的中文说明。 */
 class RequestError extends Error {
@@ -92,6 +95,10 @@ function respond(context: HandlerContext, peer: Peer, request: Exclude<Request, 
 			return listModels(context.models);
 		case "setModel":
 			return setModel(context, request);
+		case "resolveProvider":
+			return resolveProvider(request);
+		case "addProvider":
+			return addProvider(context.models, request);
 	}
 }
 
@@ -254,4 +261,40 @@ async function setModel(context: HandlerContext, request: SetModelRequest): Prom
 	}
 	await conversation.configure({ model: { provider, modelId } }, BACKGROUND_CONTEXT);
 	return null;
+}
+
+/** 认地址：按主机名把接口地址对应到厂商，不读也不写文件。地址不对、对应多个内置厂商时回 bad_request。 */
+async function resolveProvider(request: ResolveProviderRequest): Promise<ResultValue["resolveProvider"]> {
+	const { provider, builtin } = resolved(request.baseUrl);
+	return { provider, builtin };
+}
+
+/**
+ * 添加厂商：认地址，检查模型 ID 填得对不对，再写进 models.json，写好后马上能用。
+ * 密钥只在这个请求里出现：这里不写日志，回应和报错里也不带它。
+ */
+async function addProvider(config: ModelConfig, request: AddProviderRequest): Promise<ResultValue["addProvider"]> {
+	const { provider, builtin } = resolved(request.baseUrl);
+	if (builtin && request.modelIds !== undefined) throw new RequestError("bad_request", "内置厂商不用填模型 ID");
+	if (!builtin && request.modelIds === undefined) throw new RequestError("bad_request", "自定义厂商要填模型 ID");
+	if (config.add === undefined) throw new RequestError("unavailable", "这个后端用的是固定的模型，不能添加厂商");
+	const result = await config.add({
+		provider,
+		builtin,
+		baseUrl: request.baseUrl.trim(),
+		apiKey: request.apiKey,
+		modelIds: request.modelIds ?? [],
+	});
+	if (!result.ok) {
+		const lines = result.problems.map((problem) => `  ${problem}`).join("\n");
+		throw new RequestError("invalid_config", `models.json 有问题，先改好再添加：\n${lines}`);
+	}
+	return { provider, created: result.created };
+}
+
+/** 按地址认出厂商，认不出时报 bad_request。 */
+function resolved(baseUrl: string): Extract<ResolvedProvider, { ok: true }> {
+	const result = providerForUrl(baseUrl);
+	if (!result.ok) throw new RequestError("bad_request", result.message);
+	return result;
 }

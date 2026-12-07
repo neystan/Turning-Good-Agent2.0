@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -11,7 +12,7 @@ import type { TestClient } from "./fixtures/test-client.ts";
 import { startFileServer, startTestServer } from "./fixtures/test-server.ts";
 import { entriesOf, isIdle, liveText } from "./fixtures/view.ts";
 
-// 全部是虚构的地址和密钥。用 models.json 的测试只请求本机上的假厂商（最后一个测试），不请求真的模型。
+// 全部是虚构的地址和密钥。用 models.json 的测试只请求本机上的假厂商，不请求真的模型。
 const KEY = "test-key-model-requests";
 const BROKEN_KEY = "test-key-in-broken-file";
 
@@ -220,6 +221,153 @@ describe("setModel", () => {
 		expect(provider.requests[0]).toEqual({ authorization: "Bearer test-key-new", model: "model-b" });
 
 		// 假厂商只回 401，不让它接着重试。
+		okValue(await client.request({ type: "abort", conversationId: 1 }));
+	});
+});
+
+/** 添加厂商，返回原始回应。 */
+function addProvider(client: TestClient, baseUrl: string, apiKey: string, modelIds?: string[]): Promise<Result> {
+	return client.request({ type: "addProvider", baseUrl, apiKey, ...(modelIds === undefined ? {} : { modelIds }) });
+}
+
+describe("resolveProvider", () => {
+	it("按主机名认出内置厂商或自定义厂商；地址不对、对应多个内置厂商时回 bad_request", async () => {
+		const { connect } = await startTestServer();
+		const client = await connect();
+		const resolve = (baseUrl: string) => client.request({ type: "resolveProvider", baseUrl });
+
+		expect(okValue(await resolve("https://api.deepseek.com/v1"))).toEqual({ provider: "deepseek", builtin: true });
+		expect(okValue(await resolve(" http://localhost:11434/v1 "))).toEqual({
+			provider: "localhost:11434",
+			builtin: false,
+		});
+		expect(await resolve("api.deepseek.com")).toMatchObject({
+			ok: false,
+			error: { code: "bad_request", message: "接口地址要以 http:// 或 https:// 开头" },
+		});
+		expect(await resolve("https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")).toMatchObject({
+			ok: false,
+			error: { code: "bad_request", message: expect.stringContaining("这个地址对应多个内置厂商") },
+		});
+	});
+});
+
+describe("addProvider", () => {
+	it("添加内置厂商和自定义厂商：写进文件，马上出现在模型列表里，能切过去；再加同一个厂商时是更新", async () => {
+		const { connect, modelsPath } = await startFileServer({ providers: { "my-proxy": proxy("model-a") } });
+		const client = await connect();
+
+		expect(okValue(await addProvider(client, "https://api.deepseek.com/v1", "test-key-ds-1"))).toEqual({
+			provider: "deepseek",
+			created: true,
+		});
+		const deepseek = builtinProviders()
+			.find((provider) => provider.id === "deepseek")
+			?.getModels()
+			.map((model) => ({ provider: "deepseek", modelId: model.id }));
+		expect((await listModels(client)).items).toEqual([...refs("my-proxy/model-a"), ...(deepseek ?? [])]);
+
+		expect(
+			okValue(await addProvider(client, "https://other.example.com/v1", "test-key-other-1", ["model-x"])),
+		).toEqual({ provider: "other.example.com", created: true });
+		okValue(await setModel(client, 1, { provider: "other.example.com", modelId: "model-x" }));
+
+		// 地址带着首尾空白：写进文件的是去掉空白以后的。
+		expect(
+			okValue(await addProvider(client, "  https://other.example.com/v1 ", "test-key-other-2", ["model-y"])),
+		).toEqual({ provider: "other.example.com", created: false });
+		expect(okValue(await addProvider(client, "https://api.deepseek.com", "test-key-ds-2"))).toEqual({
+			provider: "deepseek",
+			created: false,
+		});
+
+		const file = JSON.parse(await readFile(modelsPath, "utf8"));
+		expect(Object.keys(file.providers)).toEqual(["my-proxy", "deepseek", "other.example.com"]);
+		expect(file.providers.deepseek).toEqual({ apiKey: "test-key-ds-2" });
+		expect(file.providers["other.example.com"]).toEqual({
+			baseUrl: "https://other.example.com/v1",
+			apiKey: "test-key-other-2",
+			api: "openai-completions",
+			models: [{ id: "model-x" }, { id: "model-y" }],
+		});
+	});
+
+	it("地址不对、对应多个内置厂商、模型 ID 和厂商对不上时回 bad_request，不写文件", async () => {
+		const { connect, modelsPath } = await startFileServer({ providers: { "my-proxy": proxy("model-a") } });
+		const client = await connect();
+		const before = await readFile(modelsPath, "utf8");
+		const rejected: [Promise<Result>, string][] = [
+			[addProvider(client, "api.deepseek.com", KEY), "接口地址要以 http:// 或 https:// 开头"],
+			[
+				addProvider(client, "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", KEY),
+				"这个地址对应多个内置厂商：qwen-token-plan、qwen-token-plan-individual，请在 models.json 里手工写明用哪一个",
+			],
+			[addProvider(client, "https://api.deepseek.com", KEY, ["deepseek-flash"]), "内置厂商不用填模型 ID"],
+			[addProvider(client, "https://other.example.com/v1", KEY), "自定义厂商要填模型 ID"],
+		];
+		for (const [result, message] of rejected) {
+			expect(await result).toMatchObject({ ok: false, error: { code: "bad_request", message } });
+		}
+		expect(await readFile(modelsPath, "utf8")).toBe(before);
+	});
+
+	it("models.json 写错时回 invalid_config，说明里列出问题，不写入", async () => {
+		const { connect, writeModels, modelsPath } = await startFileServer({
+			providers: { "my-proxy": proxy("model-a") },
+		});
+		const client = await connect();
+		await writeModels(BROKEN);
+		const before = await readFile(modelsPath, "utf8");
+		expect(await addProvider(client, "https://api.deepseek.com", KEY)).toMatchObject({
+			ok: false,
+			error: {
+				code: "invalid_config",
+				message: "models.json 有问题，先改好再添加：\n  /providers/my-proxy/api：取值不对",
+			},
+		});
+		expect(await readFile(modelsPath, "utf8")).toBe(before);
+	});
+
+	it("用假模型启动（不读 models.json）时不能添加，回 unavailable", async () => {
+		const { connect } = await startTestServer();
+		const client = await connect();
+		expect(await addProvider(client, "https://api.deepseek.com", KEY)).toMatchObject({
+			ok: false,
+			error: { code: "unavailable" },
+		});
+	});
+
+	it("密钥不出现在后端日志和任何回应里：成功、地址不对、文件写错都一样", async () => {
+		const secret = "test-key-must-not-leak";
+		const { connect, writeModels, logs } = await startFileServer({ providers: { "my-proxy": proxy("model-a") } });
+		const client = await connect();
+		okValue(await addProvider(client, "https://api.deepseek.com", secret));
+		okValue(await addProvider(client, "https://other.example.com/v1", secret, ["model-x"]));
+		await listModels(client);
+		await addProvider(client, "not a url", secret);
+		await addProvider(client, "https://api.deepseek.com", secret, ["x"]);
+		await writeModels(BROKEN);
+		await addProvider(client, "https://api.deepseek.com", secret);
+		await listModels(client);
+
+		expect(client.messages.length).toBeGreaterThan(0);
+		expect(JSON.stringify(client.messages)).not.toContain(secret);
+		expect(logs.join("\n")).not.toContain(secret);
+	});
+
+	it("添加以后，发给厂商的请求马上用新加的模型和密钥", async () => {
+		const provider = await startCaptureProvider();
+		const { connect } = await startFileServer({ providers: { "my-proxy": proxy("model-a") } });
+		const client = await connect();
+		const added = okValue<ResultValue["addProvider"]>(
+			await addProvider(client, provider.baseUrl, "test-key-added", ["model-z"]),
+		);
+		expect(added.provider).toMatch(/^127\.0\.0\.1:\d+$/);
+		okValue(await setModel(client, 1, { provider: added.provider, modelId: "model-z" }));
+		okValue(await client.request({ type: "watch", conversationId: 1 }));
+		okValue(await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "你好" }));
+		await vi.waitFor(() => expect(provider.requests.length).toBeGreaterThan(0), { timeout: 10_000 });
+		expect(provider.requests[0]).toEqual({ authorization: "Bearer test-key-added", model: "model-z" });
 		okValue(await client.request({ type: "abort", conversationId: 1 }));
 	});
 });

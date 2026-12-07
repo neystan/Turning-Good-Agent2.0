@@ -4,6 +4,7 @@
 import type { Op } from "@earendil-works/chord/delta";
 import type { ConversationView, Cursor, EntryRecord, Page, WatchEnd } from "@earendil-works/pi-durable";
 import {
+	arr,
 	compile,
 	int,
 	lit,
@@ -55,6 +56,15 @@ const ListRequest = obj({ type: lit("list"), id: NonEmpty });
 const ModelRefSchema = obj({ provider: NonEmpty, modelId: NonEmpty });
 const ModelsRequest = obj({ type: lit("models"), id: NonEmpty });
 const SetModelRequest = obj({ type: lit("setModel"), id: NonEmpty, conversationId: PositiveId, model: ModelRefSchema });
+const ResolveProviderRequest = obj({ type: lit("resolveProvider"), id: NonEmpty, baseUrl: NonEmpty });
+/** 添加厂商：内置厂商不带 modelIds，自定义厂商至少带一个模型 ID。密钥只出现在这个请求里。 */
+const AddProviderRequest = obj({
+	type: lit("addProvider"),
+	id: NonEmpty,
+	baseUrl: NonEmpty,
+	apiKey: NonEmpty,
+	modelIds: opt(arr(NonEmpty, { minItems: 1 })),
+});
 
 const RequestSchema = union([
 	WatchRequest,
@@ -66,6 +76,8 @@ const RequestSchema = union([
 	ListRequest,
 	ModelsRequest,
 	SetModelRequest,
+	ResolveProviderRequest,
+	AddProviderRequest,
 ]);
 const requestValidator = compile(RequestSchema);
 
@@ -93,6 +105,10 @@ export type ResultValue = {
 	 */
 	models: { items: ModelRef[]; problems?: string[] };
 	setModel: null;
+	/** 接口地址对应的厂商：内置厂商用它的 ID，自定义厂商的名字是地址的主机名。 */
+	resolveProvider: { provider: string; builtin: boolean };
+	/** 写进 models.json 的厂商；created 表示是不是新加的，原来就有时是换了密钥。 */
+	addProvider: { provider: string; created: boolean };
 };
 
 /** 一个模型：厂商 ID 和模型 ID，和 pi-durable 的 ModelRef 形状相同。 */
@@ -109,7 +125,15 @@ export type ConversationSummary = {
 	busy: boolean;
 };
 
-export type ErrorCode = "bad_request" | "not_found" | "already_watching" | "not_watching" | "unavailable" | "internal";
+/** invalid_config：models.json 有问题，不能添加厂商。 */
+export type ErrorCode =
+	| "bad_request"
+	| "not_found"
+	| "already_watching"
+	| "not_watching"
+	| "invalid_config"
+	| "unavailable"
+	| "internal";
 
 /** 后端对一个请求的回应，用 id 和请求配对；拿不到请求编号时 id 为 null。 */
 export type Result =
@@ -158,6 +182,7 @@ const KEYWORD_TEXT: Readonly<Record<string, string>> = {
 	minimum: "超出允许的范围",
 	maximum: "超出允许的范围",
 	minLength: "不能为空",
+	minItems: "至少要有一项",
 	enum: "取值不对",
 	anyOf: "不认识的消息种类",
 };

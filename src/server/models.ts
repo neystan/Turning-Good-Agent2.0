@@ -1,4 +1,4 @@
-// 读取并校验 models.json，构建 pi-ai 的 Models，算出默认模型。
+// models.json 的格式：读取并校验，构建 pi-ai 的 Models，算出默认模型；按接口地址认厂商，算出添加厂商以后的内容。
 // 密钥只来自 models.json，不读环境变量；报错时只说字段位置和原因，永远不带字段的值，避免泄露密钥。
 import { readFile } from "node:fs/promises";
 import {
@@ -92,8 +92,14 @@ const REASONS: Readonly<Record<string, string>> = {
 /** 一个通过校验的厂商：pi-ai 的厂商对象和它的密钥。 */
 type CheckedProvider = { provider: Provider; apiKey: string };
 
-/** 读取并校验 models.json 的结果：建好的 Models，或者问题列表。每条问题是"字段位置：原因"，不带字段的值。 */
-export type ModelsRead = { ok: true; models: Models } | { ok: false; problems: string[] };
+/** 通过校验的 models.json 内容：内置厂商只有 apiKey，自定义厂商是完整的配置。 */
+export type ModelsJson = { providers: Record<string, { apiKey: string } | CustomProviderConfig> };
+
+/**
+ * 读取并校验 models.json 的结果：建好的 Models 和文件内容，或者问题列表。
+ * 每条问题是"字段位置：原因"，不带字段的值。
+ */
+export type ModelsRead = { ok: true; models: Models; json: ModelsJson } | { ok: false; problems: string[] };
 
 /** 中间步骤的结果：成功时带着值，失败时带着问题列表。 */
 type Checked<T> = { ok: true; value: T } | { ok: false; problems: string[] };
@@ -117,9 +123,87 @@ export async function loadModels(path: string): Promise<ModelSetup> {
 export async function readModels(path: string): Promise<ModelsRead> {
 	const json = await readJson(path);
 	if (!json.ok) return json;
-	const checked = checkProviders(json.value);
+	return parseModels(json.value);
+}
+
+/** 校验 models.json 的内容并建好 Models；添加厂商时，写入前也用它检查要写的内容。 */
+export async function parseModels(value: unknown): Promise<ModelsRead> {
+	const checked = checkProviders(value);
 	if (!checked.ok) return checked;
-	return { ok: true, models: await buildModels(checked.value) };
+	return { ok: true, models: await buildModels(checked.value), json: value as ModelsJson };
+}
+
+/** 接口地址对应的厂商；认不出时是给人看的原因。 */
+export type ResolvedProvider = { ok: true; provider: string; builtin: boolean } | { ok: false; message: string };
+
+/**
+ * 按主机名（带端口时连端口）把接口地址对应到厂商，不看路径，不读也不写文件：
+ * 和每个有固定地址的内置厂商的主机名比，对上一个就是这个内置厂商；对上多个时认不出是哪一个；
+ * 都对不上时按自定义厂商算，厂商名就是主机名。地址必须是 http 或 https 网址；解析网址时会去掉首尾的空白。
+ */
+export function providerForUrl(baseUrl: string): ResolvedProvider {
+	const host = hostOf(baseUrl);
+	if (host === undefined) return { ok: false, message: "接口地址要以 http:// 或 https:// 开头" };
+	const builtins = builtinProviders();
+	const matches = builtins.filter((provider) => provider.baseUrl !== undefined && hostOf(provider.baseUrl) === host);
+	if (matches.length === 1) return { ok: true, provider: matches[0]!.id, builtin: true };
+	if (matches.length > 1) {
+		const ids = matches.map((provider) => provider.id).join("、");
+		return { ok: false, message: `这个地址对应多个内置厂商：${ids}，请在 models.json 里手工写明用哪一个` };
+	}
+	// 主机名正好是内置厂商的 ID 时（比如内网里一台叫 deepseek 的机器），按自定义厂商写会被当成内置厂商。
+	if (builtins.some((provider) => provider.id === host)) {
+		return { ok: false, message: `主机名 ${host} 和内置厂商重名，请在 models.json 里手工写` };
+	}
+	return { ok: true, provider: host, builtin: false };
+}
+
+/** 网址的主机名，带端口时连端口，已转成小写；不是 http 或 https 网址时为 undefined。 */
+function hostOf(text: string): string | undefined {
+	let url: URL;
+	try {
+		url = new URL(text);
+	} catch {
+		return undefined;
+	}
+	return url.protocol === "http:" || url.protocol === "https:" ? url.host : undefined;
+}
+
+/** 要写进 models.json 的一个厂商。provider 和 builtin 来自 providerForUrl；内置厂商的 modelIds 为空。 */
+export type ProviderEntry = {
+	readonly provider: string;
+	readonly builtin: boolean;
+	readonly baseUrl: string;
+	readonly apiKey: string;
+	readonly modelIds: readonly string[];
+};
+
+/**
+ * 算出写入一个厂商以后的 models.json 内容，不改传入的对象：
+ * - 内置厂商：只写密钥；
+ * - 新的自定义厂商：地址、密钥、接口格式 openai-completions 和模型；
+ * - 已有的自定义厂商：换成新的地址和密钥，原有的模型（连同手工写的参数）保留，文件里还没有的模型 ID 加在后面，api 不变。
+ * 新厂商加在最后，已有的厂商留在原来的位置，所以默认模型（第一个厂商的）不变。created 表示是不是新加的厂商。
+ */
+export function withProvider(json: ModelsJson, entry: ProviderEntry): { json: ModelsJson; created: boolean } {
+	const existing = json.providers[entry.provider];
+	let config: ModelsJson["providers"][string];
+	if (entry.builtin) {
+		config = { apiKey: entry.apiKey };
+	} else {
+		const old = existing as CustomProviderConfig | undefined;
+		const models = [...(old?.models ?? [])];
+		for (const id of entry.modelIds) {
+			if (!models.some((model) => model.id === id)) models.push({ id });
+		}
+		config =
+			old === undefined
+				? { baseUrl: entry.baseUrl, apiKey: entry.apiKey, api: "openai-completions", models }
+				: { ...old, baseUrl: entry.baseUrl, apiKey: entry.apiKey, models };
+	}
+	// 展开时已有的键留在原来的位置，后面的赋值只换掉值；新的键排在最后。
+	const providers = { ...json.providers, [entry.provider]: config };
+	return { json: { ...json, providers }, created: existing === undefined };
 }
 
 /** 用通过校验的厂商建一份 Models：按文件顺序注册，密钥存进凭据存储。 */

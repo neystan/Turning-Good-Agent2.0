@@ -29,6 +29,16 @@ describe("parseRequest：合法的请求", () => {
 		{ type: "setModel", id: "12", conversationId: 1, model: { provider: "deepseek", modelId: "deepseek-flash" } },
 		// 模型 ID 里可以有 /，比如 OpenRouter 的模型。
 		{ type: "setModel", id: "13", conversationId: 41, model: { provider: "openrouter", modelId: "org/model-x" } },
+		{ type: "resolveProvider", id: "14", baseUrl: "https://api.deepseek.com" },
+		// 内置厂商不带模型 ID，自定义厂商带。全部是虚构的密钥。
+		{ type: "addProvider", id: "15", baseUrl: "https://api.deepseek.com", apiKey: "test-key-1" },
+		{
+			type: "addProvider",
+			id: "16",
+			baseUrl: "https://proxy.example.com/v1",
+			apiKey: "test-key-2",
+			modelIds: ["model-a", "model-b"],
+		},
 	];
 
 	it.each(valid)("$type（请求编号 $id）通过校验", (request) => {
@@ -49,6 +59,13 @@ describe("parseRequest：被拒绝的请求", () => {
 
 	const entries = { type: "entries", id: "9", conversationId: 1, query: {}, limit: 50 };
 	const submit = { type: "submit", id: "9", conversationId: 1, requestId: "r", text: "你好" };
+	const addProvider = {
+		type: "addProvider",
+		id: "9",
+		baseUrl: "https://proxy.example.com/v1",
+		apiKey: "test-key-9",
+		modelIds: ["model-a"],
+	};
 	const rejected: [string, object, string][] = [
 		["不认识的种类", { type: "delete", id: "9", conversationId: 1 }, "/type：不认识的消息种类"],
 		["没有种类", { id: "9", conversationId: 1 }, "/type：不认识的消息种类"],
@@ -96,6 +113,14 @@ describe("parseRequest：被拒绝的请求", () => {
 			{ type: "setModel", id: "9", conversationId: 1, model: "p/m" },
 			"/model：类型不对",
 		],
+		["resolveProvider 的地址为空", { type: "resolveProvider", id: "9", baseUrl: "" }, "/baseUrl：不能为空"],
+		["resolveProvider 缺地址", { type: "resolveProvider", id: "9" }, "/baseUrl：缺少这个字段"],
+		["addProvider 缺密钥", { ...addProvider, apiKey: undefined }, "/apiKey：缺少这个字段"],
+		["addProvider 的密钥为空", { ...addProvider, apiKey: "" }, "/apiKey：不能为空"],
+		["addProvider 的模型 ID 列表为空", { ...addProvider, modelIds: [] }, "/modelIds：至少要有一项"],
+		["addProvider 的模型 ID 为空", { ...addProvider, modelIds: ["model-a", ""] }, "/modelIds/1：不能为空"],
+		["addProvider 的模型 ID 写成字符串", { ...addProvider, modelIds: "model-a" }, "/modelIds：类型不对"],
+		["addProvider 带多余字段", { ...addProvider, api: "openai-completions" }, "/api：不认识的字段"],
 	];
 
 	it.each(rejected)("%s：回 bad_request 的原因，并带上请求编号", (_name, value, message) => {
@@ -133,5 +158,19 @@ describe("parseRequest：被拒绝的请求", () => {
 		const result = parse({ ...submit, text: content, whenBusy: content, extra: content });
 		expect(result.ok).toBe(false);
 		expect(JSON.stringify(result)).not.toContain(content);
+	});
+
+	it("添加厂商的请求被拒绝时，错误原因里不出现密钥", () => {
+		const key = "test-key-should-not-echo";
+		for (const value of [
+			{ ...addProvider, apiKey: key, modelIds: [] },
+			{ ...addProvider, apiKey: key, extra: key },
+			{ ...addProvider, apiKey: key, modelIds: key },
+			{ ...addProvider, apiKey: [key] },
+		]) {
+			const result = parse(value);
+			expect(result.ok).toBe(false);
+			expect(JSON.stringify(result)).not.toContain(key);
+		}
 	});
 });

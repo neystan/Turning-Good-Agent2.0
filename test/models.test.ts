@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadModels, readModels } from "../src/server/models.ts";
+import { loadModels, type ModelsJson, providerForUrl, readModels, withProvider } from "../src/server/models.ts";
 import { StartupError } from "../src/server/startup-error.ts";
 
 // 全部是虚构的密钥。
@@ -258,5 +258,124 @@ describe("readModels：运行中重新读取用，有问题时返回问题列表
 		await writeModels({ providers: { typesafe: { apiKey: KEY }, deepseek: { apiKey: KEY } } });
 		const read = await readModels(path);
 		expect(read.ok).toBe(true);
+	});
+});
+
+describe("providerForUrl：按主机名认厂商", () => {
+	const recognized: [string, string, string, boolean][] = [
+		["内置厂商的地址", "https://api.deepseek.com", "deepseek", true],
+		["不看路径", "https://api.deepseek.com/v1", "deepseek", true],
+		["去掉首尾空白，大小写和默认端口不影响", "  HTTPS://API.DeepSeek.com:443/  ", "deepseek", true],
+		["另一个内置厂商", "https://api.openai.com/v1", "openai", true],
+		["自定义厂商：厂商名是主机名", "https://proxy.example.com/v1", "proxy.example.com", false],
+		["带端口时连端口", "http://localhost:11434/v1", "localhost:11434", false],
+		["内置厂商的主机换了端口就不算", "https://api.deepseek.com:8443", "api.deepseek.com:8443", false],
+	];
+
+	it.each(recognized)("%s", (_name, baseUrl, provider, builtin) => {
+		expect(providerForUrl(baseUrl)).toEqual({ ok: true, provider, builtin });
+	});
+
+	it.each(["api.deepseek.com", "ftp://example.com/v1", "https://", ""])("不是 http 或 https 网址：%j", (baseUrl) => {
+		expect(providerForUrl(baseUrl)).toEqual({ ok: false, message: "接口地址要以 http:// 或 https:// 开头" });
+	});
+
+	it("对应多个内置厂商时认不出，列出它们", () => {
+		expect(providerForUrl("https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")).toEqual({
+			ok: false,
+			message:
+				"这个地址对应多个内置厂商：qwen-token-plan、qwen-token-plan-individual，请在 models.json 里手工写明用哪一个",
+		});
+	});
+
+	it("主机名和内置厂商的 ID 一样时不按自定义厂商写", () => {
+		expect(providerForUrl("http://deepseek/v1")).toEqual({
+			ok: false,
+			message: "主机名 deepseek 和内置厂商重名，请在 models.json 里手工写",
+		});
+	});
+});
+
+describe("withProvider：算出写入一个厂商以后的内容", () => {
+	/** 一份已有的内容：一个自定义厂商（手工写了上下文长度），一个内置厂商。 */
+	function existing(): ModelsJson {
+		return {
+			providers: {
+				"my-proxy": {
+					baseUrl: "https://proxy.example.com/v1",
+					apiKey: "test-key-old-proxy",
+					api: "openai-completions",
+					models: [{ id: "model-a", contextWindow: 64000 }],
+				},
+				deepseek: { apiKey: "test-key-old-deepseek" },
+			},
+		};
+	}
+
+	/** 写入一个厂商，同时确认传入的内容没被改动。 */
+	function write(entry: Parameters<typeof withProvider>[1], json = existing()) {
+		const before = structuredClone(json);
+		const result = withProvider(json, entry);
+		expect(json).toEqual(before);
+		return result;
+	}
+
+	const builtin = { builtin: true, baseUrl: "https://api.openai.com/v1", modelIds: [] };
+	const custom = { builtin: false, baseUrl: "https://other.example.com/v1" };
+
+	it("新的内置厂商只写密钥，加在最后", () => {
+		const { json, created } = write({ ...builtin, provider: "openai", apiKey: "test-key-new" });
+		expect(created).toBe(true);
+		expect(Object.keys(json.providers)).toEqual(["my-proxy", "deepseek", "openai"]);
+		expect(json.providers.openai).toEqual({ apiKey: "test-key-new" });
+	});
+
+	it("已有的内置厂商换成新密钥，留在原来的位置", () => {
+		const { json, created } = write({ ...builtin, provider: "deepseek", apiKey: "test-key-new" });
+		expect(created).toBe(false);
+		expect(Object.keys(json.providers)).toEqual(["my-proxy", "deepseek"]);
+		expect(json.providers.deepseek).toEqual({ apiKey: "test-key-new" });
+	});
+
+	it("新的自定义厂商：地址、密钥、openai-completions 和模型，重复的模型 ID 只写一次，加在最后", () => {
+		const { json, created } = write({
+			...custom,
+			provider: "other.example.com",
+			apiKey: "test-key-new",
+			modelIds: ["model-x", "model-y", "model-x"],
+		});
+		expect(created).toBe(true);
+		expect(Object.keys(json.providers)).toEqual(["my-proxy", "deepseek", "other.example.com"]);
+		expect(json.providers["other.example.com"]).toEqual({
+			baseUrl: "https://other.example.com/v1",
+			apiKey: "test-key-new",
+			api: "openai-completions",
+			models: [{ id: "model-x" }, { id: "model-y" }],
+		});
+	});
+
+	it("已有的自定义厂商：换成新地址和新密钥，原有的模型连同参数保留，新的模型 ID 加在后面", () => {
+		const { json, created } = write({
+			...custom,
+			provider: "my-proxy",
+			apiKey: "test-key-new",
+			modelIds: ["model-b", "model-a"],
+		});
+		expect(created).toBe(false);
+		expect(Object.keys(json.providers)).toEqual(["my-proxy", "deepseek"]);
+		expect(json.providers["my-proxy"]).toEqual({
+			baseUrl: "https://other.example.com/v1",
+			apiKey: "test-key-new",
+			api: "openai-completions",
+			models: [{ id: "model-a", contextWindow: 64000 }, { id: "model-b" }],
+		});
+	});
+
+	it("已有的自定义厂商原来没写 api 时，仍然不写", () => {
+		const json: ModelsJson = {
+			providers: { "my-proxy": { baseUrl: "https://proxy.example.com/v1", apiKey: "k", models: [{ id: "a" }] } },
+		};
+		const result = write({ ...custom, provider: "my-proxy", apiKey: "test-key-new", modelIds: ["b"] }, json);
+		expect(result.json.providers["my-proxy"]).not.toHaveProperty("api");
 	});
 });
