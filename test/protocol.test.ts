@@ -25,6 +25,10 @@ describe("parseRequest：合法的请求", () => {
 		},
 		{ type: "create", id: "9", modelFrom: 1 },
 		{ type: "list", id: "10" },
+		{ type: "models", id: "11" },
+		{ type: "setModel", id: "12", conversationId: 1, model: { provider: "deepseek", modelId: "deepseek-flash" } },
+		// 模型 ID 里可以有 /，比如 OpenRouter 的模型。
+		{ type: "setModel", id: "13", conversationId: 41, model: { provider: "openrouter", modelId: "org/model-x" } },
 	];
 
 	it.each(valid)("$type（请求编号 $id）通过校验", (request) => {
@@ -65,6 +69,33 @@ describe("parseRequest：被拒绝的请求", () => {
 		["modelFrom 为 0", { type: "create", id: "9", modelFrom: 0 }, "/modelFrom：超出允许的范围"],
 		["modelFrom 不是数字", { type: "create", id: "9", modelFrom: "1" }, "/modelFrom：类型不对"],
 		["list 带多余字段", { type: "list", id: "9", conversationId: 1 }, "/conversationId：不认识的字段"],
+		["models 带多余字段", { type: "models", id: "9", conversationId: 1 }, "/conversationId：不认识的字段"],
+		["setModel 缺 model", { type: "setModel", id: "9", conversationId: 1 }, "/model：缺少这个字段"],
+		[
+			"setModel 缺对话编号",
+			{ type: "setModel", id: "9", model: { provider: "p", modelId: "m" } },
+			"/conversationId：缺少这个字段",
+		],
+		[
+			"setModel 的厂商为空",
+			{ type: "setModel", id: "9", conversationId: 1, model: { provider: "", modelId: "m" } },
+			"/model/provider：不能为空",
+		],
+		[
+			"setModel 的模型缺 modelId",
+			{ type: "setModel", id: "9", conversationId: 1, model: { provider: "p" } },
+			"/model/modelId：缺少这个字段",
+		],
+		[
+			"setModel 的模型有多余字段",
+			{ type: "setModel", id: "9", conversationId: 1, model: { provider: "p", modelId: "m", api: "x" } },
+			"/model/api：不认识的字段",
+		],
+		[
+			"setModel 的 model 写成字符串",
+			{ type: "setModel", id: "9", conversationId: 1, model: "p/m" },
+			"/model：类型不对",
+		],
 	];
 
 	it.each(rejected)("%s：回 bad_request 的原因，并带上请求编号", (_name, value, message) => {

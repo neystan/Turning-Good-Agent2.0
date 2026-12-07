@@ -1,8 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadModels } from "../src/server/models.ts";
+import { loadModels, readModels } from "../src/server/models.ts";
 import { StartupError } from "../src/server/startup-error.ts";
 
 // 全部是虚构的密钥。
@@ -203,5 +203,60 @@ describe("loadModels：有问题的 models.json", () => {
 		const { message } = await loadError();
 		expect(message).toContain("/providers/deepseek/apiKey：不能为空");
 		expect(message).toContain("/providers/my-proxy/api：取值不对");
+	});
+
+	it("排在第一个的内置厂商在目录里没有对话模型（typesafe）：拒绝启动，因为算不出默认模型", async () => {
+		await writeModels({ providers: { typesafe: { apiKey: KEY }, deepseek: { apiKey: KEY } } });
+		const { message } = await loadError();
+		expect(message).toContain("  /providers/typesafe：pi-ai 的内置目录里没有这个厂商的对话模型，不能排在第一个");
+	});
+
+	it("读不了文件（比如 models.json 是个文件夹）：只说原因的代号", async () => {
+		await mkdir(path);
+		const { message } = await loadError();
+		expect(message).toContain(`models.json 有问题：${path}`);
+		expect(message).toContain("  读不了这个文件（EISDIR）");
+	});
+});
+
+describe("readModels：运行中重新读取用，有问题时返回问题列表而不抛错", () => {
+	it("合法时返回建好的 Models：厂商按文件顺序注册，密钥来自文件", async () => {
+		await writeModels({ providers: { "my-proxy": proxy, deepseek: { apiKey: KEY } } });
+		const read = await readModels(path);
+		if (!read.ok) throw new Error(`应当读取成功：${read.problems.join("；")}`);
+		expect(read.models.getProviders().map((provider) => provider.id)).toEqual(["my-proxy", "deepseek"]);
+		expect((await read.models.getAuth("my-proxy"))?.auth.apiKey).toBe(PROXY_KEY);
+		expect((await read.models.getAuth("deepseek"))?.auth.apiKey).toBe(KEY);
+	});
+
+	it("字段有问题：按文件顺序列出全部问题，只有位置和原因，不带路径、正确写法和密钥", async () => {
+		await writeModels({
+			providers: { deepseek: { apiKey: "" }, "my-proxy": { ...proxy, api: "openai-responses" } },
+		});
+		expect(await readModels(path)).toEqual({
+			ok: false,
+			problems: ["/providers/deepseek/apiKey：不能为空", "/providers/my-proxy/api：取值不对"],
+		});
+	});
+
+	it("找不到文件、不是合法的 JSON、读不了文件，都返回问题", async () => {
+		expect(await readModels(path)).toEqual({ ok: false, problems: ["找不到这个文件"] });
+
+		await writeFile(path, `{\n  "providers": { "deepseek": { "apiKey": "${KEY}" "x": 1 } }\n}`);
+		const broken = await readModels(path);
+		if (broken.ok) throw new Error("应当读取失败");
+		expect(broken.problems).toHaveLength(1);
+		expect(broken.problems[0]).toMatch(/^不是合法的 JSON（第 2 行第 \d+ 列附近）$/);
+
+		await rm(path);
+		await mkdir(path);
+		expect(await readModels(path)).toEqual({ ok: false, problems: ["读不了这个文件（EISDIR）"] });
+	});
+
+	it("第一个厂商没有对话模型也能读：这一条只在启动时检查，因为默认模型只在启动时用", async () => {
+		// typesafe 在 pi-ai 1.5.0 的内置目录里没有对话模型。
+		await writeModels({ providers: { typesafe: { apiKey: KEY }, deepseek: { apiKey: KEY } } });
+		const read = await readModels(path);
+		expect(read.ok).toBe(true);
 	});
 });

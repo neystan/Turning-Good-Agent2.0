@@ -8,11 +8,12 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 /**
  * 打开数据目录下的 tga.db 和 Harness，然后调用 resume()：上次没做完的工作（比如没答完的回答）从这里接着做。
  * Harness 不装扩展，所以模型没有任何工具。设置全部用 pi-durable 的默认值。
+ * models 是函数：Harness 每次用到模型时调用它取当前的 Models，换了模型配置不用重新打开 Harness。
  * onReport 收到 pi-durable 的后台报告：任务出错、存储出错等，这些问题不会出现在任何请求的回应里。
  */
 export async function openHarness(
 	dataDir: string,
-	models: Models,
+	models: () => Models,
 	onReport: (report: Report) => void,
 ): Promise<Harness> {
 	const storage = await openNodeSqliteStorage(join(dataDir, "tga.db"));

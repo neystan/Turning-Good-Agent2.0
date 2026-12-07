@@ -51,6 +51,10 @@ const EntriesRequest = obj({
 });
 const CreateRequest = obj({ type: lit("create"), id: NonEmpty, modelFrom: PositiveId });
 const ListRequest = obj({ type: lit("list"), id: NonEmpty });
+/** 一个模型：厂商 ID 和模型 ID。 */
+const ModelRefSchema = obj({ provider: NonEmpty, modelId: NonEmpty });
+const ModelsRequest = obj({ type: lit("models"), id: NonEmpty });
+const SetModelRequest = obj({ type: lit("setModel"), id: NonEmpty, conversationId: PositiveId, model: ModelRefSchema });
 
 const RequestSchema = union([
 	WatchRequest,
@@ -60,6 +64,8 @@ const RequestSchema = union([
 	EntriesRequest,
 	CreateRequest,
 	ListRequest,
+	ModelsRequest,
+	SetModelRequest,
 ]);
 const requestValidator = compile(RequestSchema);
 
@@ -81,7 +87,16 @@ export type ResultValue = {
 	create: { conversationId: number };
 	/** 所有对话，最近有活动的在前。 */
 	list: { items: ConversationSummary[] };
+	/**
+	 * models.json 里所有厂商的对话模型，按厂商在文件里的顺序。重新读取 models.json 失败时带上 problems
+	 * （每条是"字段位置：原因"，不带字段的值），这时列的是上次读成功的配置里的模型。
+	 */
+	models: { items: ModelRef[]; problems?: string[] };
+	setModel: null;
 };
+
+/** 一个模型：厂商 ID 和模型 ID，和 pi-durable 的 ModelRef 形状相同。 */
+export type ModelRef = Static<typeof ModelRefSchema>;
 
 /** 对话列表里的一项。 */
 export type ConversationSummary = {

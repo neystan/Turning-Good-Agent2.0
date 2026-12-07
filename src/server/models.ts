@@ -92,18 +92,20 @@ const REASONS: Readonly<Record<string, string>> = {
 /** 一个通过校验的厂商：pi-ai 的厂商对象和它的密钥。 */
 type CheckedProvider = { provider: Provider; apiKey: string };
 
-/** 读取并校验 models.json，构建 pi-ai 的 Models，算出默认模型。文件有问题时抛出 StartupError。 */
+/** 读取并校验 models.json 的结果：建好的 Models，或者问题列表。每条问题是"字段位置：原因"，不带字段的值。 */
+export type ModelsRead = { ok: true; models: Models } | { ok: false; problems: string[] };
+
+/** 中间步骤的结果：成功时带着值，失败时带着问题列表。 */
+type Checked<T> = { ok: true; value: T } | { ok: false; problems: string[] };
+
+/** 启动时读取 models.json：建好 Models，算出默认模型。文件有问题时抛出 StartupError。 */
 export async function loadModels(path: string): Promise<ModelSetup> {
-	const checked = checkProviders(path, await readJson(path));
-	const credentials = new InMemoryCredentialStore();
-	const models = createModels({ credentials });
-	for (const { provider, apiKey } of checked) {
-		// 存了凭据的厂商不会再去读环境变量。
-		await credentials.modify(provider.id, async () => ({ type: "api_key", key: apiKey }));
-		models.setProvider(provider);
-	}
+	const read = await readModels(path);
+	if (!read.ok) throw configError(path, read.problems);
+	const { models } = read;
 	// 默认模型：第一个厂商的第一个对话模型。内置厂商取 pi-ai 内置目录的顺序，其他厂商取 models 的顺序。
-	const first = checked[0]!.provider.id;
+	// 厂商按文件里的顺序注册，至少有一个。
+	const first = models.getProviders()[0]!.id;
 	const modelId = models.getModels(first)[0]?.id;
 	if (modelId === undefined) {
 		throw configError(path, [`/providers/${first}：pi-ai 的内置目录里没有这个厂商的对话模型，不能排在第一个`]);
@@ -111,40 +113,65 @@ export async function loadModels(path: string): Promise<ModelSetup> {
 	return { models, defaultModel: { provider: first, modelId } };
 }
 
-/** 读取文件并解析 JSON。不把 JSON.parse 的报错原文写进提示：原文可能带着出错位置附近的文字，也就可能带着密钥。 */
-async function readJson(path: string): Promise<unknown> {
+/** 读取并校验 models.json，建好 pi-ai 的 Models。文件有问题时返回问题列表，不抛错；启动时和运行中重新读取都用它。 */
+export async function readModels(path: string): Promise<ModelsRead> {
+	const json = await readJson(path);
+	if (!json.ok) return json;
+	const checked = checkProviders(json.value);
+	if (!checked.ok) return checked;
+	return { ok: true, models: await buildModels(checked.value) };
+}
+
+/** 用通过校验的厂商建一份 Models：按文件顺序注册，密钥存进凭据存储。 */
+async function buildModels(checked: readonly CheckedProvider[]): Promise<Models> {
+	const credentials = new InMemoryCredentialStore();
+	const models = createModels({ credentials });
+	for (const { provider, apiKey } of checked) {
+		// 存了凭据的厂商不会再去读环境变量。
+		await credentials.modify(provider.id, async () => ({ type: "api_key", key: apiKey }));
+		models.setProvider(provider);
+	}
+	return models;
+}
+
+/**
+ * 读取文件并解析 JSON。读不了时只说原因的代号（比如 EACCES）。
+ * 不把 JSON.parse 的报错原文写进问题：原文可能带着出错位置附近的文字，也就可能带着密钥。
+ */
+async function readJson(path: string): Promise<Checked<unknown>> {
 	let text: string;
 	try {
 		text = await readFile(path, "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") throw configError(path, ["找不到这个文件"]);
-		throw error;
+		const code = (error as NodeJS.ErrnoException).code;
+		return {
+			ok: false,
+			problems: [code === "ENOENT" ? "找不到这个文件" : `读不了这个文件（${code ?? "原因不明"}）`],
+		};
 	}
 	try {
 		// Windows 上有些编辑器保存的 UTF-8 文件开头带 BOM，JSON.parse 不接受，先去掉。
-		return JSON.parse(text.replace(/^﻿/, ""));
+		return { ok: true, value: JSON.parse(text.replace(/^﻿/, "")) };
 	} catch (error) {
 		// 只取报错里的行号和列号。
 		const position = /\(line (\d+) column (\d+)\)/.exec((error as Error).message);
-		throw configError(path, [
-			position ? `不是合法的 JSON（第 ${position[1]} 行第 ${position[2]} 列附近）` : "不是合法的 JSON",
-		]);
+		return {
+			ok: false,
+			problems: [position ? `不是合法的 JSON（第 ${position[1]} 行第 ${position[2]} 列附近）` : "不是合法的 JSON"],
+		};
 	}
 }
 
 /** 按文件顺序校验每个厂商；有问题时一次报出全部问题。 */
-function checkProviders(path: string, value: unknown): CheckedProvider[] {
+function checkProviders(value: unknown): Checked<CheckedProvider[]> {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		throw configError(path, ["文件内容必须是一个 JSON 对象"]);
+		return { ok: false, problems: ["文件内容必须是一个 JSON 对象"] };
 	}
 	if (!fileValidator.check(value)) {
-		throw configError(
-			path,
-			fileValidator.errors(value).map((error) => describe(error, "")),
-		);
+		return { ok: false, problems: fileValidator.errors(value).map((error) => describe(error, "")) };
 	}
 	const entries = Object.entries(value.providers);
-	if (entries.length === 0) throw configError(path, ["/providers：至少要有一个厂商"]);
+	if (entries.length === 0) return { ok: false, problems: ["/providers：至少要有一个厂商"] };
 
 	const builtins = new Map(builtinProviders().map((provider) => [provider.id, provider]));
 	const problems: string[] = [];
@@ -161,8 +188,7 @@ function checkProviders(path: string, value: unknown): CheckedProvider[] {
 			problems.push(...customValidator.errors(config).map((error) => describe(error, base)));
 		}
 	}
-	if (problems.length > 0) throw configError(path, problems);
-	return checked;
+	return problems.length > 0 ? { ok: false, problems } : { ok: true, value: checked };
 }
 
 /** 用 openai-completions 接口注册一个自定义厂商。认证的环境变量列表留空，只从凭据存储取密钥。 */

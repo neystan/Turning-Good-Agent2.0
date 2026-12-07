@@ -1,6 +1,6 @@
 # 项目状态
 
-最后更新：2026-12-06。本文只记当前进度、待办和等待决定的问题；已经定下的事见 [DECISIONS.md](./DECISIONS.md)。
+最后更新：2026-12-07。本文只记当前进度、待办和等待决定的问题；已经定下的事见 [DECISIONS.md](./DECISIONS.md)。
 
 ## 当前阶段
 
@@ -9,7 +9,7 @@
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md) 和 [phases/done/phase-a-2.md](./phases/done/phase-a-2.md)。
 - 整体审查报告：A-1 见 [reviews/2026-12-06.md](./reviews/2026-12-06.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)。
 
-正在进行 A-3（模型管理）：待定问题已和开发者讨论完（DECISIONS.md 2026-12-06"模型管理（A-3）"），按阶段文档 [phases/phase-a-3.md](./phases/phase-a-3.md) 的分步计划进行。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
+正在进行 A-3（模型管理）：第 1 步（后端的重新读取、列出模型和换模型）已完成，下一步是第 2 步（后端的认地址和添加厂商），分步计划见阶段文档 [phases/phase-a-3.md](./phases/phase-a-3.md)。待定问题已和开发者讨论完（DECISIONS.md 2026-12-06"模型管理（A-3）"）。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
 
 ## 等待开发者决定
 

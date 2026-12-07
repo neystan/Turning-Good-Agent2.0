@@ -8,6 +8,7 @@ import type { Conversation, Harness, Report } from "@earendil-works/pi-durable";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
 import { ensureRootConversation, openHarness } from "./harness.ts";
+import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
 import { StartupError } from "./startup-error.ts";
 
@@ -26,7 +27,7 @@ export type ServerOptions = {
 	dataDir: string;
 	/** 监听的端口；传 0 时由系统分配。 */
 	port: number;
-	/** 测试用：直接传入模型（比如假模型），不读 models.json。 */
+	/** 测试用：直接传入模型（比如假模型），不读也不写 models.json；照样能列出模型、换模型。 */
 	models?: ModelSetup;
 	/** 写后端日志（连接建立和断开、错误、pi-durable 的后台报告）；不传就不写。 */
 	log?: (line: string) => void;
@@ -64,13 +65,20 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 	let harness: Harness | undefined;
 	try {
 		const token = await loadOrCreateToken(dataDir);
-		const { models, defaultModel } = options.models ?? (await loadModels(join(dataDir, "models.json")));
-		harness = await openHarness(dataDir, models, (report) => {
-			log(reportLine(report));
-			if (report.kind === "storage_failed") failed.resolve(report.error);
-		});
+		const modelsPath = join(dataDir, "models.json");
+		const { models, defaultModel } = options.models ?? (await loadModels(modelsPath));
+		const modelConfig =
+			options.models === undefined ? fileModelConfig(modelsPath, models, log) : fixedModelConfig(models);
+		harness = await openHarness(
+			dataDir,
+			() => modelConfig.current(),
+			(report) => {
+				log(reportLine(report));
+				if (report.kind === "storage_failed") failed.resolve(report.error);
+			},
+		);
 		const root = await ensureRootConversation(harness, defaultModel);
-		const gateway = await startGateway({ harness, token, port: options.port, log });
+		const gateway = await startGateway({ harness, models: modelConfig, token, port: options.port, log });
 		const close = closer(harness, gateway, releaseLock);
 		return { port: gateway.port, harness, root, token, failed: failed.promise, close };
 	} catch (error) {

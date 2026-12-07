@@ -1,4 +1,4 @@
-// watch / unwatch / submit / abort / entries / create / list 七种请求的处理函数。
+// watch / unwatch / submit / abort / entries / create / list / models / setModel 九种请求的处理函数。
 // 每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -13,10 +13,13 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
 import { listConversations } from "./conversations.ts";
+import type { ModelConfig } from "./model-config.ts";
 
 /** 处理函数用到的后端状态。 */
 export type HandlerContext = {
 	readonly harness: Harness;
+	/** 模型配置：列出模型、换模型时先重新读取 models.json。 */
+	readonly models: ModelConfig;
 	/** 后端是否正在关闭：关闭期间出的错一律回 unavailable。 */
 	readonly closing: () => boolean;
 	/** 写后端日志。不能写入令牌、密钥和对话内容。 */
@@ -39,6 +42,7 @@ type SubmitRequest = Extract<Request, { type: "submit" }>;
 type AbortRequest = Extract<Request, { type: "abort" }>;
 type EntriesRequest = Extract<Request, { type: "entries" }>;
 type CreateRequest = Extract<Request, { type: "create" }>;
+type SetModelRequest = Extract<Request, { type: "setModel" }>;
 
 /** 能预料到的请求错误：带上错误码和给人看的中文说明。 */
 class RequestError extends Error {
@@ -61,7 +65,7 @@ export async function handleRequest(context: HandlerContext, peer: Peer, request
 	try {
 		// watch 回 result 之后还要接着推送，所以自己回 result。
 		if (request.type === "watch") return await watch(context, peer, request);
-		const value = await respond(context.harness, peer, request);
+		const value = await respond(context, peer, request);
 		await peer.send({ type: "result", id: request.id, ok: true, value });
 	} catch (error) {
 		await peer.send(failure(context, request.id, error));
@@ -69,7 +73,8 @@ export async function handleRequest(context: HandlerContext, peer: Peer, request
 }
 
 /** 处理 watch 以外的请求，返回回应里的 value。 */
-function respond(harness: Harness, peer: Peer, request: Exclude<Request, WatchRequest>): Promise<unknown> {
+function respond(context: HandlerContext, peer: Peer, request: Exclude<Request, WatchRequest>): Promise<unknown> {
+	const { harness } = context;
 	switch (request.type) {
 		case "unwatch":
 			return unwatch(peer, request);
@@ -83,6 +88,10 @@ function respond(harness: Harness, peer: Peer, request: Exclude<Request, WatchRe
 			return create(harness, request);
 		case "list":
 			return list(harness);
+		case "models":
+			return listModels(context.models);
+		case "setModel":
+			return setModel(context, request);
 	}
 }
 
@@ -215,4 +224,34 @@ async function create(harness: Harness, request: CreateRequest): Promise<ResultV
 /** 列出所有对话，最近有活动的在前。 */
 async function list(harness: Harness): Promise<ResultValue["list"]> {
 	return { items: await listConversations(harness) };
+}
+
+/**
+ * 列出模型：先重新读取 models.json，再按厂商在文件里的顺序列出每个厂商的对话模型。
+ * 读取失败时列的是上次读成功的配置，并带上问题列表。
+ */
+async function listModels(config: ModelConfig): Promise<ResultValue["models"]> {
+	const { problems } = await config.reload();
+	const items = config
+		.current()
+		.getModels()
+		.map((model) => ({ provider: model.provider, modelId: model.id }));
+	return problems === undefined ? { items } : { items, problems: [...problems] };
+}
+
+/**
+ * 换一个对话的模型：先重新读取 models.json，确认有这个模型，再改这个对话的 pi.agent。
+ * 对话正在回答时也照做：pi-durable 在准备每一次请求时才取模型，正在进行的那次请求用旧模型答完，之后的用新模型。
+ */
+async function setModel(context: HandlerContext, request: SetModelRequest): Promise<ResultValue["setModel"]> {
+	const conversation = await findConversation(context.harness, request.conversationId);
+	const { problems } = await context.models.reload();
+	const { provider, modelId } = request.model;
+	if (context.models.current().getModel(provider, modelId) === undefined) {
+		// 刚才重新读取失败时，这个模型可能就在写错的那份文件里，提示去看看。
+		const hint = problems === undefined ? "" : "（models.json 有问题，用 /model 看看）";
+		throw new RequestError("not_found", `没有模型 ${provider}/${modelId}${hint}`);
+	}
+	await conversation.configure({ model: { provider, modelId } }, BACKGROUND_CONTEXT);
+	return null;
 }
