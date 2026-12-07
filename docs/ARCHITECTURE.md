@@ -17,11 +17,15 @@ tga serve（后端进程，只监听 127.0.0.1）
                    模型：models / setModel / resolveProvider / addProvider
       ↓                           ↓ 重新读取、添加厂商
   pi-durable 的 Harness  ←取模型─  server/model-config ⇄ models.json
+      │  装着 pi 的 CodingTools（读、写、编辑、bash）
+      │  和 server/extension（系统提示片段、时间标记、改装写编辑 bash）
+      ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env → workspace/<编号>/、Git Bash
       ↓
   tga.db（SQLite，所有对话）
 ```
 
-- 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面。
+- 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、工具调用、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面，以及工具的执行环境、系统提示和时间标记。
+- 工具用 pi 自带的 CodingTools。TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个，不自己实现工具；执行环境由 `server/execution-env` 按对话建，上云后只替换执行环境。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
 - CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
 - 模型配置由 `server/model-config` 持有：Harness 每次用到模型时向它取当前的 `Models`；列出模型、换模型前重新读取 models.json，读到写错的文件时保留上次读成功的那份；添加厂商时改写文件。每个对话用哪个模型记在它自己的 `pi.agent` 里，换模型就是改这个文档。
@@ -33,7 +37,8 @@ tga serve（后端进程，只监听 127.0.0.1）
 src/
 ├─ main.ts
 ├─ protocol/messages.ts
-├─ server/   serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  gateway.ts  handlers.ts  conversations.ts
+├─ server/   serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
+│            gateway.ts  handlers.ts  conversations.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
 ├─ *.test.ts
@@ -73,9 +78,17 @@ test/
   - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()` 写到临时文件、落盘、改名替换，最后换上检查过的那份。
   - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
-  - `openHarness()` 用 `openNodeSqliteStorage` 打开 tga.db，再调 `Harness.open()`：不装扩展，传入 `onReport`。之后调 `resume()`。
+  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir)`；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入 `env: workspaceEnv(dataDir)` 和 `onReport`，其余设置用默认值。之后调 `resume()`。
   - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
   - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
+- `execution-env.ts`：工具的执行环境。
+  - `workspaceDir()` 算出对话的工作文件夹 `<数据目录>/workspace/<编号>`，执行环境和系统提示片段共用。
+  - `FilteredEnv` 是 `NodeExecutionEnv` 的子类，只覆写 `exec()`：不继承后端的全部环境变量，改传 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），再加上调用方传的变量，用 `inheritEnv: false` 交给父类；调用方本来就不继承时原样交给父类。`NodeExecutionEnv` 的 `shellEnv` 只能追加和覆盖变量，删不掉，所以在这里换。
+  - `workspaceEnv()` 生成交给 Harness 的 `env` 函数：每次先递归建好文件夹，再新建一个 `FilteredEnv`。每次新建没有问题：写和编辑按执行环境的 `id` 和路径排队，所有本机执行环境的 `id` 都一样。
+- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir)` 生成。建扩展时（后端启动时）读一次系统时区，片段和时间标记都用它。
+  - 提示词片段 `environment`：内容由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出。
+  - `GenerationTask` 的 `beforeRequest` 钩子：`stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `Intl.DateTimeFormat` 的 `longOffset` 格式化。压缩摘要靠 pi-durable 固定的开头认出来（`SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。
+  - `wrapTool` 改装 CodingTools 的写、编辑、bash，标成 `executionMode: "sequential"`。bash 的执行函数先用 `bashTimeout()` 补上默认超时、限制上限，再交给 pi 的 bash；说明里讲超时的那句换掉，参数用 pi-schema 照原样重建，只改 `timeout` 的说明。`wrapTool` 只按名字找工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
   - 在 `upgrade` 事件里做握手检查。
   - 每个连接记住是否回应了心跳、开着哪些 watch。
@@ -108,10 +121,11 @@ test/
   - `parseCommand()` 把提交的文字解析成命令、"参数不对"（附上用法）或普通消息。
   - `commandAutocomplete()` 是命令菜单的补全来源：包一层 pi-tui 的 `CombinedAutocompleteProvider`，只在以 `/` 开头时给出命令名，不给文件路径。
 - `ui/app.ts`：`startApp()` 在 pi-tui 的 `TuiMainScreen` 上搭界面。
-  - 从上到下依次是：对话内容、正在生成的回答、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表、模型列表时换成 pi-tui 的 `SelectList`，`/model add` 时换成添加框，关掉再换回来。换上去的东西记在 `panel` 里，由 `showPanel()` 换上、`closePanel()` 换下。
+  - 从上到下依次是：对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表、模型列表时换成 pi-tui 的 `SelectList`，`/model add` 时换成添加框，关掉再换回来。换上去的东西记在 `panel` 里，由 `showPanel()` 换上、`closePanel()` 换下。
   - 回车时用 `parseCommand()` 分发。界面自己的提示（`hint`：命令的用法、models.json 的问题、添加成功等）显示在状态栏的失败原因那一行，盖住连接层的失败原因；下次提交或关掉列表、添加框时清除。
   - `openModelList()` 读出模型列表，选中当前模型；`openAddBox()` 打开添加框，识别地址交给 `Connection.resolveProvider()`，填好后先关掉添加框，再由 `addProvider()` 发出请求、显示灰色提示。
   - 条目组件按条目编号缓存，只给新条目建组件；换了对话就清空。
+  - 排列条目时，`rememberCalls()` 把回答条目里工具调用的参数按调用编号记进 `calls`，换了对话就清空。结果条目的调用行和正在运行的调用都从这里找参数；回答条目总在它的结果之前，所以建结果的组件时参数已经记下了。
   - 按键监听在输入框、列表和添加框之前处理 Esc 和 Ctrl+C。命令菜单、列表或添加框打开时，Esc 交给它们去关。
   - 没发出去的消息，按粘贴的方式放回输入框。
 - `ui/add-provider.ts`：`AddProviderBox` 是添加框，实现 pi-tui 的 `Component` 和 `Focusable`。
@@ -119,8 +133,10 @@ test/
   - 只管填写和显示；识别地址、提交和取消交给调用方。识别期间再按回车不重复发请求。
   - 填的内容不经过输入框 `Editor`，所以不进它的历史；密钥填完后只显示"已填写"。
 - `ui/render.ts`：显示规则，只把数据变成 pi-tui 的组件或文字，不碰终端。
-  - `entryView()`：条目。
-  - `AnswerView`：回答。可以反复 `update()`，复用已有的 Markdown 组件。
+  - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`）、输出的最后几行（`tailLines()`）、"完成"或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
+  - `LiveToolsView`：正在运行的调用。可以反复 `update()`。
+  - 每次工具调用是一个 `ToolCallView`，渲染时按宽度截断每行。工具的参数和输出先经过 `safeLines()`：去掉控制序列、制表符换成空格、按行拆开，再把剩下的控制字符换成空格。
+  - `AnswerView`：回答。可以反复 `update()`，复用已有的 Markdown 组件；工具调用块不显示。
   - `liveAnswer()`、`queueText()`、`statusText()`：正在生成的回答、排队和待发的消息、状态栏。`statusText()` 有界面的提示（`Hint`）时显示提示，红色或灰色。
   - `conversationItem()`、`ago()`：对话列表的一行、"多久之前"。
   - `modelItem()`、`currentModel()`、`sameModel()`、`problemsText()`：模型列表的一行、当前模型、比较两个模型、models.json 的问题。
@@ -148,6 +164,10 @@ test/
 - 密钥只出现在 `addProvider` 请求和 models.json 里：CLI 不把它放进状态、提示和输入框的历史，后端不把它写进日志、回应和报错。
 - 模型配置只在 `model-config.ts` 里换。重新读取和添加厂商排队进行，不能交错：添加要先读出文件再写回，中间插进别的读写会丢掉别人的改动，或者换上旧的那份。添加写好后直接换上写之前检查过的那份，不再重新读文件。
 - Harness 拿到的是取当前配置的函数，不要改成传一份固定的 `Models`：换了配置要对之后的请求马上生效。
+- 有副作用的工具（写文件、执行命令，以及以后发消息之类的工具）要在定义里声明 `executionMode: "sequential"`；只读的工具保持默认。这样同一次回答里有先后关系的调用按模型给出的顺序执行，只有读的一轮才同时执行。
+- 执行环境只由 `workspaceEnv()` 建：工具起的进程拿到的是过滤后的环境变量。换执行环境时（比如上云后换成容器）要保留这一条。
+- 系统提示片段对每个对话必须固定，不能放当前时间之类每次都变的内容：片段一变，pi-durable 就写一条 `pi.system`，厂商那边的缓存也跟着失效。每条消息的时间放在 `beforeRequest` 加的标记里，标记只用于那一次请求，不进存储。
+- 工具的参数和输出在 CLI 上显示前，一律经过 `safeLines()`：它们可能来自磁盘上的任意文件，不能让其中的控制序列和控制字符控制终端。
 - CLI 重发消息时 `requestId` 不变，由 pi-durable 去重。CLI 只在切换对话时发 `unwatch`，退出时直接断开。
 - CLI 只处理当前对话的推送：
   - 推送按 `conversationId` 过滤；
@@ -172,6 +192,7 @@ test/
 - 开发用：`typescript` 7.0.2、`vitest` 4.1.12、`@biomejs/biome` 2.3.5、`@types/node` 24.19.4、`@types/ws` 8.18.2。所有依赖都写精确版本，`.npmrc` 设了 `save-exact=true`。
 - `package.json` 用 `"overrides": { "ws": "$ws" }`，让整棵依赖树统一用 ws 8.23.1（见 DECISIONS 2026-12-05）。
 - 用 Node 24 直接运行 `.ts` 源码（擦除类型后执行），没有构建步骤。tsc 只做类型检查，打开了 `erasableSyntaxOnly`，导入时写 `.ts` 后缀。
+- Windows 上 bash 工具要用 Git Bash（Git for Windows）：pi-durable 先找 `Program Files\Git\bin\bash.exe`，再找 PATH 里的 bash。测试里的工具调用也用它。
 - 脚本：
   - `npm run check`：tsc；
   - `npm run lint`：biome check；
@@ -208,4 +229,10 @@ test/
   - 重新读取和添加以后，发给厂商的请求用了哪个模型、哪个密钥：`model-requests.test.ts` 在 127.0.0.1 上起一个假厂商，models.json 里的自定义厂商指向它；它记下每个请求的密钥和模型，一律回 401。
   - 改名替换 models.json 失败：`model-config-write-failure.test.ts` 用 `vi.mock` 换掉 `node:fs/promises` 的 `rename`，让它失败，检查临时文件已删掉、原文件没变。单独一个文件，不影响其他测试。
   - 密钥：添加成功和各种失败时，收集后端日志和回应，检查都不含密钥。
+  - 工具调用：假模型用 pi-ai 的 `fauxToolCall` 预设调用（回答的 `stopReason` 是 `toolUse`），工具真的在临时数据目录的工作文件夹里执行。
+  - 环境变量：测试进程里临时设几个虚构的变量，bash 用内置的 `export -p` 列出变量。不用 `env`：PATH 里可能有同名的脚本挡住它（比如 uv 放在 `~/.local/bin` 里的 env）。
+  - 执行顺序：同一轮里先让 bash 慢慢写文件（`sleep 1`）、再读它，同时执行的话读会找不到文件。先写再用 bash 读测不出来：写文件比启动 bash 快得多。另外检查装好以后各工具的 `executionMode`。
+  - 超时和中止：命令过 2 秒会写一个标记文件；超时（1 秒）或中止以后再等 2.5 秒，标记文件没有出现，说明命令被结束了，不只是回答停了。中止前先等输出里出现 started，确保命令真的在运行。
+  - 系统提示和时间标记：假模型的回答函数记下每次请求的消息，从系统消息的 `sections.environment` 取片段。时间的格式用固定的时区测（包括有夏令时的柏林），不依赖本机时区；和后端对比时用测试进程读到的系统时区，两者在同一个进程里。
+  - 工具调用的显示：显示规则用构造好的条目和状态测；界面另有一条接真实后端，让假模型调用 bash，检查调用行、输出和出错原因。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。
