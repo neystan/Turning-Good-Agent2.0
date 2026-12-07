@@ -1,7 +1,17 @@
-// TGA 自己的扩展 tga：改装 pi 自带的写、编辑和 bash。
-import { defineExtension, type ToolRegistration, wrapTool } from "@earendil-works/pi-durable";
+// TGA 自己的扩展 tga：系统提示里的运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash。
+import type { Message } from "@earendil-works/pi-ai";
+import {
+	defineExtension,
+	type Extension,
+	GenerationTask,
+	hook,
+	section,
+	type ToolRegistration,
+	wrapTool,
+} from "@earendil-works/pi-durable";
 import { createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { workspaceDir } from "./execution-env.ts";
 
 /** bash 没给超时时按这么多秒执行。 */
 const DEFAULT_BASH_TIMEOUT = 120;
@@ -25,6 +35,23 @@ const bashParameters = obj(
 	{ open: true },
 );
 
+/** pi-durable 压缩摘要固定的开头。pi 没有导出它，这里留一份副本，用来认出摘要。 */
+const SUMMARY_OPENING = "The conversation history before this point was compacted into the following summary:";
+
+/** Intl 给出的英文星期缩写对应的中文。 */
+const WEEKDAYS: Readonly<Record<string, string>> = {
+	Mon: "周一",
+	Tue: "周二",
+	Wed: "周三",
+	Thu: "周四",
+	Fri: "周五",
+	Sat: "周六",
+	Sun: "周日",
+};
+
+/** process.platform 对应的系统名；没列出的照原样写。 */
+const SYSTEM_NAMES: Readonly<Record<string, string>> = { win32: "Windows", linux: "Linux", darwin: "macOS" };
+
 /** 模型给的超时换成实际用的：没给时按默认值，超过上限按上限；其他值原样交给 pi 检查。 */
 function bashTimeout(timeout: number | undefined): number {
 	return timeout === undefined ? DEFAULT_BASH_TIMEOUT : Math.min(timeout, MAX_BASH_TIMEOUT);
@@ -38,21 +65,106 @@ function sequential<Tool extends ToolRegistration>(tool: Tool): Tool {
 	return { ...tool, executionMode: "sequential" };
 }
 
+/** 时间标记：把毫秒时间戳按给定时区写成 [YYYY-MM-DD 周X HH:mm ±hh:mm]。时差按那一刻算，有夏令时的时区冬天和夏天不同。 */
+export function timeStamp(timestamp: number, timeZone: string): string {
+	const parts = Object.fromEntries(
+		new Intl.DateTimeFormat("en-US", {
+			timeZone,
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+			weekday: "short",
+			hour: "2-digit",
+			minute: "2-digit",
+			hourCycle: "h23",
+			timeZoneName: "longOffset",
+		})
+			.formatToParts(timestamp)
+			.map((part) => [part.type, part.value]),
+	);
+	// 时差为零时 longOffset 只写 GMT，其他时候是 GMT+08:00 这样。
+	const offset = parts.timeZoneName === "GMT" ? "+00:00" : parts.timeZoneName.slice("GMT".length);
+	return `[${parts.year}-${parts.month}-${parts.day} ${WEEKDAYS[parts.weekday]} ${parts.hour}:${parts.minute} ${offset}]`;
+}
+
 /**
- * TGA 扩展。用 wrapTool 改装 pi 的 CodingTools：写、编辑、bash 按顺序执行；bash 另外补上默认超时、限制上限，
- * 说明跟着改。wrapTool 只按名字找要改装的工具，所以第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）；
- * 改装的是对话实际用的那个工具。读保持 pi 的默认，只有读的一轮照常同时执行。
+ * 发给模型前给一条消息加时间标记：只加在用户消息上，压缩摘要不加。文字消息在开头加"标记 + 空格"，
+ * 内容是列表（带图片）时在最前面加一段只有标记的文字。返回新的消息，不改原来的。
  */
-export const TgaExtension = defineExtension<ToolRegistration>({
-	name: "tga",
-	wraps: [
-		wrapTool(createWriteTool(), sequential),
-		wrapTool(createEditTool(), sequential),
-		wrapTool(createBashTool(), (bash) => ({
-			...sequential(bash),
-			description: bash.description.replace(PI_TIMEOUT_NOTE, BASH_TIMEOUT_NOTE),
-			parameters: bashParameters,
-			execute: (args, api, context) => bash.execute({ ...args, timeout: bashTimeout(args.timeout) }, api, context),
-		})),
-	],
-});
+export function stampMessage(message: Message, timeZone: string): Message {
+	if (message.role !== "user") return message;
+	const { content } = message;
+	const opening = typeof content === "string" ? content : content[0]?.type === "text" ? content[0].text : "";
+	if (opening.startsWith(SUMMARY_OPENING)) return message;
+	const stamp = timeStamp(message.timestamp, timeZone);
+	if (typeof content === "string") return { ...message, content: `${stamp} ${content}` };
+	return { ...message, content: [{ type: "text", text: stamp }, ...content] };
+}
+
+/**
+ * 系统提示片段 environment 的内容：系统、工作文件夹、两条软约束、Windows 上读写工具的路径写法、时间标记的含义。
+ * Windows 上路径写成正斜杠，和"路径"那一句要求的写法一致；其他系统不写 Git Bash 和"路径"那一句，路径照原样写。
+ */
+export function environmentText(options: {
+	platform: NodeJS.Platform;
+	workspace: string;
+	dataDir: string;
+	timeZone: string;
+}): string {
+	const windows = options.platform === "win32";
+	const path = (value: string) => (windows ? value.replaceAll("\\", "/") : value);
+	const system = SYSTEM_NAMES[options.platform] ?? options.platform;
+	return [
+		windows ? `系统：${system}。bash 工具用的是 Git Bash。` : `系统：${system}。`,
+		`工作文件夹：${path(options.workspace)}。bash 在这里执行，读写文件时的相对路径也从这里算起。改动或删除这个文件夹以外的文件之前，先问用户。不要读取 ${path(options.dataDir)} 里工作文件夹以外的文件，那里存着密钥和所有对话。`,
+		...(windows
+			? [
+					"路径：读、写、编辑文件的工具只认 Windows 路径，写成 C:/Users/... 的形式；bash 输出里的 /c/Users/... 要先改写成这种形式，再交给这些工具。",
+				]
+			: []),
+		`时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 ${options.timeZone} 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。`,
+	].join("\n");
+}
+
+/**
+ * TGA 扩展：
+ * - 系统提示片段 environment（environmentText）。每个对话的内容固定，数据目录或系统时区变了才变，变时 pi-durable
+ *   写一条 pi.system，平时不打乱厂商的缓存；
+ * - beforeRequest 钩子：发给模型的用户消息加上发送时间，只用于这一次请求，存储不变。旧消息每次加的标记都一样；
+ * - 用 wrapTool 改装 pi 的 CodingTools：写、编辑、bash 按顺序执行；bash 另外补上默认超时、限制上限，说明跟着改。
+ *   wrapTool 只按名字找要改装的工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写），改装的是对话实际用的那个；
+ *   读保持 pi 的默认，只有读的一轮照常同时执行。
+ * 系统时区在建扩展时（后端启动时）读一次，片段和时间标记都用它，所以改了系统时区要重启后端才生效。
+ */
+export function tgaExtension(dataDir: string): Extension<ToolRegistration> {
+	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	return defineExtension<ToolRegistration>({
+		name: "tga",
+		sections: [
+			section("environment", ({ conversationId }) =>
+				environmentText({
+					platform: process.platform,
+					workspace: workspaceDir(dataDir, conversationId),
+					dataDir,
+					timeZone,
+				}),
+			),
+		],
+		hooks: [
+			hook(GenerationTask, {
+				beforeRequest: ({ messages }) => ({ messages: messages.map((message) => stampMessage(message, timeZone)) }),
+			}),
+		],
+		wraps: [
+			wrapTool(createWriteTool(), sequential),
+			wrapTool(createEditTool(), sequential),
+			wrapTool(createBashTool(), (bash) => ({
+				...sequential(bash),
+				description: bash.description.replace(PI_TIMEOUT_NOTE, BASH_TIMEOUT_NOTE),
+				parameters: bashParameters,
+				execute: (args, api, context) =>
+					bash.execute({ ...args, timeout: bashTimeout(args.timeout) }, api, context),
+			})),
+		],
+	});
+}

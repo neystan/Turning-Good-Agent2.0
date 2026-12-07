@@ -8,7 +8,7 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { Result } from "../src/protocol/messages.ts";
-import { TgaExtension } from "../src/server/extension.ts";
+import { tgaExtension } from "../src/server/extension.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, isIdle, live, toolResults } from "./fixtures/view.ts";
@@ -171,7 +171,8 @@ describe("执行顺序", () => {
 
 describe("bash 的超时", () => {
 	it("改装后的 bash：没给超时按 120 秒，超过 600 秒按 600 秒；说明写明默认值和上限", async () => {
-		const wrap = TgaExtension.wraps?.find((item) => "tool" in item && item.tool === "bash");
+		// 改装工具用不到数据目录，随便给一个。
+		const wrap = tgaExtension("data").wraps?.find((item) => "tool" in item && item.tool === "bash");
 		if (wrap === undefined || !("tool" in wrap)) throw new Error("TGA 扩展没有改装 bash");
 		// 用一个只记下超时的 bash 代替 pi 的 bash，看改装后交给它的值。
 		const timeouts: unknown[] = [];

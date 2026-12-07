@@ -27,11 +27,20 @@ function waitForAnswers(client: TestClient, count: number): Promise<true> {
 	});
 }
 
-/** 发给模型的对话内容：用户消息和回答的角色、文字。系统消息（工具清单、系统提示）另有测试，这里不比较。 */
+/** 发给模型的用户消息开头的时间标记。 */
+const STAMP = /^\[\d{4}-\d{2}-\d{2} 周[一二三四五六日] \d{2}:\d{2} [+-]\d{2}:\d{2}\] /;
+
+/**
+ * 发给模型的对话内容：用户消息和回答的角色、文字，用户消息去掉开头的时间标记。
+ * 系统消息（工具清单、系统提示）和时间标记另有测试，这里不比较。
+ */
 function dialogue(messages: readonly ModelMessage[]): [string, string][] {
 	return messages
 		.filter((message) => message.role !== "system")
-		.map((message) => [message.role, messageText(message)]);
+		.map((message) => {
+			const text = messageText(message);
+			return [message.role, message.role === "user" ? text.replace(STAMP, "") : text];
+		});
 }
 
 /** 发给模型的一次请求是不是 pi-durable 的压缩摘要请求。 */

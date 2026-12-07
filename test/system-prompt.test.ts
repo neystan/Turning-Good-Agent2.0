@@ -1,0 +1,231 @@
+import { join } from "node:path";
+import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
+import { describe, expect, it } from "vitest";
+import type { ConversationSummary, Result } from "../src/protocol/messages.ts";
+import { environmentText, stampMessage, timeStamp } from "../src/server/extension.ts";
+import type { TestClient } from "./fixtures/test-client.ts";
+import { startTestServer } from "./fixtures/test-server.ts";
+import { answers, entriesOf, isIdle, messageText, userTexts } from "./fixtures/view.ts";
+
+/** 系统时区。后端和测试在同一个进程里，读到的是同一个。 */
+const systemZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** 时间标记的样子。 */
+const STAMP = /^\[\d{4}-\d{2}-\d{2} 周[一二三四五六日] \d{2}:\d{2} [+-]\d{2}:\d{2}\] /;
+
+/** 回应成功时的 value；失败时抛出，带上错误码和原因。 */
+function okValue<T>(result: Result): T {
+	if (!result.ok) throw new Error(`请求失败：${result.error.code} ${result.error.message}`);
+	return result.value as T;
+}
+
+let nextRequest = 0;
+
+/** 看根对话，之后在里面发消息。 */
+async function watchRoot(client: TestClient): Promise<void> {
+	okValue(await client.request({ type: "watch", conversationId: 1 }));
+}
+
+/** 在根对话里发一条消息，等到对话空闲、一共有 count 条回答。 */
+async function ask(client: TestClient, text: string, count: number): Promise<void> {
+	nextRequest++;
+	okValue(await client.request({ type: "submit", conversationId: 1, requestId: `r-${nextRequest}`, text }));
+	await client.waitFor(() => {
+		const view = client.views.get(1);
+		return answers(view).length === count && isIdle(view) ? true : undefined;
+	});
+}
+
+/** 假模型的一种回答：先把这次请求的消息记进 requests，再回 answer。 */
+function recordTo(requests: (readonly Message[])[], answer: string) {
+	return (context: { messages: readonly Message[] }) => {
+		requests.push(context.messages);
+		return fauxAssistantMessage(answer);
+	};
+}
+
+/** 请求里系统消息带的 environment 片段；有好几条时取最后一条，没有时为 undefined。 */
+function environmentOf(messages: readonly Message[]): string | undefined {
+	const latest = messages.findLast((message) => message.role === "system" && message.sections?.environment);
+	return latest?.role === "system" ? (latest.sections?.environment ?? undefined) : undefined;
+}
+
+/** 一次请求的用户消息。 */
+function userMessages(messages: readonly Message[]): Extract<Message, { role: "user" }>[] {
+	return messages.filter((message) => message.role === "user");
+}
+
+/** 发给模型的一次请求是不是 pi-durable 的压缩摘要请求。 */
+function isSummaryRequest(messages: readonly Message[]): boolean {
+	const first = messages[0];
+	return first?.role === "system" && messageText(first).startsWith("You are a context summarization assistant");
+}
+
+/** 一条消息是不是压缩摘要（不管有没有被加上时间标记）。 */
+function isSummary(message: Message): boolean {
+	return message.role === "user" && messageText(message).includes("compacted into the following summary");
+}
+
+describe("时间标记的格式", () => {
+	it("按给定时区写日期、星期、时分和那一刻的时差", () => {
+		expect(timeStamp(Date.parse("2026-12-07T12:10:00Z"), "Asia/Shanghai")).toBe("[2026-12-07 周一 20:10 +08:00]");
+		// 零点那一小时写成 00。
+		expect(timeStamp(Date.parse("2026-12-06T16:05:00Z"), "Asia/Shanghai")).toBe("[2026-12-07 周一 00:05 +08:00]");
+		// 有夏令时的时区：冬天和夏天的时差不同。
+		expect(timeStamp(Date.parse("2026-01-15T15:04:00Z"), "Europe/Berlin")).toBe("[2026-01-15 周四 16:04 +01:00]");
+		expect(timeStamp(Date.parse("2026-07-15T15:04:00Z"), "Europe/Berlin")).toBe("[2026-07-15 周三 17:04 +02:00]");
+		// 时差为零，以及时差不是整点。
+		expect(timeStamp(Date.parse("2026-03-01T00:05:00Z"), "UTC")).toBe("[2026-03-01 周日 00:05 +00:00]");
+		expect(timeStamp(Date.parse("2026-03-01T00:05:00Z"), "Asia/Kolkata")).toBe("[2026-03-01 周日 05:35 +05:30]");
+	});
+});
+
+describe("给消息加时间标记", () => {
+	const at = Date.parse("2026-12-07T12:10:00Z");
+	const stamp = "[2026-12-07 周一 20:10 +08:00]";
+
+	it("文字消息在开头加标记和空格；内容是列表时在最前面加一段只有标记的文字；原来的消息不变", () => {
+		const text: Message = { role: "user", content: "你好", timestamp: at };
+		expect(stampMessage(text, "Asia/Shanghai")).toEqual({ ...text, content: `${stamp} 你好` });
+		expect(text.content).toBe("你好");
+
+		const image = { type: "image", data: "AAAA", mimeType: "image/png" } as const;
+		const list: Message = { role: "user", content: [{ type: "text", text: "看这张图" }, image], timestamp: at };
+		expect(stampMessage(list, "Asia/Shanghai")).toEqual({
+			...list,
+			content: [{ type: "text", text: stamp }, { type: "text", text: "看这张图" }, image],
+		});
+		expect(list.content).toHaveLength(2);
+	});
+
+	it("压缩摘要和其他角色的消息原样返回", () => {
+		const summary: Message = {
+			role: "user",
+			content: [
+				{
+					type: "text",
+					text: "The conversation history before this point was compacted into the following summary:\n\n<summary>\n摘要\n</summary>",
+				},
+			],
+			timestamp: at,
+		};
+		expect(stampMessage(summary, "Asia/Shanghai")).toBe(summary);
+		const system: Message = { role: "system", content: "说明", timestamp: at };
+		expect(stampMessage(system, "Asia/Shanghai")).toBe(system);
+	});
+});
+
+describe("系统提示片段的内容", () => {
+	it("Windows：写明 Git Bash、路径写法和时区，路径写成正斜杠", () => {
+		const text = environmentText({
+			platform: "win32",
+			workspace: "C:\\data\\workspace\\41",
+			dataDir: "C:\\data",
+			timeZone: "Asia/Shanghai",
+		});
+		expect(text).toBe(
+			[
+				"系统：Windows。bash 工具用的是 Git Bash。",
+				"工作文件夹：C:/data/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。改动或删除这个文件夹以外的文件之前，先问用户。不要读取 C:/data 里工作文件夹以外的文件，那里存着密钥和所有对话。",
+				"路径：读、写、编辑文件的工具只认 Windows 路径，写成 C:/Users/... 的形式；bash 输出里的 /c/Users/... 要先改写成这种形式，再交给这些工具。",
+				"时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 Asia/Shanghai 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。",
+			].join("\n"),
+		);
+	});
+
+	it("其他系统：只写系统名，没有路径写法那一句，路径照原样", () => {
+		const lines = environmentText({
+			platform: "linux",
+			workspace: "/srv/tga/workspace/41",
+			dataDir: "/srv/tga",
+			timeZone: "UTC",
+		}).split("\n");
+		expect(lines).toHaveLength(3);
+		expect(lines[0]).toBe("系统：Linux。");
+		expect(lines[1]).toContain("工作文件夹：/srv/tga/workspace/41。");
+		expect(lines[1]).toContain("不要读取 /srv/tga 里工作文件夹以外的文件");
+		expect(lines[2]).toContain("按 UTC 时区");
+	});
+});
+
+describe("发给模型的请求", () => {
+	it("系统消息里有运行环境的片段；连续两次请求只有一条 pi.system，片段不变", async () => {
+		const { faux, connect, dataDir } = await startTestServer();
+		const requests: (readonly Message[])[] = [];
+		faux.setResponses([recordTo(requests, "第一条回答"), recordTo(requests, "第二条回答")]);
+		const client = await connect();
+		await watchRoot(client);
+		await ask(client, "第一个问题", 1);
+		await ask(client, "第二个问题", 2);
+
+		const expected = environmentText({
+			platform: process.platform,
+			workspace: join(dataDir, "workspace", "1"),
+			dataDir,
+			timeZone: systemZone,
+		});
+		const tagged = `<environment>\n${expected}\n</environment>`;
+		expect(requests.map(environmentOf)).toEqual([tagged, tagged]);
+		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(1);
+	});
+
+	it("用户消息开头带发送时间；存下来的消息和对话列表的标题都不带", async () => {
+		const { faux, connect } = await startTestServer();
+		const requests: (readonly Message[])[] = [];
+		faux.setResponses([recordTo(requests, "现在是下午"), recordTo(requests, "不客气")]);
+		const client = await connect();
+		await watchRoot(client);
+		const before = Date.now();
+		await ask(client, "现在几点？", 1);
+		const after = Date.now();
+		await ask(client, "谢谢", 2);
+
+		const [first, second] = requests.map(userMessages);
+		// 时间是消息放进对话的时刻，按系统时区写。
+		const sent = first![0]!;
+		expect(sent.timestamp).toBeGreaterThanOrEqual(before);
+		expect(sent.timestamp).toBeLessThanOrEqual(after);
+		expect(messageText(sent)).toBe(`${timeStamp(sent.timestamp, systemZone)} 现在几点？`);
+		// 第二次请求里，旧消息的标记和第一次一模一样（不打乱缓存），新消息也带标记。
+		expect(second!.map(messageText)).toEqual([
+			messageText(sent),
+			`${timeStamp(second![1]!.timestamp, systemZone)} 谢谢`,
+		]);
+
+		// 存储不变，所以 CLI 显示的内容也不带标记。
+		expect(userTexts(client.views.get(1))).toEqual(["现在几点？", "谢谢"]);
+		const { items } = okValue<{ items: ConversationSummary[] }>(await client.request({ type: "list" }));
+		expect(items.find((item) => item.conversationId === 1)?.title).toBe("现在几点？");
+	});
+
+	it("压缩摘要不带时间标记，之后的用户消息照常带", async () => {
+		// 和 A-1 的压缩测试一样：上下文窗口设成 3 万，发几条约 1 万 token 的消息，用 pi-durable 的默认设置触发压缩。
+		const { faux, connect } = await startTestServer({ contextWindow: 30_000 });
+		let afterCompaction: readonly Message[] | undefined;
+		faux.setResponses(
+			Array.from({ length: 20 }, () => (context: { messages: readonly Message[] }) => {
+				if (isSummaryRequest(context.messages)) return fauxAssistantMessage("摘要：用户发了几条很长的消息。");
+				if (context.messages.some(isSummary)) afterCompaction = context.messages;
+				return fauxAssistantMessage("收到");
+			}),
+		);
+		const client = await connect();
+		await watchRoot(client);
+
+		const long = "这是一条很长的消息。".repeat(4200);
+		let turns = 0;
+		while (entriesOf(client.views.get(1), "pi.compaction").length === 0 && turns < 6) {
+			turns++;
+			await ask(client, `第 ${turns} 条：${long}`, turns);
+		}
+		expect(entriesOf(client.views.get(1), "pi.compaction").length).toBeGreaterThan(0);
+		await ask(client, "压缩之后还能接着聊吗？", turns + 1);
+
+		const summary = afterCompaction?.find(isSummary);
+		expect(summary).toBeDefined();
+		expect(messageText(summary!)).toMatch(/^The conversation history before this point was compacted/);
+		const last = userMessages(afterCompaction!).at(-1)!;
+		expect(messageText(last)).toBe(`${timeStamp(last.timestamp, systemZone)} 压缩之后还能接着聊吗？`);
+		expect(messageText(last)).toMatch(STAMP);
+	}, 30_000);
+});
