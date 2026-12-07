@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { ConversationRecord, EntryRecord, TranscriptView } from "@earendil-works/pi-durable";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { type Connection, type ConnectionState, type NewProvider, openConnection } from "../src/cli/connection.ts";
+import { AddProviderBox } from "../src/cli/ui/add-provider.ts";
 import { type App, startApp } from "../src/cli/ui/app.ts";
 import type { ConversationSummary, ModelRef, ResultValue } from "../src/protocol/messages.ts";
 import { FakeTerminal } from "./fixtures/fake-terminal.ts";
@@ -749,13 +750,33 @@ describe("添加厂商（/model add）", () => {
 		const pending = Promise.withResolvers<ResultValue["resolveProvider"] | undefined>();
 		connection.resolveProvider.mockReturnValueOnce(pending.promise);
 		for (let i = 0; i < "   ftp://x".length; i++) terminal.type(KEY.backspace);
+		const mark = terminal.output.length;
 		terminal.type("https://api.deepseek.com");
 		terminal.type(KEY.enter);
 		terminal.type(KEY.enter);
 		expect(connection.resolveProvider).toHaveBeenCalledTimes(2);
 		expect(connection.resolveProvider).toHaveBeenLastCalledWith("https://api.deepseek.com");
+		// 等按键引起的重画做完，再让识别结果回来：之后添加框要自己请求重画，才会显示认出的厂商。
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("接口地址：https://api.deepseek.com"));
 		pending.resolve({ provider: "deepseek", builtin: true });
 		await vi.waitFor(() => expect(screen(terminal)).toContain("（内置厂商 deepseek）"));
+	});
+
+	it("正在填的一项带着焦点：换到下一项以后，光标标记跟着到新的输入框，输入法的候选框才会出现在对的位置", async () => {
+		const box = new AddProviderBox({
+			resolve: async () => ({ provider: "deepseek", builtin: true }),
+			submit: vi.fn(),
+			cancel: vi.fn(),
+			changed: vi.fn(),
+		});
+		box.focused = true;
+		expect(box.render(80).some((line) => line.includes(CURSOR_MARKER))).toBe(true);
+		box.handleInput("https://api.deepseek.com");
+		box.handleInput(KEY.enter);
+		await vi.waitFor(() => expect(box.render(80).join("\n")).toContain("密钥："));
+		expect(box.render(80).some((line) => line.includes(CURSOR_MARKER))).toBe(true);
+		box.focused = false;
+		expect(box.render(80).some((line) => line.includes(CURSOR_MARKER))).toBe(false);
 	});
 
 	it("任何时候按 Esc 都关掉添加框，什么都不写；打开期间 Esc 不中止回答；识别期间按 Esc，结果回来也不管", async () => {

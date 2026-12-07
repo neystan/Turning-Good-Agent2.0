@@ -21,7 +21,8 @@ export type AddProviderOptions = {
 
 /**
  * 添加框：最上面一行灰色说明，下面是填好的项，最后是正在填的一项。每项是一个单行输入，回车进入下一项，
- * 空着回车不动，填的内容去掉首尾空白。识别地址期间再按回车不重复发请求；提交或取消以后，按键和迟到的结果都不管。
+ * 空着回车不动，填的内容去掉首尾空白。识别地址期间再按回车不重复发请求。
+ * 提交或取消时调用方马上关掉添加框，之后它收不到按键；识别结果迟到时，它已经不在界面上了，接着往下走也看不见。
  */
 export class AddProviderBox implements Component, Focusable {
 	readonly #options: AddProviderOptions;
@@ -34,7 +35,6 @@ export class AddProviderBox implements Component, Focusable {
 	#provider: Resolved | undefined;
 	#apiKey = "";
 	#resolving = false;
-	#finished = false;
 
 	constructor(options: AddProviderOptions) {
 		this.#options = options;
@@ -55,7 +55,7 @@ export class AddProviderBox implements Component, Focusable {
 
 	/** 按键交给正在填的输入框：回车和 Esc 由它转回来处理。 */
 	handleInput(data: string): void {
-		if (!this.#finished) this.#input.handleInput(data);
+		this.#input.handleInput(data);
 	}
 
 	/** 说明、填好的项（太长时折行）、正在填的一项。 */
@@ -78,10 +78,7 @@ export class AddProviderBox implements Component, Focusable {
 			const text = value.trim();
 			if (text !== "") onValue(text);
 		};
-		input.onEscape = () => {
-			this.#finished = true;
-			this.#options.cancel();
-		};
+		input.onEscape = () => this.#options.cancel();
 		input.focused = this.#focused;
 		return input;
 	}
@@ -92,7 +89,7 @@ export class AddProviderBox implements Component, Focusable {
 		this.#resolving = true;
 		const provider = await this.#options.resolve(baseUrl);
 		this.#resolving = false;
-		if (provider === undefined || this.#finished) return;
+		if (provider === undefined) return;
 		this.#baseUrl = baseUrl;
 		this.#provider = provider;
 		const kind = provider.builtin ? "内置厂商" : "自定义厂商";
@@ -106,21 +103,15 @@ export class AddProviderBox implements Component, Focusable {
 		this.#apiKey = apiKey;
 		this.#done.push("密钥：已填写");
 		if (this.#provider?.builtin === true) {
-			this.#finish({ baseUrl: this.#baseUrl, apiKey });
+			this.#options.submit({ baseUrl: this.#baseUrl, apiKey });
 			return;
 		}
 		this.#input = this.#newInput("模型 ID：", "多个用空格分开", (text) => this.#enterModelIds(text));
 	}
 
-	/** 填好模型 ID：按空白分开，重复的只算一个。 */
+	/** 填好模型 ID：按空白分开，重复的只算一个，然后交给调用方。 */
 	#enterModelIds(text: string): void {
 		const modelIds = [...new Set(text.split(/\s+/))];
-		this.#finish({ baseUrl: this.#baseUrl, apiKey: this.#apiKey, modelIds });
-	}
-
-	/** 都填好了：交给调用方，之后不再接收按键。 */
-	#finish(entry: NewProvider): void {
-		this.#finished = true;
-		this.#options.submit(entry);
+		this.#options.submit({ baseUrl: this.#baseUrl, apiKey: this.#apiKey, modelIds });
 	}
 }

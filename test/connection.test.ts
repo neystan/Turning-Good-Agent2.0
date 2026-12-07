@@ -931,8 +931,12 @@ describe("识别接口地址和添加厂商", () => {
 		const probe = openProbe({ url: urlOf(file.server.port), token: file.server.token, conversationId: 1 });
 		await probe.waitFor(statusIs("connected"));
 
+		// 先留下一个失败原因：添加成功时应当清除它。
+		await probe.connection.resolveProvider("ftp://example.com");
+		expect(probe.connection.state.error).toBe("接口地址要以 http:// 或 https:// 开头");
 		const builtin = { baseUrl: "https://api.deepseek.com", apiKey: KEY };
 		expect(await probe.connection.addProvider(builtin)).toEqual({ provider: "deepseek", created: true });
+		expect(probe.connection.state.error).toBeUndefined();
 		expect(await probe.connection.addProvider(builtin)).toEqual({ provider: "deepseek", created: false });
 		expect(probe.connection.state.error).toBeUndefined();
 
