@@ -19,7 +19,7 @@ import {
 	openConnection,
 	reconnectDelay,
 } from "../src/cli/connection.ts";
-import type { ErrorCode, Request } from "../src/protocol/messages.ts";
+import type { ErrorCode, ModelRef, Request } from "../src/protocol/messages.ts";
 import { type Server, startServer } from "../src/server/serve.ts";
 import { type ChildServerOptions, killChild, spawnServer } from "./fixtures/child-server.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
@@ -790,6 +790,117 @@ describe("新建、列出和切换对话", () => {
 		expect(state.conversationId).toBe(2);
 		expect(viewed(state)?.entries.map((entry) => entry.id)).toEqual([70]);
 		expect(backend.sockets).toHaveLength(1);
+	});
+});
+
+describe("列出模型和换模型", () => {
+	/** 当前对话视图里 pi.agent 记的模型；还没有视图时为 undefined。 */
+	function modelIn(state: ConnectionState): ModelRef | undefined {
+		return (state.view?.docs["pi.agent"] as { model?: ModelRef } | undefined)?.model;
+	}
+
+	it("列出模型；换模型后当前对话的模型随推送更新；没有这个模型时直接显示后端的说明", async () => {
+		const { server } = await startTestServer();
+		const probe = openProbe({ url: urlOf(server.port), token: server.token, conversationId: 1 });
+		await probe.waitFor((state) => (modelIn(state)?.modelId === "faux-1" ? true : undefined));
+
+		await probe.connection.setModel({ provider: "faux", modelId: "nope" });
+		expect(probe.connection.state.error).toBe("没有模型 faux/nope");
+		// 列出成功时清除上一次的失败原因。
+		expect(await probe.connection.models()).toEqual({
+			items: [
+				{ provider: "faux", modelId: "faux-1" },
+				{ provider: "faux", modelId: "faux-2" },
+			],
+		});
+		expect(probe.connection.state.error).toBeUndefined();
+
+		await probe.connection.setModel({ provider: "faux", modelId: "nope" });
+		await probe.connection.setModel({ provider: "faux", modelId: "faux-2" });
+		expect(probe.connection.state.error).toBeUndefined();
+		await probe.waitFor((state) => (modelIn(state)?.modelId === "faux-2" ? true : undefined));
+	});
+
+	it("没连上时不能列出模型，也不能换模型，并提示原因", async () => {
+		const probe = openProbe({ url: urlOf(await freePort()), token: TOKEN, conversationId: 1 });
+		expect(await probe.connection.models()).toBeUndefined();
+		expect(probe.connection.state.error).toBe("没有连上后端，无法读取模型列表");
+		await probe.connection.setModel({ provider: "faux", modelId: "faux-2" });
+		expect(probe.connection.state.error).toBe("没有连上后端，无法切换模型");
+	});
+
+	it("有消息还没确认送达时可以换；新建对话还没完成时不换，完成后换的是新对话（简易后端）", async () => {
+		const submitted = Promise.withResolvers<FakeReply>();
+		const created = Promise.withResolvers<FakeReply>();
+		const requests: Request[] = [];
+		const backend = await startFakeBackend((request) => {
+			requests.push(request);
+			if (request.type === "submit") return submitted.promise;
+			if (request.type === "create") return created.promise;
+			return { ok: true, value: null };
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+		const types = () => requests.map((request) => request.type);
+		const faux2 = { provider: "faux", modelId: "faux-2" };
+
+		probe.connection.send("还没确认送达");
+		await vi.waitFor(() => expect(types()).toContain("submit"));
+		await probe.connection.setModel(faux2);
+		expect(probe.connection.state.error).toBeUndefined();
+		expect(requests.at(-1)).toMatchObject({ type: "setModel", conversationId: 1, model: faux2 });
+		submitted.resolve({ ok: true, value: { submissionId: 1 } });
+		await probe.waitFor((state) => (state.pending.length === 0 ? true : undefined));
+
+		const creating = probe.connection.create();
+		await vi.waitFor(() => expect(types()).toContain("create"));
+		await probe.connection.setModel(faux2);
+		expect(probe.connection.state.error).toBe("正在切换对话，稍后再试");
+		expect(types().filter((type) => type === "setModel")).toHaveLength(1);
+
+		created.resolve({ ok: true, value: { conversationId: 5 } });
+		await creating;
+		await probe.connection.setModel(faux2);
+		expect(requests.at(-1)).toMatchObject({ type: "setModel", conversationId: 5, model: faux2 });
+	});
+
+	it("models.json 有问题时问题原样交出；后端回错、没收到回应就断线时提示原因（简易后端）", async () => {
+		/** models 和 setModel 请求的回应；undefined 时一直不回。 */
+		let reply: FakeReply | undefined;
+		const requests: Request["type"][] = [];
+		const backend = await startFakeBackend((request) => {
+			requests.push(request.type);
+			if (request.type !== "models" && request.type !== "setModel") return { ok: true, value: null };
+			return reply ?? new Promise<FakeReply>(() => {});
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+		const faux2 = { provider: "faux", modelId: "faux-2" };
+
+		const listed = { items: [faux2], problems: ["/providers/x/apiKey：不能为空"] };
+		reply = { ok: true, value: listed };
+		expect(await probe.connection.models()).toEqual(listed);
+
+		reply = { ok: false, error: { code: "internal", message: "后端内部错误" } };
+		expect(await probe.connection.models()).toBeUndefined();
+		expect(probe.connection.state.error).toBe("读取模型列表失败：后端内部错误");
+		await probe.connection.setModel(faux2);
+		expect(probe.connection.state.error).toBe("切换模型失败：后端内部错误");
+
+		reply = undefined;
+		const listing = probe.connection.models();
+		await vi.waitFor(() => expect(requests.at(-1)).toBe("models"));
+		backend.sockets[0]?.terminate();
+		expect(await listing).toBeUndefined();
+		expect(probe.connection.state.error).toBe("读取模型列表失败：连接断开");
+
+		// 换模型的请求可能已经到了后端：说不确定，让用户重连后看状态栏。
+		await probe.waitFor(statusIs("connected"));
+		const setting = probe.connection.setModel(faux2);
+		await vi.waitFor(() => expect(requests.at(-1)).toBe("setModel"));
+		backend.sockets[1]?.terminate();
+		await setting;
+		expect(probe.connection.state.error).toBe("切换模型失败：连接断开，不确定是否已经切换，重连后看状态栏");
 	});
 });
 

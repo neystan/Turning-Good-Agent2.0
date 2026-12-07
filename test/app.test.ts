@@ -4,9 +4,9 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { type Connection, type ConnectionState, openConnection } from "../src/cli/connection.ts";
 import { type App, startApp } from "../src/cli/ui/app.ts";
-import type { ConversationSummary } from "../src/protocol/messages.ts";
+import type { ConversationSummary, ModelRef, ResultValue } from "../src/protocol/messages.ts";
 import { FakeTerminal } from "./fixtures/fake-terminal.ts";
-import { startTestServer } from "./fixtures/test-server.ts";
+import { startFileServer, startTestServer } from "./fixtures/test-server.ts";
 
 /** 测试里用到的按键。 */
 const KEY = {
@@ -75,8 +75,23 @@ function fakeConnection(state: ConnectionState) {
 		list: vi.fn(async (): Promise<ConversationSummary[] | undefined> => []),
 		create: vi.fn(async () => {}),
 		switchTo: vi.fn(async (_conversationId: number) => {}),
+		models: vi.fn(async (): Promise<ResultValue["models"] | undefined> => ({ items: [] })),
+		setModel: vi.fn(async (_model: ModelRef) => {}),
 		close: vi.fn(async () => {}),
 	} satisfies Connection;
+}
+
+/** 写成"厂商/模型"的模型，在第一个 / 处分开。 */
+function refs(...names: string[]): ModelRef[] {
+	return names.map((name) => {
+		const at = name.indexOf("/");
+		return { provider: name.slice(0, at), modelId: name.slice(at + 1) };
+	});
+}
+
+/** 一个自定义厂商：虚构的地址和密钥，给定的模型。用它的测试不请求模型。 */
+function proxy(...modelIds: string[]) {
+	return { baseUrl: "https://proxy.example.com/v1", apiKey: "test-key-app", models: modelIds.map((id) => ({ id })) };
 }
 
 /** 在假终端上打开界面，测试结束时停止。 */
@@ -88,14 +103,16 @@ function open(state: ConnectionState) {
 	return { terminal, connection, app };
 }
 
-/** 启动用假模型的后端，在假终端上打开界面并连上它，和 tga cli 一样把连接的状态变化交给界面。等到显示已连接再返回。 */
-async function openWithServer() {
-	const { server, faux } = await startTestServer();
+/**
+ * 在假终端上打开界面并连上 port 上的后端，和 tga cli 一样把连接的状态变化交给界面。
+ * 等到状态栏显示 ready（比如"已连接 · #1 · 空闲 · faux/faux-1"）再返回。
+ */
+async function openConnected(port: number, token: string, ready: string): Promise<FakeTerminal> {
 	const terminal = new FakeTerminal();
 	let app: App | undefined;
 	const connection = openConnection({
-		url: `ws://127.0.0.1:${server.port}`,
-		token: server.token,
+		url: `ws://127.0.0.1:${port}`,
+		token,
 		conversationId: 1,
 		onChange: (state) => app?.update(state),
 	});
@@ -104,7 +121,14 @@ async function openWithServer() {
 		await app?.stop();
 		await connection.close();
 	});
-	await vi.waitFor(() => expect(screen(terminal)).toContain("已连接 · #1 · 空闲 · faux/faux-1"), { timeout: 10_000 });
+	await vi.waitFor(() => expect(screen(terminal)).toContain(ready), { timeout: 10_000 });
+	return terminal;
+}
+
+/** 启动用假模型的后端，在假终端上打开界面并连上它。等到显示已连接再返回。 */
+async function openWithServer() {
+	const { server, faux } = await startTestServer();
+	const terminal = await openConnected(server.port, server.token, "已连接 · #1 · 空闲 · faux/faux-1");
 	return { terminal, faux };
 }
 
@@ -197,6 +221,7 @@ describe("斜杠命令和对话列表", () => {
 		await vi.waitFor(() => expect(screen(terminal)).toContain("新建对话"));
 		expect(screen(terminal)).toContain("列出对话，选一个切换过去");
 		expect(screen(terminal)).toContain("[编号] — 切换到这个编号的对话；不带编号时同 /list");
+		expect(screen(terminal)).toContain("[厂商/模型] — 切换模型");
 		// 菜单打开时选中第一项，回车补全成 /new 并执行。
 		terminal.type(KEY.enter);
 		expect(connection.create).toHaveBeenCalledTimes(1);
@@ -379,5 +404,247 @@ describe("斜杠命令和对话列表", () => {
 			timeout: 10_000,
 		});
 		expect(screen(terminal, mark)).toContain("你好，我在");
+	});
+});
+
+describe("模型列表和换模型", () => {
+	/** rows 里的每一项都在 text 里出现，并且按这个顺序。 */
+	function expectInOrder(text: string, rows: (string | RegExp)[]): void {
+		const positions = rows.map((row) => (typeof row === "string" ? text.indexOf(row) : text.search(row)));
+		expect(positions.every((position) => position >= 0)).toBe(true);
+		expect(positions).toEqual([...positions].sort((a, b) => a - b));
+	}
+
+	it("/model 在输入框的位置打开模型列表：每行是厂商/模型，当前模型标出来并预先选中；↑↓ 选，回车换模型", async () => {
+		const { terminal, connection } = open(FULL);
+		connection.models.mockResolvedValue({
+			items: refs("deepseek/deepseek-flash", "faux/faux-1", "openrouter/anthropic/claude-x"),
+		});
+		const mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("openrouter/anthropic/claude-x"));
+		expectInOrder(screen(terminal, mark), [
+			/ {2}deepseek\/deepseek-flash/,
+			/→ faux\/faux-1 +当前/,
+			/ {2}openrouter\/anthropic\/claude-x/,
+		]);
+
+		terminal.type(KEY.down);
+		terminal.type(KEY.enter);
+		expect(connection.setModel).toHaveBeenCalledWith({ provider: "openrouter", modelId: "anthropic/claude-x" });
+		// 列表关了，输入框回来，可以接着打字发消息。
+		terminal.type("你好");
+		terminal.type(KEY.enter);
+		expect(connection.send).toHaveBeenCalledWith("你好");
+	});
+
+	it("回车时选中的就是当前模型：只关列表，不换；列表打开时 Esc 只关列表，不中止回答", async () => {
+		const { terminal, connection } = open(FULL);
+		connection.models.mockResolvedValue({ items: refs("faux/faux-1", "faux/faux-2") });
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("faux/faux-2"));
+		terminal.type(KEY.enter);
+		expect(connection.setModel).not.toHaveBeenCalled();
+
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(connection.models).toHaveBeenCalledTimes(2));
+		await connection.models.mock.results.at(-1)?.value;
+		terminal.type(KEY.esc);
+		expect(connection.abort).not.toHaveBeenCalled();
+		expect(connection.setModel).not.toHaveBeenCalled();
+		// 列表关了：Esc 照常中止。
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(1);
+	});
+
+	it("当前模型不在列表里时选中第一个；模型多于 10 个时最多显示 10 行，可以滚动", async () => {
+		const { terminal, connection } = open(FULL);
+		connection.models.mockResolvedValue({
+			items: Array.from({ length: 12 }, (_, i) => ({ provider: "proxy", modelId: `m${i + 1}` })),
+		});
+		const mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("(1/12)"));
+		expect(screen(terminal, mark)).toMatch(/→ proxy\/m1(?!\d)/);
+		expect(screen(terminal, mark).match(/proxy\/m\d+/g)).toHaveLength(10);
+		expect(screen(terminal, mark)).not.toContain("当前");
+		terminal.type(KEY.enter);
+		expect(connection.setModel).toHaveBeenCalledWith({ provider: "proxy", modelId: "m1" });
+	});
+
+	it("模型名很长时截断，当前模型右边的当前仍然显示", async () => {
+		const { terminal, connection } = open(FULL);
+		const long = `faux-1-${"x".repeat(70)}`;
+		connection.models.mockResolvedValue({ items: refs(`faux/${long}`, "faux/faux-1") });
+		const mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		// 80 列的终端里，左列最宽到 65 列，右边还剩 11 列，放得下"当前"。
+		await vi.waitFor(() => expect(screen(terminal, mark)).toMatch(/→ faux\/faux-1 +当前/));
+		expect(screen(terminal, mark)).toContain(`faux/${long.slice(0, 50)}`);
+		expect(screen(terminal, mark)).not.toContain(long);
+	});
+
+	it("回车时和这一刻的当前模型比：列表打开期间当前模型变了，选中原来那个也会换回去", async () => {
+		const { terminal, connection, app } = open(FULL);
+		connection.models.mockResolvedValue({ items: refs("faux/faux-1", "faux/faux-2") });
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toMatch(/→ faux\/faux-1 +当前/));
+		// 别的客户端把这个对话换成了 faux-2；列表打开期间不刷新，仍选着 faux-1。
+		const docs = { ...FULL.view?.docs, "pi.agent": { model: { provider: "faux", modelId: "faux-2" } } };
+		connection.state = { ...FULL, view: { ...FULL.view, docs } as TranscriptView };
+		app.update(connection.state);
+		terminal.type(KEY.enter);
+		expect(connection.setModel).toHaveBeenCalledWith({ provider: "faux", modelId: "faux-1" });
+	});
+
+	it("models.json 有问题：列表打开期间，状态栏用红字列出问题；关掉列表后清除", async () => {
+		const { terminal, connection, app } = open(EMPTY);
+		const problems = ["/providers/x/apiKey：不能为空", "/providers/y：不符合要求"];
+		connection.models.mockResolvedValue({ items: refs("faux/faux-1"), problems });
+		let mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("/providers/y：不符合要求"));
+		expectInOrder(screen(terminal, mark), [
+			"连接中 · #1",
+			"models.json 有问题，仍在用上次读成功的配置：",
+			"  /providers/x/apiKey：不能为空",
+			"  /providers/y：不符合要求",
+			"→ faux/faux-1",
+		]);
+		// 红色是调色板的 1 号色，每行开头都有。
+		for (const problem of problems) expect(terminal.output.slice(mark)).toContain(`\x1b[38;5;1m  ${problem}`);
+
+		mark = terminal.output.length;
+		terminal.type(KEY.esc);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("─"));
+		expect(connection.abort).not.toHaveBeenCalled();
+		// 问题已经清除，状态栏的那一行重新显示连接层的失败原因（比如随后换模型失败的原因）。
+		mark = terminal.output.length;
+		app.update({ ...EMPTY, error: "连接层的失败原因" });
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("连接层的失败原因"));
+		expect(screen(terminal, mark)).not.toContain("models.json 有问题");
+	});
+
+	it("一个模型也没有时不打开列表，状态栏提示；读取失败时也不打开", async () => {
+		const { terminal, connection } = open(EMPTY);
+		connection.models.mockResolvedValue({ items: [] });
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("没有可选的模型：models.json 里的厂商都没有对话模型"));
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(1);
+
+		// 读取失败时原因由连接显示在状态栏，界面不打开列表。
+		connection.models.mockResolvedValue(undefined);
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await connection.models.mock.results.at(-1)?.value;
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(2);
+	});
+
+	it("/model 厂商/模型 直接换，不打开列表；参数不对时提示用法；执行过的命令进输入框历史", async () => {
+		const { terminal, connection } = open(EMPTY);
+		terminal.type("/model openrouter/anthropic/claude-x");
+		terminal.type(KEY.enter);
+		expect(connection.setModel).toHaveBeenCalledWith({ provider: "openrouter", modelId: "anthropic/claude-x" });
+		expect(connection.models).not.toHaveBeenCalled();
+		// ↑ 翻出上一条命令，回车再执行一次。
+		terminal.type(KEY.up);
+		terminal.type(KEY.enter);
+		expect(connection.setModel).toHaveBeenCalledTimes(2);
+
+		terminal.type("/model deepseek");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("用法：/model [厂商/模型]"));
+		expect(connection.setModel).toHaveBeenCalledTimes(2);
+		expect(connection.send).not.toHaveBeenCalled();
+	});
+
+	it("接上真实的后端：从列表选 faux-2，状态栏跟着换；新建的对话沿用它；换模型只改当前对话", async () => {
+		const { terminal } = await openWithServer();
+		let mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toMatch(/→ faux\/faux-1 +当前/), { timeout: 10_000 });
+		mark = terminal.output.length;
+		terminal.type(KEY.down);
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("已连接 · #1 · 空闲 · faux/faux-2"), {
+			timeout: 10_000,
+		});
+
+		// 新建的对话沿用 faux-2；在新对话里直接换回 faux-1，切回 #1 时它仍是 faux-2。
+		mark = terminal.output.length;
+		terminal.type("/new");
+		terminal.type(KEY.enter);
+		const created = await vi.waitFor(
+			() => {
+				const id = Number(/已连接 · #(\d+) · 空闲 · faux\/faux-2/.exec(screen(terminal, mark))?.[1]);
+				expect(id).toBeGreaterThan(1);
+				return id;
+			},
+			{ timeout: 10_000 },
+		);
+		mark = terminal.output.length;
+		terminal.type("/model faux/faux-1");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain(`已连接 · #${created} · 空闲 · faux/faux-1`), {
+			timeout: 10_000,
+		});
+		mark = terminal.output.length;
+		terminal.type("/switch 1");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("已连接 · #1 · 空闲 · faux/faux-2"), {
+			timeout: 10_000,
+		});
+
+		// 没有这个模型：状态栏提示。
+		mark = terminal.output.length;
+		terminal.type("/model faux/nope");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("没有模型 faux/nope"), { timeout: 10_000 });
+	});
+
+	it("接上读 models.json 的后端：改了文件用一次 /model 就生效；写错时列表上方列出问题，列表是上次读成功的模型", async () => {
+		const file = await startFileServer({ providers: { "my-proxy": proxy("model-a") } });
+		const terminal = await openConnected(
+			file.server.port,
+			file.server.token,
+			"已连接 · #1 · 空闲 · my-proxy/model-a",
+		);
+
+		await file.writeModels({ providers: { "my-proxy": { ...proxy("model-b"), api: "anthropic-messages" } } });
+		let mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toMatch(/→ my-proxy\/model-a +当前/), { timeout: 10_000 });
+		expectInOrder(screen(terminal, mark), [
+			"models.json 有问题，仍在用上次读成功的配置：",
+			"  /providers/my-proxy/api：取值不对",
+			"my-proxy/model-a",
+		]);
+		expect(screen(terminal, mark)).not.toContain("model-b");
+		terminal.type(KEY.esc);
+
+		await file.writeModels({ providers: { "my-proxy": proxy("model-a", "model-b") } });
+		mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("my-proxy/model-b"), { timeout: 10_000 });
+		expect(screen(terminal, mark)).not.toContain("models.json 有问题");
+		mark = terminal.output.length;
+		terminal.type(KEY.down);
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("已连接 · #1 · 空闲 · my-proxy/model-b"), {
+			timeout: 10_000,
+		});
 	});
 });

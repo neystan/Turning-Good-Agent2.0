@@ -2,16 +2,28 @@ import { describe, expect, it } from "vitest";
 import { commandAutocomplete, parseCommand } from "../src/cli/commands.ts";
 
 describe("解析斜杠命令", () => {
-	it("/ 前面没有文字、第一个词是 /new、/list、/switch 之一时才是命令", () => {
+	it("/ 前面没有文字、第一个词是 /new、/list、/switch、/model 之一时才是命令", () => {
 		expect(parseCommand("/new")).toEqual({ kind: "new" });
 		expect(parseCommand("/list")).toEqual({ kind: "list" });
+		expect(parseCommand("/model")).toEqual({ kind: "model" });
 		// / 前面只有空格或空行也算。
 		expect(parseCommand("  /new")).toEqual({ kind: "new" });
 		expect(parseCommand("\n\n/list")).toEqual({ kind: "list" });
 	});
 
 	it("其他一律当普通消息：前面有文字、以 / 开头的消息、不认识或写错的命令名", () => {
-		for (const text of ["看看 /new", "/etc 是什么", "/lis", "/New", "/newx", "/", "/ new", "你好"]) {
+		for (const text of [
+			"看看 /new",
+			"/etc 是什么",
+			"/lis",
+			"/New",
+			"/newx",
+			"/models",
+			"/Model",
+			"/",
+			"/ new",
+			"你好",
+		]) {
 			expect(parseCommand(text), text).toEqual({ kind: "message" });
 		}
 	});
@@ -23,6 +35,15 @@ describe("解析斜杠命令", () => {
 		expect(parseCommand("/switch\n7")).toEqual({ kind: "switch", conversationId: 7 });
 	});
 
+	it("/model 厂商/模型：在第一个 / 处分开，模型 ID 里可以有 /", () => {
+		const model = (provider: string, modelId: string) => ({ kind: "model", model: { provider, modelId } });
+		expect(parseCommand("/model deepseek/deepseek-flash")).toEqual(model("deepseek", "deepseek-flash"));
+		expect(parseCommand("/model openrouter/anthropic/claude-x")).toEqual(model("openrouter", "anthropic/claude-x"));
+		// 自定义厂商的名字是主机名，可能带端口。
+		expect(parseCommand("/model   proxy.example.com:8080/m1")).toEqual(model("proxy.example.com:8080", "m1"));
+		expect(parseCommand("/model\nlocal/m1")).toEqual(model("local", "m1"));
+	});
+
 	it("命令名对、参数不对：给出用法", () => {
 		const usage = (kind: string) => ({ kind: "usage", usage: expect.stringContaining(`用法：/${kind}`) });
 		expect(parseCommand("/new 帮我写一首诗")).toEqual(usage("new"));
@@ -30,6 +51,10 @@ describe("解析斜杠命令", () => {
 		expect(parseCommand("/list 2")).toEqual(usage("list"));
 		for (const args of ["abc", "0", "-1", "4.5", "# 41", "41 42", "99999999999999999999"]) {
 			expect(parseCommand(`/switch ${args}`), args).toEqual(usage("switch"));
+		}
+		// 只写了厂商、缺厂商或模型、中间有空格。
+		for (const args of ["deepseek", "deepseek/", "/deepseek-flash", "deepseek/a b", "deep seek/a", "a/b c/d"]) {
+			expect(parseCommand(`/model ${args}`), args).toEqual(usage("model"));
 		}
 	});
 });
@@ -44,14 +69,16 @@ describe("命令菜单的补全来源", () => {
 	}
 
 	it("只在 / 前面没有文字时给出命令，接着打字按命令名筛选", async () => {
-		expect(await names("/")).toEqual(["new", "list", "switch"]);
+		expect(await names("/")).toEqual(["new", "list", "switch", "model"]);
 		expect(await names("  /sw")).toEqual(["switch"]);
+		expect(await names("/m")).toEqual(["model"]);
 		expect(await names("看看 /")).toBeNull();
 		expect(await names("你好")).toBeNull();
 	});
 
 	it("不补全参数和文件路径", async () => {
 		expect(await names("/switch 4")).toBeNull();
+		expect(await names("/model deep")).toBeNull();
 		expect(await names("/new @src")).toBeNull();
 		// 光标不在命令名上时按 Tab，输入框会强制请求文件路径补全，这里一律不给。
 		expect(await names("/", true)).toBeNull();

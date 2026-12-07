@@ -1,4 +1,4 @@
-// CLI 界面的显示规则：对话条目、正在生成的回答、排队和待发的消息、状态栏各显示成什么样。
+// CLI 界面的显示规则：对话条目、正在生成的回答、排队和待发的消息、状态栏、对话列表和模型列表各显示成什么样。
 // 这里只把数据变成 pi-tui 的组件或文字，不碰终端。颜色只用终端调色板里的 16 色，跟着终端的深色或浅色主题走。
 import type { AgentState, EntryRecord, InboxState, LiveState, RunFailure } from "@earendil-works/pi-durable";
 import {
@@ -15,7 +15,7 @@ import {
 	type TextStyle,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import type { ConversationSummary } from "../../protocol/messages.ts";
+import type { ConversationSummary, ModelRef } from "../../protocol/messages.ts";
 import type { ConnectionState, ConnectionStatus, PendingMessage } from "../connection.ts";
 
 /** 返回一个给文字加样式的函数。只用调色板序号表示的颜色，所以按 256 色输出即可。 */
@@ -215,8 +215,8 @@ export function statusText(state: ConnectionState): string {
 		parts.push(docOf<LiveState>(state, "pi.live")?.run === undefined ? "空闲" : "回答中");
 		const queued = queuedInputs(state).length;
 		if (queued > 0) parts.push(`排队 ${queued}`);
-		const model = docOf<AgentState>(state, "pi.agent")?.model;
-		if (model !== undefined) parts.push(`${model.provider}/${model.modelId}`);
+		const model = currentModel(state);
+		if (model !== undefined) parts.push(modelName(model));
 	}
 	const failure = failureText(state);
 	const status = gray(parts.join(" · "));
@@ -251,6 +251,36 @@ export function ago(timestamp: number, now: number): string {
 	const date = new Date(timestamp);
 	const pad = (value: number) => String(value).padStart(2, "0");
 	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 当前对话的模型（pi.agent 里记的）；还没有视图或没有记模型时为 undefined。 */
+export function currentModel(state: ConnectionState): ModelRef | undefined {
+	return docOf<AgentState>(state, "pi.agent")?.model;
+}
+
+/** 两个模型是不是同一个；有一个是 undefined 时不是。 */
+export function sameModel(a: ModelRef | undefined, b: ModelRef | undefined): boolean {
+	return a !== undefined && b !== undefined && a.provider === b.provider && a.modelId === b.modelId;
+}
+
+/** 模型写成"厂商/模型"，和 /model 命令的参数一样。 */
+function modelName(model: ModelRef): string {
+	return `${model.provider}/${model.modelId}`;
+}
+
+/**
+ * 模型列表里的一行：左边是"厂商/模型"，是当前模型时右边用灰色标"当前"。
+ * value 是这个模型在列表里的序号，不用名字：手工写的厂商名里可能有 /，名字拆不回厂商和模型。
+ */
+export function modelItem(model: ModelRef, index: number, current: ModelRef | undefined): SelectItem {
+	const item: SelectItem = { value: String(index), label: modelName(model) };
+	if (sameModel(model, current)) item.description = "当前";
+	return item;
+}
+
+/** models.json 有问题时的提示：第一行说明仍在用上次读成功的配置，下面每个问题一行。 */
+export function problemsText(problems: readonly string[]): string {
+	return ["models.json 有问题，仍在用上次读成功的配置：", ...problems.map((problem) => `  ${problem}`)].join("\n");
 }
 
 /** run 没有得到回答的原因。 */

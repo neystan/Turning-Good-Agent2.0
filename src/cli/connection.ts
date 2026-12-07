@@ -1,5 +1,5 @@
 // CLI 和后端之间的连接与同步，不依赖界面。
-// 负责握手、请求和回应配对、心跳超时、断线重连、按输入顺序发送消息，以及新建、列出和切换对话；
+// 负责握手、请求和回应配对、心跳超时、断线重连、按输入顺序发送消息，新建、列出和切换对话，以及列出模型和换模型；
 // 用 ConversationTranscript 维护当前对话要显示的内容。
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -9,6 +9,7 @@ import { type ClientOptions, WebSocket } from "ws";
 import {
 	type ConversationSummary,
 	MAX_MESSAGE_BYTES,
+	type ModelRef,
 	type RequestBody,
 	type Result,
 	type ResultValue,
@@ -92,6 +93,13 @@ export type Connection = {
 	create(): Promise<void>;
 	/** 切换到另一个对话。目标就是当前对话时什么都不做；不能切换或失败时设置 error。 */
 	switchTo(conversationId: number): Promise<void>;
+	/**
+	 * 列出 models.json 里所有厂商的模型（后端先重新读取这个文件）；文件有问题时 problems 列出问题，模型是上次读成功的。
+	 * 没连上或失败时设置 error，返回 undefined。
+	 */
+	models(): Promise<ResultValue["models"] | undefined>;
+	/** 把当前对话的模型换成 model；换好后状态里的模型随后端推送更新。不能换或失败时设置 error。 */
+	setModel(model: ModelRef): Promise<void>;
 	/** 断开并停止重连，丢弃待发列表。连接关闭后完成。 */
 	close(): Promise<void>;
 };
@@ -350,6 +358,30 @@ export function openConnection(options: ConnectionOptions): Connection {
 		}
 	}
 
+	/**
+	 * 发一个只读的请求（列出对话或模型）：没连上、断线或后端回错时设置 error，返回 undefined；成功时清除 error。
+	 * what 是提示里的动作，比如"读取对话列表"。
+	 */
+	async function read<T extends "list" | "models">(type: T, what: string): Promise<ResultValue[T] | undefined> {
+		if (state.status !== "connected") {
+			update({ error: `没有连上后端，无法${what}` });
+			return undefined;
+		}
+		let result: Result;
+		try {
+			result = await request({ type });
+		} catch {
+			update({ error: `${what}失败：连接断开` });
+			return undefined;
+		}
+		if (!result.ok) {
+			update({ error: `${what}失败：${result.error.message}` });
+			return undefined;
+		}
+		update({ error: undefined });
+		return result.value as ResultValue[T];
+	}
+
 	/** 能不能换看别的对话：要连着后端、没有消息等着确认、没有别的切换正在进行。不能时设置 error，返回 false。 */
 	function canChange(action: string): boolean {
 		if (state.status !== "connected") {
@@ -421,23 +453,7 @@ export function openConnection(options: ConnectionOptions): Connection {
 			update({ error: result.ok ? undefined : `中止失败：${result.error.message}` });
 		},
 		async list() {
-			if (state.status !== "connected") {
-				update({ error: "没有连上后端，无法读取对话列表" });
-				return undefined;
-			}
-			let result: Result;
-			try {
-				result = await request({ type: "list" });
-			} catch {
-				update({ error: "读取对话列表失败：连接断开" });
-				return undefined;
-			}
-			if (!result.ok) {
-				update({ error: `读取对话列表失败：${result.error.message}` });
-				return undefined;
-			}
-			update({ error: undefined });
-			return (result.value as ResultValue["list"]).items;
+			return (await read("list", "读取对话列表"))?.items;
 		},
 		async create() {
 			if (!canChange("新建对话")) return;
@@ -482,6 +498,33 @@ export function openConnection(options: ConnectionOptions): Connection {
 			} finally {
 				switching = false;
 			}
+		},
+		models() {
+			return read("models", "读取模型列表");
+		},
+		async setModel(model) {
+			// 有消息还没确认送达时也可以换：换模型不改变消息发给哪个对话。
+			if (state.status !== "connected") {
+				update({ error: "没有连上后端，无法切换模型" });
+				return;
+			}
+			// 新建或切换对话正在进行时不换：当前对话马上要变，这时换的是要离开的那个对话。
+			if (switching) {
+				update({ error: "正在切换对话，稍后再试" });
+				return;
+			}
+			let result: Result;
+			try {
+				result = await request({ type: "setModel", conversationId, model });
+			} catch {
+				// 请求可能已经到了后端：重连后状态栏显示的就是实际的模型。
+				update({ error: "切换模型失败：连接断开，不确定是否已经切换，重连后看状态栏" });
+				return;
+			}
+			if (result.ok) update({ error: undefined });
+			// 没有这个模型（或对话）时，后端的说明已经够清楚，比如"没有模型 deepseek/x"。
+			else if (result.error.code === "not_found") update({ error: result.error.message });
+			else update({ error: `切换模型失败：${result.error.message}` });
 		},
 		close() {
 			if (!closing) {

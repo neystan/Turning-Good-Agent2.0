@@ -1,13 +1,16 @@
 import type { ConversationRecord, EntryRecord, TranscriptView } from "@earendil-works/pi-durable";
-import { type Component, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, stripTerminalSequences, Text, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import type { ConnectionState, PendingMessage } from "../src/cli/connection.ts";
 import {
 	AnswerView,
 	ago,
 	conversationItem,
+	currentModel,
 	entryView,
 	liveAnswer,
+	modelItem,
+	problemsText,
 	queueText,
 	statusText,
 } from "../src/cli/ui/render.ts";
@@ -214,5 +217,36 @@ describe("对话列表", () => {
 		// 日期按本地时间写，月和日补足两位。
 		expect(ago(now - 31 * day, now)).toBe("2026-11-05");
 		expect(ago(new Date(2025, 1, 3, 9).getTime(), now)).toBe("2025-02-03");
+	});
+});
+
+describe("模型列表", () => {
+	const flash = { provider: "deepseek", modelId: "deepseek-flash" };
+	const claude = { provider: "openrouter", modelId: "anthropic/claude-x" };
+
+	it("当前模型取自 pi.agent；还没有视图或没有记模型时没有", () => {
+		expect(currentModel(stateWith({ docs: { "pi.agent": { model: flash } } }))).toEqual(flash);
+		expect(currentModel(stateWith({ docs: { "pi.agent": {} } }))).toBeUndefined();
+		expect(currentModel(stateWith({}))).toBeUndefined();
+	});
+
+	it("每行是厂商/模型，当前模型的说明是当前；value 是序号", () => {
+		expect(modelItem(flash, 0, flash)).toEqual({ value: "0", label: "deepseek/deepseek-flash", description: "当前" });
+		expect(modelItem(claude, 7, flash)).toEqual({ value: "7", label: "openrouter/anthropic/claude-x" });
+		expect(modelItem(claude, 1, undefined)).toEqual({ value: "1", label: "openrouter/anthropic/claude-x" });
+		// 厂商和模型都一样才算同一个。
+		expect(modelItem({ provider: "deepseek", modelId: "deepseek-v4-pro" }, 2, flash).description).toBeUndefined();
+		expect(modelItem({ provider: "proxy", modelId: "deepseek-flash" }, 3, flash).description).toBeUndefined();
+	});
+
+	it("models.json 的问题：第一行说明仍在用上次读成功的配置，每个问题一行；放在状态栏时每行都是红字", () => {
+		const text = problemsText(["/providers/a/apiKey：不能为空", "/providers/b：不符合要求"]);
+		expect(text).toBe(
+			"models.json 有问题，仍在用上次读成功的配置：\n  /providers/a/apiKey：不能为空\n  /providers/b：不符合要求",
+		);
+		const lines = new Text(statusText(stateWith({ error: text })), 0, 0).render(80);
+		expect(lines.slice(1).map((line) => stripTerminalSequences(line).trimEnd())).toEqual(text.split("\n"));
+		// 红色是调色板的 1 号色；折行和换行以后每行开头都重新加上。
+		for (const line of lines.slice(1)) expect(line.startsWith("\x1b[38;5;1m")).toBe(true);
 	});
 });

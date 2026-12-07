@@ -44,7 +44,9 @@ describe("tga cli", () => {
 		expect(status).toBe(0);
 		expect(stdout).toContain("用法：tga cli");
 		expect(stdout).toContain("Ctrl+C");
-		for (const command of ["/new", "/list", "/switch [编号]"]) expect(stdout).toContain(command);
+		for (const command of ["/new", "/list", "/switch [编号]", "/model ", "/model 厂商/模型"]) {
+			expect(stdout).toContain(command);
+		}
 		expect(stderr).toBe("");
 	});
 
