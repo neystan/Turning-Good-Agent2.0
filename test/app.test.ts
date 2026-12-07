@@ -290,6 +290,40 @@ describe("工具调用", () => {
 		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("  编译完成"));
 	});
 
+	it("换了对话，不再用原来那个对话里记下的参数", async () => {
+		// 有的厂商给调用编的是 call_0 这样的顺序编号，不同对话里会重复。
+		const answer = {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "call_0", name: "bash", arguments: { command: "旧对话的命令" } }],
+			stopReason: "toolUse",
+		};
+		const result = {
+			role: "toolResult",
+			toolCallId: "call_0",
+			toolName: "bash",
+			content: [{ type: "text", text: "新对话的输出" }],
+			isError: false,
+			timestamp: 0,
+		};
+		/** 看着 conversationId 这个对话、视图里是 items 时的状态。 */
+		const viewing = (conversationId: number, items: unknown[]): ConnectionState => ({
+			...EMPTY,
+			status: "connected",
+			conversationId,
+			view: { conversation: {} as ConversationRecord, items, docs: {} } as unknown as TranscriptView,
+		});
+
+		const { terminal, app } = open(viewing(1, [{ kind: "entry", entry: entry(1, "pi.assistant", answer) }]));
+		await vi.waitFor(() => expect(screen(terminal)).toContain("#1"));
+		// 新对话里同一个调用编号的结果，它的回答不在已加载的条目里：调用行只写工具名。
+		const mark = terminal.output.length;
+		const resultEntry = { ...entry(7, "pi.tool-result", result), data: { diagnostics: [] } };
+		app.update(viewing(2, [{ kind: "entry", entry: resultEntry }]));
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("新对话的输出"));
+		expect(screen(terminal, mark)).toContain("▸ bash");
+		expect(screen(terminal, mark)).not.toContain("旧对话的命令");
+	});
+
 	it("接上真实的后端：模型调用 bash，界面显示调用行和输出；命令失败时显示红色的原因", async () => {
 		const { terminal, faux } = await openWithServer();
 		faux.setResponses([

@@ -1,13 +1,16 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
+import type { ShellExecOptions } from "@earendil-works/pi-durable/env";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { Result } from "../src/protocol/messages.ts";
+import { FilteredEnv } from "../src/server/execution-env.ts";
 import { tgaExtension } from "../src/server/extension.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
@@ -128,6 +131,33 @@ describe("环境变量", () => {
 		expect(result!.text.toLowerCase()).not.toMatch(/tga_test_(api_key|token|secret_x|password)/);
 		// 过滤的是交给命令的副本，后端自己的环境变量不变。
 		expect(process.env.TGA_TEST_API_KEY).toBe("fake");
+	}, 20_000);
+
+	it("调用方自己传的变量照常加上；调用方不继承环境变量时，只有它传的那些", async () => {
+		process.env.TGA_TEST_PLAIN = "visible";
+		onTestFinished(() => {
+			delete process.env.TGA_TEST_PLAIN;
+		});
+		// 直接用执行环境，不经过模型：pi 的 bash 默认不额外传变量，但别的调用方（比如 bash 的 prepare）可能会传。
+		const env = new FilteredEnv({ cwd: tmpdir() });
+		/** 在这个执行环境里用 export -p 列出变量。 */
+		const exported = async (options: ShellExecOptions): Promise<string> => {
+			let output = "";
+			const onOutput = (text: string) => {
+				output += text;
+			};
+			const result = await env.exec("export -p", { ...options, onOutput }, BACKGROUND_CONTEXT);
+			expect(result.ok).toBe(true);
+			return output;
+		};
+
+		// 名字像密钥也照常加上：这是调用方明确要传的。
+		const added = await exported({ env: { TGA_TEST_OWN_TOKEN: "own" } });
+		expect(added).toMatch(/^declare -x TGA_TEST_OWN_TOKEN="own"\r?$/m);
+		expect(added).toMatch(/^declare -x TGA_TEST_PLAIN="visible"\r?$/m);
+		const only = await exported({ env: { TGA_TEST_ONLY: "1" }, inheritEnv: false });
+		expect(only).toMatch(/^declare -x TGA_TEST_ONLY="1"\r?$/m);
+		expect(only).not.toContain("TGA_TEST_PLAIN");
 	}, 20_000);
 });
 
