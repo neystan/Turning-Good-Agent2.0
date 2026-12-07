@@ -4,10 +4,14 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
 import { type Conversation, createRegistry, Harness, type ModelRef, type Report } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { CodingTools } from "@earendil-works/pi-durable/tools";
+import { workspaceEnv } from "./execution-env.ts";
+import { TgaExtension } from "./extension.ts";
 
 /**
  * 打开数据目录下的 tga.db 和 Harness，然后调用 resume()：上次没做完的工作（比如没答完的回答）从这里接着做。
- * Harness 不装扩展，所以模型没有任何工具。设置全部用 pi-durable 的默认值。
+ * 注册表依次装上 pi 的 CodingTools（读、写、编辑、bash）和 TGA 扩展（改装其中三个）。对话不另外选择扩展，
+ * 所以所有对话都用这两个，包括装上之前建的。工具的执行环境由 workspaceEnv() 按对话建。其余设置用 pi-durable 的默认值。
  * models 是函数：Harness 每次用到模型时调用它取当前的 Models，换了模型配置不用重新打开 Harness。
  * onReport 收到 pi-durable 的后台报告：任务出错、存储出错等，这些问题不会出现在任何请求的回应里。
  */
@@ -16,10 +20,17 @@ export async function openHarness(
 	models: () => Models,
 	onReport: (report: Report) => void,
 ): Promise<Harness> {
+	const registry = createRegistry();
+	registry.install(CodingTools);
+	registry.install(TgaExtension);
 	const storage = await openNodeSqliteStorage(join(dataDir, "tga.db"));
 	let harness: Harness;
 	try {
-		harness = await Harness.open(storage, { models, registry: createRegistry(), onReport }, BACKGROUND_CONTEXT);
+		harness = await Harness.open(
+			storage,
+			{ models, registry, env: workspaceEnv(dataDir), onReport },
+			BACKGROUND_CONTEXT,
+		);
 	} catch (error) {
 		// Harness.open 在有些失败路径上不会关闭存储；存储的 close 可以重复调用，这里总是关一次。
 		await storage.close(BACKGROUND_CONTEXT);

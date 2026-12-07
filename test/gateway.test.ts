@@ -138,6 +138,7 @@ describe("协议", () => {
 		const page = first.value as { items: { kind: string }[]; next?: Record<string, unknown> };
 		expect(page.items.map((entry) => entry.kind)).toEqual(["pi.user"]);
 		expect(page.next).toBeDefined();
+		// 下一页接着上一页：第一次请求前，pi-durable 在用户消息后面写了一条带工具清单的 pi.system。
 		const second = await client.request({
 			type: "entries",
 			conversationId: 1,
@@ -146,7 +147,7 @@ describe("协议", () => {
 			cursor: page.next,
 		});
 		expect((second as { value: { items: { kind: string }[] } }).value.items.map((entry) => entry.kind)).toEqual([
-			"pi.assistant",
+			"pi.system",
 		]);
 
 		const bad = await client.request({

@@ -34,10 +34,19 @@ export function answers(view: ConversationView | undefined): { text: string; sto
 	});
 }
 
-/** pi.live 文档：正在进行的 run 和正在生成的回答。 */
+/** 工具调用的结果：工具名、是否出错和文字，按顺序。 */
+export function toolResults(view: ConversationView | undefined): { name: string; isError: boolean; text: string }[] {
+	return entriesOf(view, "pi.tool-result").map((entry) => {
+		const message = entry.model?.[0] as unknown as MessageJson & { toolName: string; isError: boolean };
+		return { name: message.toolName, isError: message.isError, text: messageText(message) };
+	});
+}
+
+/** pi.live 文档：正在进行的 run、正在生成的回答，以及这一轮的工具调用（按调用顺序）。 */
 export function live(view: ConversationView | undefined): {
 	run?: { taskId: number; inputs: number[] };
 	generation?: { message?: MessageJson };
+	tools?: { callId: string; name: string; status: "pending" | "running" | "done"; output?: string }[];
 } {
 	return (view?.docs["pi.live"] ?? {}) as ReturnType<typeof live>;
 }

@@ -1,0 +1,238 @@
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { createBashTool } from "@earendil-works/pi-durable/tools";
+import { describe, expect, it, onTestFinished } from "vitest";
+import type { Result } from "../src/protocol/messages.ts";
+import { TgaExtension } from "../src/server/extension.ts";
+import type { TestClient } from "./fixtures/test-client.ts";
+import { startTestServer } from "./fixtures/test-server.ts";
+import { answers, isIdle, live, toolResults } from "./fixtures/view.ts";
+
+/** 回应成功时的 value；失败时抛出，带上错误码和原因。 */
+function okValue<T>(result: Result): T {
+	if (!result.ok) throw new Error(`请求失败：${result.error.code} ${result.error.message}`);
+	return result.value as T;
+}
+
+/** 假模型的一次回答：按给出的顺序调用这些工具。 */
+function callTools(...calls: [name: string, args: Parameters<typeof fauxToolCall>[1]][]) {
+	return fauxAssistantMessage(
+		calls.map(([name, args]) => fauxToolCall(name, args)),
+		{ stopReason: "toolUse" },
+	);
+}
+
+/** 开始看一个对话。 */
+async function watch(client: TestClient, conversationId: number): Promise<void> {
+	okValue(await client.request({ type: "watch", conversationId }));
+}
+
+let nextRequest = 0;
+
+/** 在一个已经在看的对话里发一条消息。 */
+async function submit(client: TestClient, conversationId: number, text: string): Promise<void> {
+	nextRequest++;
+	okValue(await client.request({ type: "submit", conversationId, requestId: `r-${nextRequest}`, text }));
+}
+
+/** 等到对话空闲，并且最后一条回答是 text。 */
+function waitForFinal(client: TestClient, conversationId: number, text: string): Promise<true> {
+	return client.waitFor(() => {
+		const view = client.views.get(conversationId);
+		return isIdle(view) && answers(view).at(-1)?.text === text ? true : undefined;
+	});
+}
+
+describe("工作文件夹", () => {
+	it("建对话时还没有文件夹，第一次请求后就有了；读、写、编辑和 bash 都在对话自己的工作文件夹里", async () => {
+		const { faux, connect, dataDir } = await startTestServer();
+		const client = await connect();
+		const other = okValue<{ conversationId: number }>(
+			await client.request({ type: "create", modelFrom: 1 }),
+		).conversationId;
+		await watch(client, 1);
+		await watch(client, other);
+		const first = join(dataDir, "workspace", "1");
+		const second = join(dataDir, "workspace", String(other));
+		expect(existsSync(first)).toBe(false);
+		expect(existsSync(second)).toBe(false);
+
+		faux.setResponses([
+			fauxAssistantMessage("你好"),
+			callTools(["write", { path: "notes/hello.txt", content: "你好" }]),
+			callTools(["edit", { path: "notes/hello.txt", edits: [{ oldText: "你好", newText: "你好，世界" }] }]),
+			callTools(["read", { path: "notes/hello.txt" }]),
+			callTools(["bash", { command: "cat notes/hello.txt" }]),
+			fauxAssistantMessage("第一个对话做完了"),
+			callTools(["write", { path: "hello.txt", content: "第二个对话" }]),
+			fauxAssistantMessage("第二个对话做完了"),
+		]);
+		// 不调用工具的请求也会建文件夹：pi-durable 每次准备请求时都建一次执行环境。所以 A-4 之前建的对话也一样。
+		await submit(client, 1, "你好");
+		await waitForFinal(client, 1, "你好");
+		expect(existsSync(first)).toBe(true);
+		expect(existsSync(second)).toBe(false);
+
+		await submit(client, 1, "在工作文件夹里读写文件");
+		await waitForFinal(client, 1, "第一个对话做完了");
+		expect(await readFile(join(first, "notes", "hello.txt"), "utf8")).toBe("你好，世界");
+		const results = toolResults(client.views.get(1));
+		expect(results.map((result) => [result.name, result.isError])).toEqual([
+			["write", false],
+			["edit", false],
+			["read", false],
+			["bash", false],
+		]);
+		// 读和 bash 用同一个相对路径找到了这个文件：bash 的当前目录就是工作文件夹。
+		expect(results[2]!.text).toContain("你好，世界");
+		expect(results[3]!.text).toContain("你好，世界");
+
+		await submit(client, other, "在第二个对话里写文件");
+		await waitForFinal(client, other, "第二个对话做完了");
+		expect(await readFile(join(second, "hello.txt"), "utf8")).toBe("第二个对话");
+		expect(existsSync(join(first, "hello.txt"))).toBe(false);
+	}, 30_000);
+});
+
+describe("环境变量", () => {
+	it("bash 里看不到名字带 KEY、TOKEN、SECRET、PASSWORD 的变量（不分大小写），其他变量照常可用", async () => {
+		// 虚构的变量，只在这个测试里设。后端和测试在同一个进程里，后端的环境变量里也有它们。
+		const fake = {
+			TGA_TEST_API_KEY: "fake",
+			Tga_Test_Token: "fake",
+			TGA_TEST_SECRET_X: "fake",
+			tga_test_password: "fake",
+			TGA_TEST_PLAIN: "visible",
+		};
+		Object.assign(process.env, fake);
+		onTestFinished(() => {
+			for (const name of Object.keys(fake)) delete process.env[name];
+		});
+		const { faux, connect } = await startTestServer();
+		// 用 bash 内置的 export -p 列出变量，不用 env：PATH 里可能有同名的脚本挡住它（比如 uv 放在 ~/.local/bin 里的 env）。
+		faux.setResponses([callTools(["bash", { command: "export -p" }]), fauxAssistantMessage("看完了")]);
+		const client = await connect();
+		await watch(client, 1);
+		await submit(client, 1, "列出环境变量");
+		await waitForFinal(client, 1, "看完了");
+
+		const [result] = toolResults(client.views.get(1));
+		expect(result!.isError).toBe(false);
+		expect(result!.text).toMatch(/^declare -x TGA_TEST_PLAIN="visible"\r?$/m);
+		expect(result!.text).toMatch(/^declare -x PATH=/m);
+		expect(result!.text.toLowerCase()).not.toMatch(/tga_test_(api_key|token|secret_x|password)/);
+		// 过滤的是交给命令的副本，后端自己的环境变量不变。
+		expect(process.env.TGA_TEST_API_KEY).toBe("fake");
+	}, 20_000);
+});
+
+describe("执行顺序", () => {
+	it("同一轮里有 bash 时按模型给出的顺序一个一个执行，后面的读也要等", async () => {
+		const { faux, connect } = await startTestServer();
+		// 同时执行的话，读会在 bash 写好文件之前执行，找不到文件。
+		faux.setResponses([
+			callTools(["bash", { command: "sleep 1 && echo hello > a.txt" }], ["read", { path: "a.txt" }]),
+			fauxAssistantMessage("按顺序做完了"),
+		]);
+		const client = await connect();
+		await watch(client, 1);
+		// 记下这一轮调用的状态变化。
+		const states = new Set<string>();
+		const done = client.waitFor(() => {
+			const view = client.views.get(1);
+			const tools = live(view).tools;
+			if (tools !== undefined) states.add(tools.map((tool) => `${tool.name}:${tool.status}`).join(" "));
+			return isIdle(view) && answers(view).at(-1)?.text === "按顺序做完了" ? true : undefined;
+		});
+		await submit(client, 1, "先运行命令再读文件");
+		await done;
+
+		expect(states).toContain("bash:running read:pending");
+		const results = toolResults(client.views.get(1));
+		expect(results.map((result) => [result.name, result.isError])).toEqual([
+			["bash", false],
+			["read", false],
+		]);
+		expect(results[1]!.text).toContain("hello");
+	}, 20_000);
+
+	it("写、编辑、bash 标成按顺序执行，读保持 pi 的默认（只有读的一轮同时执行）", async () => {
+		const { server } = await startTestServer();
+		const agent = await server.root.agent(BACKGROUND_CONTEXT);
+		const modes = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.executionMode ?? "默认"]));
+		expect(modes).toEqual({ read: "默认", write: "sequential", edit: "sequential", bash: "sequential" });
+	});
+});
+
+describe("bash 的超时", () => {
+	it("改装后的 bash：没给超时按 120 秒，超过 600 秒按 600 秒；说明写明默认值和上限", async () => {
+		const wrap = TgaExtension.wraps?.find((item) => "tool" in item && item.tool === "bash");
+		if (wrap === undefined || !("tool" in wrap)) throw new Error("TGA 扩展没有改装 bash");
+		// 用一个只记下超时的 bash 代替 pi 的 bash，看改装后交给它的值。
+		const timeouts: unknown[] = [];
+		const recorder: ToolRegistration = {
+			...createBashTool(),
+			execute: async (args) => {
+				timeouts.push((args as { timeout?: number }).timeout);
+				return { output: [] };
+			},
+		};
+		const bash = wrap.wrap(recorder);
+		for (const timeout of [undefined, 30, 600, 900]) {
+			await bash.execute({ command: "true", timeout }, undefined as never, BACKGROUND_CONTEXT);
+		}
+		expect(timeouts).toEqual([120, 30, 600, 600]);
+		expect(bash.description).toContain("time out after 120 seconds by default and 600 seconds at most");
+		expect(bash.description).not.toContain("Optionally provide a timeout");
+		expect(JSON.stringify(bash.parameters)).toContain("default 120, maximum 600");
+	});
+
+	it("命令超时后被结束，模型得到出错结果", async () => {
+		const { faux, connect, dataDir } = await startTestServer();
+		faux.setResponses([
+			callTools(["bash", { command: "sleep 2 && echo late > late.txt", timeout: 1 }]),
+			fauxAssistantMessage("超时了"),
+		]);
+		const client = await connect();
+		await watch(client, 1);
+		await submit(client, 1, "运行一个会超时的命令");
+		await waitForFinal(client, 1, "超时了");
+
+		const [result] = toolResults(client.views.get(1));
+		expect(result).toMatchObject({ name: "bash", isError: true });
+		expect(result!.text).toContain("Command timed out after 1 seconds");
+		// 命令要是还在运行，开始 2 秒后会写出 late.txt。
+		await sleep(2_500);
+		expect(existsSync(join(dataDir, "workspace", "1", "late.txt"))).toBe(false);
+	}, 20_000);
+});
+
+describe("中止", () => {
+	it("中止回答时，正在执行的 bash 命令被结束", async () => {
+		const { faux, connect, dataDir } = await startTestServer();
+		faux.setResponses([
+			callTools(["bash", { command: "echo started && sleep 2 && echo late > late.txt" }]),
+			fauxAssistantMessage("不会用到"),
+		]);
+		const client = await connect();
+		await watch(client, 1);
+		await submit(client, 1, "运行一个长命令");
+		// 等命令真的开始运行（已经有输出），再中止。
+		await client.waitFor(() =>
+			live(client.views.get(1)).tools?.[0]?.output?.includes("started") ? true : undefined,
+		);
+		okValue(await client.request({ type: "abort", conversationId: 1 }));
+		await client.waitFor(() => (isIdle(client.views.get(1)) ? true : undefined));
+
+		const [result] = toolResults(client.views.get(1));
+		expect(result).toMatchObject({ name: "bash", isError: true });
+		// 命令要是还在运行，开始 2 秒后会写出 late.txt。
+		await sleep(2_500);
+		expect(existsSync(join(dataDir, "workspace", "1", "late.txt"))).toBe(false);
+	}, 20_000);
+});

@@ -75,7 +75,7 @@ export function entryView(entry: EntryRecord): Component {
 		case "pi.reset":
 			return note("开始了新的上下文");
 		default:
-			// 目前没有工具，正常不会出现别的种类。
+			// 工具结果（pi.tool-result）等其他种类，只显示种类名。
 			return note(entry.kind);
 	}
 }

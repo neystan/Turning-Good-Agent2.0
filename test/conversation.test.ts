@@ -27,6 +27,13 @@ function waitForAnswers(client: TestClient, count: number): Promise<true> {
 	});
 }
 
+/** 发给模型的对话内容：用户消息和回答的角色、文字。系统消息（工具清单、系统提示）另有测试，这里不比较。 */
+function dialogue(messages: readonly ModelMessage[]): [string, string][] {
+	return messages
+		.filter((message) => message.role !== "system")
+		.map((message) => [message.role, messageText(message)]);
+}
+
 /** 发给模型的一次请求是不是 pi-durable 的压缩摘要请求。 */
 function isSummaryRequest(messages: readonly ModelMessage[]): boolean {
 	const first = messages[0];
@@ -66,7 +73,7 @@ describe("连续对话", () => {
 
 		await submit(client, "r-2", "第二个问题");
 		await waitForAnswers(client, 2);
-		expect(secondRequest.map((message) => [message.role, messageText(message)])).toEqual([
+		expect(dialogue(secondRequest)).toEqual([
 			["user", "第一个问题"],
 			["assistant", first],
 			["user", "第二个问题"],
@@ -101,7 +108,7 @@ describe("去重", () => {
 });
 
 describe("忙时与中止", () => {
-	// 目前没有工具，回答结束是唯一的衔接点。pi-durable 在这里先结算当前 run 的输入，再用排队的消息开始下一个 run，
+	// 这里的回答不调用工具，回答结束是唯一的衔接点。pi-durable 在这里先结算当前 run 的输入，再用排队的消息开始下一个 run，
 	// 两件事在同一次提交里完成，所以对话中间不会空闲（pi-durable 规范 spec.md 的 final boundary）。
 	it("回答过程中再发一条：先进收件箱，当前回答结束后紧接着得到回答，中间对话不空闲", async () => {
 		const { faux, connect } = await startTestServer({ tokensPerSecond: 100 });
@@ -140,7 +147,7 @@ describe("忙时与中止", () => {
 		expect(runInputs).toEqual([JSON.stringify([a]), JSON.stringify([b])]);
 		expect(idleBetween).toBe(false);
 		expect(answers(rootView(client)).map((answer) => answer.text)).toEqual([first, "这是第二条消息的回答"]);
-		expect(secondRequest.map((message) => [message.role, messageText(message)])).toEqual([
+		expect(dialogue(secondRequest)).toEqual([
 			["user", "第一条消息"],
 			["assistant", first],
 			["user", "第二条消息"],
