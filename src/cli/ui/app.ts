@@ -1,6 +1,6 @@
 // tga cli 的界面：pi-tui 的主屏模式，保留终端原有的滚动记录。
-// 从上到下依次是对话内容、正在生成的回答、排队和待发的消息、状态栏、输入框（/list 时换成对话列表，/model 时换成模型列表）。
-// 只通过 Connection 拿数据、发请求。
+// 从上到下依次是对话内容、正在生成的回答、排队和待发的消息、状态栏、输入框
+// （/list 时换成对话列表，/model 时换成模型列表，/model add 时换成添加框）。只通过 Connection 拿数据、发请求。
 import type { TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
 import {
 	type Component,
@@ -16,13 +16,15 @@ import {
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import { commandAutocomplete, parseCommand } from "../commands.ts";
-import type { Connection, ConnectionState } from "../connection.ts";
+import type { Connection, ConnectionState, NewProvider } from "../connection.ts";
+import { AddProviderBox } from "./add-provider.ts";
 import {
 	AnswerView,
 	conversationItem,
 	currentModel,
 	EDITOR_THEME,
 	entryView,
+	type Hint,
 	liveAnswer,
 	modelItem,
 	problemsText,
@@ -85,7 +87,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	const status = new Text("", 0, 0);
 	const editor = new Editor(tui, EDITOR_THEME);
 	editor.setAutocompleteProvider(commandAutocomplete());
-	/** 最下面一块：平时是输入框，/list、/model 时换成列表。 */
+	/** 最下面一块：平时是输入框，/list、/model 时换成列表，/model add 时换成添加框。 */
 	const bottom = new Container();
 	bottom.addChild(editor);
 	for (const component of [transcript, new Spaced(live), new Spaced(queue), new Spaced(status), bottom]) {
@@ -96,13 +98,13 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	const shown = new Map<number, Component>();
 	let shownItems: readonly TranscriptItem[] | undefined;
 	let shownConversation: number | undefined;
-	/** 打开着的对话列表或模型列表；没打开时为 undefined。 */
-	let list: SelectList | undefined;
+	/** 最下面一块里换掉输入框的东西：对话列表、模型列表或添加框；没打开时为 undefined。 */
+	let panel: Component | undefined;
 	/**
-	 * 界面自己的提示（比如命令的用法、models.json 的问题），显示在状态栏的失败原因那一行，盖住连接层的失败原因；
-	 * 下次提交或关掉列表时清除。
+	 * 界面自己的提示（比如命令的用法、models.json 的问题、添加成功），显示在状态栏的失败原因那一行，
+	 * 盖住连接层的失败原因；下次提交或关掉列表、添加框时清除。
 	 */
-	let hint: string | undefined;
+	let hint: Hint | undefined;
 
 	/** 对话内容变了时，按 items 的顺序重新排列条目组件。缺口很快会补齐，"更早的历史"目前不提供，两者都不显示。 */
 	function showTranscript(state: ConnectionState): void {
@@ -130,7 +132,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		showTranscript(state);
 		live.update(liveAnswer(state));
 		queue.setText(queueText(state));
-		status.setText(statusText(hint === undefined ? state : { ...state, error: hint }));
+		status.setText(statusText(state, hint));
 		tui.requestRender();
 	}
 
@@ -146,7 +148,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	 */
 	async function openList(): Promise<void> {
 		const items = await connection.list();
-		if (items === undefined || list !== undefined) return;
+		if (items === undefined || panel !== undefined) return;
 		const current = connection.state.conversationId;
 		const now = Date.now();
 		const selected = items.findIndex((item) => item.conversationId === current);
@@ -164,11 +166,11 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	 */
 	async function openModelList(): Promise<void> {
 		const result = await connection.models();
-		if (result === undefined || list !== undefined) return;
+		if (result === undefined || panel !== undefined) return;
 		const { items, problems } = result;
 		if (items.length === 0) {
 			// 运行中改过的 models.json 里，厂商可能都没有对话模型（比如只有 typesafe）。不打开空列表。
-			hint = NO_MODELS_TEXT;
+			hint = { text: NO_MODELS_TEXT, tone: "error" };
 		} else {
 			const current = currentModel(connection.state);
 			const selected = items.findIndex((model) => sameModel(model, current));
@@ -184,8 +186,35 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 					}
 				},
 			);
-			if (problems !== undefined) hint = problemsText(problems);
+			if (problems !== undefined) hint = { text: problemsText(problems), tone: "error" };
 		}
+		update(connection.state);
+	}
+
+	/** /model add：没连上时提示；连着时在输入框的位置打开添加框。填好后关掉添加框，再发出添加请求。 */
+	function openAddBox(): void {
+		if (connection.state.status !== "connected") {
+			hint = { text: "没有连上后端，无法添加厂商", tone: "error" };
+			return;
+		}
+		const box = new AddProviderBox({
+			resolve: (baseUrl) => connection.resolveProvider(baseUrl),
+			submit(entry) {
+				closePanel();
+				void addProvider(entry);
+			},
+			cancel: closePanel,
+			changed: () => tui.requestRender(),
+		});
+		showPanel(box);
+	}
+
+	/** 发出添加请求：成功时用灰色提示添加或更新了哪个厂商；失败时原因由连接显示在状态栏。不自动换模型。 */
+	async function addProvider(entry: NewProvider): Promise<void> {
+		const result = await connection.addProvider(entry);
+		if (result === undefined) return;
+		const done = result.created ? "已添加" : "已更新";
+		hint = { text: `${done}厂商 ${result.provider}，用 /model 切换`, tone: "notice" };
 		update(connection.state);
 	}
 
@@ -205,20 +234,25 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		});
 		opened.setSelectedIndex(selected);
 		opened.onSelect = (item) => {
-			closeList();
+			closePanel();
 			onSelect(item);
 		};
-		opened.onCancel = closeList;
-		list = opened;
+		opened.onCancel = closePanel;
+		showPanel(opened);
+	}
+
+	/** 把 component 放进最下面一块，换掉输入框，按键交给它。 */
+	function showPanel(component: Component): void {
+		panel = component;
 		bottom.clear();
-		bottom.addChild(opened);
-		tui.setFocus(opened);
+		bottom.addChild(component);
+		tui.setFocus(component);
 		tui.requestRender();
 	}
 
-	/** 关掉列表，换回输入框；列表打开期间状态栏上的提示（models.json 的问题）一起清除。 */
-	function closeList(): void {
-		list = undefined;
+	/** 关掉列表或添加框，换回输入框；打开期间状态栏上的提示（比如 models.json 的问题）一起清除。 */
+	function closePanel(): void {
+		panel = undefined;
 		hint = undefined;
 		bottom.clear();
 		bottom.addChild(editor);
@@ -227,8 +261,8 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	}
 
 	const quit = Promise.withResolvers<void>();
-	// 按键先经过这里，再交给输入框或列表：Ctrl+C 退出，Esc 中止。
-	// 对话列表、模型列表或命令菜单打开时，Esc 交给它们，只关列表或菜单，不中止回答。
+	// 按键先经过这里，再交给输入框、列表或添加框：Ctrl+C 退出，Esc 中止。
+	// 列表、添加框或命令菜单打开时，Esc 交给它们，只关掉它们，不中止回答。
 	// 支持 Kitty 键盘协议的终端还会报告按键松开；pi-tui 只替输入框滤掉它，这里要自己跳过，免得一次按键算两次。
 	tui.addInputListener((data) => {
 		if (isKeyRelease(data)) return undefined;
@@ -236,7 +270,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 			quit.resolve();
 			return { consume: true };
 		}
-		if (matchesKey(data, Key.escape) && list === undefined && !editor.isShowingAutocomplete()) {
+		if (matchesKey(data, Key.escape) && panel === undefined && !editor.isShowingAutocomplete()) {
 			void connection.abort();
 			return { consume: true };
 		}
@@ -255,7 +289,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 				else restore(text);
 				break;
 			case "usage":
-				hint = command.usage;
+				hint = { text: command.usage, tone: "error" };
 				restore(text);
 				break;
 			case "new":
@@ -275,6 +309,11 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 				editor.addToHistory(text);
 				if (command.model === undefined) void openModelList();
 				else void connection.setModel(command.model);
+				break;
+			case "addProvider":
+				// 命令本身进历史；添加框里填的内容不进。
+				editor.addToHistory(text);
+				openAddBox();
 				break;
 		}
 		if (hint !== previousHint) update(connection.state);

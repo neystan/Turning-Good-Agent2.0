@@ -47,6 +47,7 @@
 | `src/cli/commands.ts` | 解析 `/model`、`/model 厂商/模型`、`/model add`；命令菜单加上 `/model` |
 | `src/cli/connection.ts` | 发四种新请求 |
 | `src/cli/ui/app.ts` | 在输入框的位置显示模型列表和添加框；灰色提示 |
+| `src/cli/ui/add-provider.ts`（新） | 添加框：依次填三项、显示填好的项；识别地址和添加交给 app.ts |
 | `src/cli/ui/render.ts` | 模型列表每行的文字；状态栏的灰色提示 |
 | `src/cli/cli.ts` | 帮助里加上 `/model` |
 
@@ -175,7 +176,8 @@ type ModelRef = { provider: string; modelId: string };
 - 前提：已连接，否则提示"没有连上后端，无法添加厂商"。
 - 在输入框的位置显示添加框，依次填三项。每项是一个单行输入框，回车进入下一项，空着回车不动；三项都去掉首尾空白。
   1. **接口地址**，例如 `https://api.deepseek.com`。回车后发 `resolveProvider`：
-     - 失败（地址不对、对应多个内置厂商、连接断开）：状态栏用红字显示原因，停在这一项，改了可以再回车；
+     - 失败（地址不对、对应多个内置厂商、连接断开）：状态栏用红字显示原因，停在这一项，改了可以再回车。认不出地址时直接显示后端的说明；断线时是"识别接口地址失败：连接断开"；
+     - 识别期间再按回车不重复发请求；识别期间按 Esc，结果回来也不管；
      - 成功：这一项显示成"接口地址：<地址>（内置厂商 deepseek）"或"接口地址：<地址>（自定义厂商 proxy.example.com）"。
   2. **密钥**：输入时明文显示。回车后，这一项只显示"密钥：已填写"。
   3. **模型 ID**：只有自定义厂商才有这一项。多个用空格分开，重复的只算一个。
@@ -233,7 +235,7 @@ type ModelRef = { provider: string; modelId: string };
 | 2 | 后端：`resolveProvider`、`addProvider` | 第 3、4、6、7 条的后端部分 | 用测试客户端能添加内置厂商和自定义厂商 |
 | 3 | CLI：命令解析，`/model` 的列表和直接切换，命令菜单和帮助 | 第 1、2、5 条（假终端） | 假终端里能列出模型、切换模型 |
 | 4 | CLI：`/model add` 的添加框，灰色提示 | 第 3、4、6 条（假终端） | 假终端里能添加厂商 |
-| 5 | 收尾 | 第 8 条（开发者手动）、第 9 条；更新 SPEC、ARCHITECTURE、STATUS；本文和本机的 `phase-a-3.html` 移到 `docs/phases/done/` | 第 11 节全部满足 |
+| 5 | 收尾 | 第 8 条（开发者手动）、第 9 条；对整个阶段的改动做一次改错检查（故意改错，看测试能不能发现）；更新 SPEC、ARCHITECTURE、STATUS；本文和本机的 `phase-a-3.html` 移到 `docs/phases/done/` | 第 11 节全部满足 |
 
 ## 11. 完成标准
 

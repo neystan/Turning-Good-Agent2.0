@@ -44,6 +44,15 @@ describe("解析斜杠命令", () => {
 		expect(parseCommand("/model\nlocal/m1")).toEqual(model("local", "m1"));
 	});
 
+	it("/model add 打开添加框；后面多写了字时给出用法；名叫 add 的厂商照常切换", () => {
+		expect(parseCommand("/model add")).toEqual({ kind: "addProvider" });
+		expect(parseCommand("  /model   add  ")).toEqual({ kind: "addProvider" });
+		const usage = { kind: "usage", usage: "用法：/model [厂商/模型]，或 /model add" };
+		expect(parseCommand("/model add 多余的字")).toEqual(usage);
+		expect(parseCommand("/model ADD")).toEqual(usage);
+		expect(parseCommand("/model add/m1")).toEqual({ kind: "model", model: { provider: "add", modelId: "m1" } });
+	});
+
 	it("命令名对、参数不对：给出用法", () => {
 		const usage = (kind: string) => ({ kind: "usage", usage: expect.stringContaining(`用法：/${kind}`) });
 		expect(parseCommand("/new 帮我写一首诗")).toEqual(usage("new"));

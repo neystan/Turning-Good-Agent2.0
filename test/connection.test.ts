@@ -25,7 +25,7 @@ import { type ChildServerOptions, killChild, spawnServer } from "./fixtures/chil
 import { fauxModels } from "./fixtures/faux-models.ts";
 import { startTcpProxy } from "./fixtures/tcp-proxy.ts";
 import { connect, type TestClient } from "./fixtures/test-client.ts";
-import { startTestServer } from "./fixtures/test-server.ts";
+import { startFileServer, startTestServer } from "./fixtures/test-server.ts";
 import { answers, flatten, isIdle, liveText, userTexts } from "./fixtures/view.ts";
 
 // 虚构的令牌。
@@ -901,6 +901,91 @@ describe("列出模型和换模型", () => {
 		backend.sockets[1]?.terminate();
 		await setting;
 		expect(probe.connection.state.error).toBe("切换模型失败：连接断开，不确定是否已经切换，重连后看状态栏");
+	});
+});
+
+describe("识别接口地址和添加厂商", () => {
+	// 虚构的地址和密钥；这些测试不请求模型。
+	const KEY = "test-key-connection-add";
+	const proxy = { baseUrl: "https://proxy.example.com/v1", apiKey: KEY, models: [{ id: "model-a" }] };
+
+	it("识别地址：认得出时返回厂商并清除失败原因，认不出时直接显示后端的说明；用假模型的后端不能添加", async () => {
+		const { server } = await startTestServer();
+		const probe = openProbe({ url: urlOf(server.port), token: server.token, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		expect(await probe.connection.resolveProvider("ftp://example.com")).toBeUndefined();
+		expect(probe.connection.state.error).toBe("接口地址要以 http:// 或 https:// 开头");
+		expect(await probe.connection.resolveProvider("https://api.deepseek.com/v1")).toEqual({
+			provider: "deepseek",
+			builtin: true,
+		});
+		expect(probe.connection.state.error).toBeUndefined();
+
+		expect(await probe.connection.addProvider({ baseUrl: "https://api.deepseek.com", apiKey: KEY })).toBeUndefined();
+		expect(probe.connection.state.error).toBe("添加厂商失败：这个后端用的是固定的模型，不能添加厂商");
+	});
+
+	it("添加厂商：成功时返回厂商和是不是新加的；models.json 写错时失败并列出问题；密钥不出现在任何状态里", async () => {
+		const file = await startFileServer({ providers: { "my-proxy": proxy } });
+		const probe = openProbe({ url: urlOf(file.server.port), token: file.server.token, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		const builtin = { baseUrl: "https://api.deepseek.com", apiKey: KEY };
+		expect(await probe.connection.addProvider(builtin)).toEqual({ provider: "deepseek", created: true });
+		expect(await probe.connection.addProvider(builtin)).toEqual({ provider: "deepseek", created: false });
+		expect(probe.connection.state.error).toBeUndefined();
+
+		await file.writeModels({ providers: { "my-proxy": { ...proxy, api: "anthropic-messages" } } });
+		const custom = { baseUrl: "https://other.example.com", apiKey: KEY, modelIds: ["m1"] };
+		expect(await probe.connection.addProvider(custom)).toBeUndefined();
+		expect(probe.connection.state.error).toBe(
+			"添加厂商失败：models.json 有问题，先改好再添加：\n  /providers/my-proxy/api：取值不对",
+		);
+		expect(JSON.stringify(probe.history)).not.toContain(KEY);
+	});
+
+	it("没连上时不能识别地址，也不能添加", async () => {
+		const probe = openProbe({ url: urlOf(await freePort()), token: TOKEN, conversationId: 1 });
+		expect(await probe.connection.resolveProvider("https://api.deepseek.com")).toBeUndefined();
+		expect(probe.connection.state.error).toBe("没有连上后端，无法添加厂商");
+		expect(await probe.connection.addProvider({ baseUrl: "https://api.deepseek.com", apiKey: KEY })).toBeUndefined();
+		expect(probe.connection.state.error).toBe("没有连上后端，无法添加厂商");
+	});
+
+	it("后端回别的错、没收到回应就断线：提示原因；添加时说不确定是否已经保存（简易后端）", async () => {
+		/** resolveProvider 和 addProvider 的回应；undefined 时一直不回。 */
+		let reply: FakeReply | undefined;
+		const requests: Request["type"][] = [];
+		const backend = await startFakeBackend((request) => {
+			requests.push(request.type);
+			if (request.type !== "resolveProvider" && request.type !== "addProvider") return { ok: true, value: null };
+			return reply ?? new Promise<FakeReply>(() => {});
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		reply = { ok: false, error: { code: "internal", message: "后端内部错误" } };
+		expect(await probe.connection.resolveProvider("https://api.deepseek.com")).toBeUndefined();
+		expect(probe.connection.state.error).toBe("识别接口地址失败：后端内部错误");
+
+		reply = undefined;
+		const resolving = probe.connection.resolveProvider("https://api.deepseek.com");
+		await vi.waitFor(() => expect(requests.at(-1)).toBe("resolveProvider"));
+		backend.sockets[0]?.terminate();
+		expect(await resolving).toBeUndefined();
+		expect(probe.connection.state.error).toBe("识别接口地址失败：连接断开");
+
+		await probe.waitFor(statusIs("connected"));
+		const adding = probe.connection.addProvider({ baseUrl: "https://api.deepseek.com", apiKey: KEY });
+		await vi.waitFor(() => expect(requests.at(-1)).toBe("addProvider"));
+		backend.sockets[1]?.terminate();
+		expect(await adding).toBeUndefined();
+		expect(probe.connection.state.error).toBe("添加厂商失败：连接断开，不确定是否已经保存，用 /model 看看");
+		// 不重发：重连以后后端没有收到第二次添加。
+		await probe.waitFor(statusIs("connected"));
+		await realSleep(300);
+		expect(requests.filter((type) => type === "addProvider")).toHaveLength(1);
 	});
 });
 

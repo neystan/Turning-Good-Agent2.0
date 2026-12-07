@@ -1,8 +1,9 @@
+import { readFile } from "node:fs/promises";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { ConversationRecord, EntryRecord, TranscriptView } from "@earendil-works/pi-durable";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { type Connection, type ConnectionState, openConnection } from "../src/cli/connection.ts";
+import { type Connection, type ConnectionState, type NewProvider, openConnection } from "../src/cli/connection.ts";
 import { type App, startApp } from "../src/cli/ui/app.ts";
 import type { ConversationSummary, ModelRef, ResultValue } from "../src/protocol/messages.ts";
 import { FakeTerminal } from "./fixtures/fake-terminal.ts";
@@ -77,6 +78,15 @@ function fakeConnection(state: ConnectionState) {
 		switchTo: vi.fn(async (_conversationId: number) => {}),
 		models: vi.fn(async (): Promise<ResultValue["models"] | undefined> => ({ items: [] })),
 		setModel: vi.fn(async (_model: ModelRef) => {}),
+		resolveProvider: vi.fn(
+			async (_baseUrl: string): Promise<ResultValue["resolveProvider"] | undefined> => undefined,
+		),
+		addProvider: vi.fn(
+			async (_entry: NewProvider): Promise<ResultValue["addProvider"] | undefined> => ({
+				provider: "deepseek",
+				created: true,
+			}),
+		),
 		close: vi.fn(async () => {}),
 	} satisfies Connection;
 }
@@ -221,7 +231,7 @@ describe("斜杠命令和对话列表", () => {
 		await vi.waitFor(() => expect(screen(terminal)).toContain("新建对话"));
 		expect(screen(terminal)).toContain("列出对话，选一个切换过去");
 		expect(screen(terminal)).toContain("[编号] — 切换到这个编号的对话；不带编号时同 /list");
-		expect(screen(terminal)).toContain("[厂商/模型] — 切换模型");
+		expect(screen(terminal)).toContain("[厂商/模型] — 切换模型；/model add 添加厂商");
 		// 菜单打开时选中第一项，回车补全成 /new 并执行。
 		terminal.type(KEY.enter);
 		expect(connection.create).toHaveBeenCalledTimes(1);
@@ -563,7 +573,7 @@ describe("模型列表和换模型", () => {
 
 		terminal.type("/model deepseek");
 		terminal.type(KEY.enter);
-		await vi.waitFor(() => expect(screen(terminal)).toContain("用法：/model [厂商/模型]"));
+		await vi.waitFor(() => expect(screen(terminal)).toContain("用法：/model [厂商/模型]，或 /model add"));
 		expect(connection.setModel).toHaveBeenCalledTimes(2);
 		expect(connection.send).not.toHaveBeenCalled();
 	});
@@ -646,5 +656,201 @@ describe("模型列表和换模型", () => {
 		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("已连接 · #1 · 空闲 · my-proxy/model-b"), {
 			timeout: 10_000,
 		});
+	});
+});
+
+describe("添加厂商（/model add）", () => {
+	/**
+	 * 在输入框里提交 command（默认 /model add），等到添加框的第一项出现。先等输入框画出这条命令再回车：
+	 * pi-tui 异步重画、只写变了的行，连着按键时中间的画面不会画出来；重新打开的添加框和上次画出的一样时，什么都不写。
+	 */
+	async function openAddBox(terminal: FakeTerminal, command = "/model add"): Promise<void> {
+		let mark = terminal.output.length;
+		terminal.type(command);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("/model add"));
+		mark = terminal.output.length;
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("接口地址："));
+	}
+
+	it("内置厂商：依次填接口地址和密钥，填好后关掉添加框、发出添加请求，状态栏用灰色提示；不自动换模型", async () => {
+		const { terminal, connection } = open(FULL);
+		connection.resolveProvider.mockResolvedValue({ provider: "deepseek", builtin: true });
+		await openAddBox(terminal);
+		expect(screen(terminal)).toContain("添加厂商：回车填下一项，Esc 取消");
+		expect(screen(terminal)).toContain("例如 https://api.deepseek.com");
+
+		// 首尾空白去掉；认出是内置厂商后，这一项写明厂商，接着填密钥。
+		terminal.type("  https://api.deepseek.com  ");
+		terminal.type(KEY.enter);
+		expect(connection.resolveProvider).toHaveBeenCalledWith("https://api.deepseek.com");
+		await vi.waitFor(() =>
+			expect(screen(terminal)).toContain("接口地址：https://api.deepseek.com（内置厂商 deepseek）"),
+		);
+		terminal.type("test-key-app-1");
+		terminal.type(KEY.enter);
+		expect(connection.addProvider).toHaveBeenCalledWith({
+			baseUrl: "https://api.deepseek.com",
+			apiKey: "test-key-app-1",
+		});
+		// 灰色是调色板的 8 号色。
+		await vi.waitFor(() => expect(terminal.output).toContain("\x1b[38;5;8m已添加厂商 deepseek，用 /model 切换"));
+		expect(connection.setModel).not.toHaveBeenCalled();
+
+		// 添加框关了，输入框回来。历史里最近的是 /model add 这条命令，不是填的地址或密钥：↑ 翻出来回车，又打开添加框。
+		await openAddBox(terminal, KEY.up);
+		expect(connection.send).not.toHaveBeenCalled();
+	});
+
+	it("自定义厂商：还要填模型 ID，多个用空格分开、重复的只算一个；密钥回车后只显示已填写；厂商原来就有时提示已更新", async () => {
+		const { terminal, connection } = open(FULL);
+		connection.resolveProvider.mockResolvedValue({ provider: "proxy.example.com", builtin: false });
+		connection.addProvider.mockResolvedValue({ provider: "proxy.example.com", created: false });
+		await openAddBox(terminal);
+		terminal.type("https://proxy.example.com/v1");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() =>
+			expect(screen(terminal)).toContain("接口地址：https://proxy.example.com/v1（自定义厂商 proxy.example.com）"),
+		);
+
+		// 输入时明文显示；回车后那一行换成"已填写"，后面重画的内容里不再有密钥。
+		terminal.type("test-key-app-2");
+		await vi.waitFor(() => expect(screen(terminal)).toContain("密钥：test-key-app-2"));
+		const mark = terminal.output.length;
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("模型 ID：多个用空格分开"));
+		expect(screen(terminal, mark)).toContain("密钥：已填写");
+		expect(screen(terminal, mark)).not.toContain("test-key-app-2");
+
+		terminal.type(" m1  m2 m1 ");
+		terminal.type(KEY.enter);
+		expect(connection.addProvider).toHaveBeenCalledWith({
+			baseUrl: "https://proxy.example.com/v1",
+			apiKey: "test-key-app-2",
+			modelIds: ["m1", "m2"],
+		});
+		await vi.waitFor(() => expect(screen(terminal)).toContain("已更新厂商 proxy.example.com，用 /model 切换"));
+	});
+
+	it("接口地址认不出时停在这一项，改了可以再回车；空着回车不动；识别期间再按回车不重复发请求", async () => {
+		const { terminal, connection } = open(FULL);
+		await openAddBox(terminal);
+		terminal.type(KEY.enter);
+		terminal.type("   ");
+		terminal.type(KEY.enter);
+		expect(connection.resolveProvider).not.toHaveBeenCalled();
+
+		// 认不出（原因由连接显示在状态栏）：还在填接口地址。
+		terminal.type("ftp://x");
+		terminal.type(KEY.enter);
+		await connection.resolveProvider.mock.results[0]?.value;
+		expect(screen(terminal)).not.toContain("密钥：");
+
+		const pending = Promise.withResolvers<ResultValue["resolveProvider"] | undefined>();
+		connection.resolveProvider.mockReturnValueOnce(pending.promise);
+		for (let i = 0; i < "   ftp://x".length; i++) terminal.type(KEY.backspace);
+		terminal.type("https://api.deepseek.com");
+		terminal.type(KEY.enter);
+		terminal.type(KEY.enter);
+		expect(connection.resolveProvider).toHaveBeenCalledTimes(2);
+		expect(connection.resolveProvider).toHaveBeenLastCalledWith("https://api.deepseek.com");
+		pending.resolve({ provider: "deepseek", builtin: true });
+		await vi.waitFor(() => expect(screen(terminal)).toContain("（内置厂商 deepseek）"));
+	});
+
+	it("任何时候按 Esc 都关掉添加框，什么都不写；打开期间 Esc 不中止回答；识别期间按 Esc，结果回来也不管", async () => {
+		const { terminal, connection } = open(FULL);
+		await openAddBox(terminal);
+		terminal.type(KEY.esc);
+		expect(connection.abort).not.toHaveBeenCalled();
+		// 添加框关了：Esc 照常中止。
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(1);
+
+		// 填密钥时按 Esc。
+		connection.resolveProvider.mockResolvedValue({ provider: "deepseek", builtin: true });
+		await openAddBox(terminal);
+		terminal.type("https://api.deepseek.com");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("（内置厂商 deepseek）"));
+		terminal.type("test-key-app-3");
+		terminal.type(KEY.esc);
+
+		// 识别期间按 Esc：结果回来以后不显示，也不接着填。
+		const pending = Promise.withResolvers<ResultValue["resolveProvider"] | undefined>();
+		connection.resolveProvider.mockReturnValueOnce(pending.promise);
+		await openAddBox(terminal);
+		terminal.type("https://proxy.example.com");
+		terminal.type(KEY.enter);
+		terminal.type(KEY.esc);
+		const mark = terminal.output.length;
+		pending.resolve({ provider: "proxy.example.com", builtin: false });
+		await pending.promise;
+		terminal.type("你好");
+		terminal.type(KEY.enter);
+		expect(connection.send).toHaveBeenCalledWith("你好");
+		expect(screen(terminal, mark)).not.toContain("自定义厂商");
+		expect(connection.addProvider).not.toHaveBeenCalled();
+		expect(connection.abort).toHaveBeenCalledTimes(1);
+	});
+
+	it("没连上时不打开添加框，提示原因", async () => {
+		const { terminal, connection } = open(EMPTY);
+		terminal.type("/model add");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("没有连上后端，无法添加厂商"));
+		expect(screen(terminal)).not.toContain("接口地址：");
+		terminal.type("你好");
+		terminal.type(KEY.enter);
+		expect(connection.send).toHaveBeenCalledWith("你好");
+	});
+
+	it("接上读 models.json 的后端：添加内置厂商后 /model 里就有它的模型；文件写错时添加失败，列出问题，文件不变", async () => {
+		const file = await startFileServer({ providers: { "my-proxy": proxy("model-a") } });
+		const terminal = await openConnected(
+			file.server.port,
+			file.server.token,
+			"已连接 · #1 · 空闲 · my-proxy/model-a",
+		);
+
+		await openAddBox(terminal);
+		terminal.type("https://api.deepseek.com");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("（内置厂商 deepseek）"), { timeout: 10_000 });
+		terminal.type("test-key-app-4");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("已添加厂商 deepseek，用 /model 切换"), {
+			timeout: 10_000,
+		});
+		const saved = JSON.parse(await readFile(file.modelsPath, "utf8"));
+		expect(saved.providers.deepseek).toEqual({ apiKey: "test-key-app-4" });
+		// 状态栏的模型没变：不自动换。
+		expect(screen(terminal)).not.toContain("空闲 · deepseek/");
+
+		let mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("deepseek/deepseek-flash"), { timeout: 10_000 });
+		terminal.type(KEY.esc);
+
+		const broken = { providers: { "my-proxy": { ...proxy("model-a"), api: "anthropic-messages" } } };
+		await file.writeModels(broken);
+		const before = await readFile(file.modelsPath, "utf8");
+		await openAddBox(terminal);
+		terminal.type("https://proxy2.example.com/v1");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("（自定义厂商 proxy2.example.com）"), {
+			timeout: 10_000,
+		});
+		terminal.type("test-key-app-5");
+		terminal.type(KEY.enter);
+		mark = terminal.output.length;
+		terminal.type("m9");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("/providers/my-proxy/api：取值不对"), {
+			timeout: 10_000,
+		});
+		expect(screen(terminal, mark)).toContain("添加厂商失败：models.json 有问题，先改好再添加：");
+		expect(await readFile(file.modelsPath, "utf8")).toBe(before);
 	});
 });

@@ -2,13 +2,14 @@
 import { type AutocompleteProvider, CombinedAutocompleteProvider, type SlashCommand } from "@earendil-works/pi-tui";
 import type { ModelRef } from "../protocol/messages.ts";
 
-/** 解析的结果：普通消息、四个命令之一，或者命令名对、参数不对（附上用法）。 */
+/** 解析的结果：普通消息、四个命令之一（/model add 单算一种），或者命令名对、参数不对（附上用法）。 */
 export type Command =
 	| { readonly kind: "message" }
 	| { readonly kind: "new" }
 	| { readonly kind: "list" }
 	| { readonly kind: "switch"; readonly conversationId?: number }
 	| { readonly kind: "model"; readonly model?: ModelRef }
+	| { readonly kind: "addProvider" }
 	| { readonly kind: "usage"; readonly usage: string };
 
 /** 四个命令：名字（不带 /）、参数提示和说明。命令菜单按这个顺序列出。 */
@@ -16,7 +17,7 @@ const COMMANDS: readonly SlashCommand[] = [
 	{ name: "new", description: "新建对话" },
 	{ name: "list", description: "列出对话，选一个切换过去" },
 	{ name: "switch", argumentHint: "[编号]", description: "切换到这个编号的对话；不带编号时同 /list" },
-	{ name: "model", argumentHint: "[厂商/模型]", description: "切换模型" },
+	{ name: "model", argumentHint: "[厂商/模型]", description: "切换模型；/model add 添加厂商" },
 ];
 
 /** 参数不对时给出的用法。 */
@@ -24,7 +25,7 @@ const USAGE: Readonly<Record<"new" | "list" | "switch" | "model", string>> = {
 	new: "用法：/new（不带参数）",
 	list: "用法：/list（不带参数）",
 	switch: "用法：/switch [编号]，例如 /switch 41",
-	model: "用法：/model [厂商/模型]",
+	model: "用法：/model [厂商/模型]，或 /model add",
 };
 
 /**
@@ -50,6 +51,7 @@ export function parseCommand(text: string): Command {
 		}
 		case "model": {
 			if (args === "") return { kind: "model" };
+			if (args === "add") return { kind: "addProvider" };
 			// 在第一个 / 处分开：厂商名里没有 /，模型 ID 里可以有，比如 openrouter/anthropic/claude-…。
 			const parts = /^([^\s/]+)\/(\S+)$/.exec(args);
 			if (parts === null) return { kind: "usage", usage: USAGE.model };

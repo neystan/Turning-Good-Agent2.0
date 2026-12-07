@@ -1,5 +1,5 @@
 // CLI 和后端之间的连接与同步，不依赖界面。
-// 负责握手、请求和回应配对、心跳超时、断线重连、按输入顺序发送消息，新建、列出和切换对话，以及列出模型和换模型；
+// 负责握手、请求和回应配对、心跳超时、断线重连、按输入顺序发送消息，新建、列出和切换对话，以及列出模型、换模型和添加厂商；
 // 用 ConversationTranscript 维护当前对话要显示的内容。
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -78,6 +78,9 @@ export type ConnectionOptions = {
 	readonly onConversationChange?: (conversationId: number) => Promise<void>;
 };
 
+/** 要添加的厂商：接口地址、密钥，自定义厂商还有模型 ID。和 addProvider 请求的内容一样。 */
+export type NewProvider = Omit<Extract<RequestBody, { type: "addProvider" }>, "type">;
+
 export type Connection = {
 	readonly state: ConnectionState;
 	/**
@@ -100,6 +103,13 @@ export type Connection = {
 	models(): Promise<ResultValue["models"] | undefined>;
 	/** 把当前对话的模型换成 model；换好后状态里的模型随后端推送更新。不能换或失败时设置 error。 */
 	setModel(model: ModelRef): Promise<void>;
+	/** 识别接口地址对应的厂商，不读也不写 models.json。没连上或认不出时设置 error，返回 undefined。 */
+	resolveProvider(baseUrl: string): Promise<ResultValue["resolveProvider"] | undefined>;
+	/**
+	 * 添加厂商或更换密钥，写进 models.json，不自动换模型。没连上或失败时设置 error，返回 undefined。
+	 * 密钥只出现在发出的请求里，不写进状态、提示或任何文件。
+	 */
+	addProvider(entry: NewProvider): Promise<ResultValue["addProvider"] | undefined>;
 	/** 断开并停止重连，丢弃待发列表。连接关闭后完成。 */
 	close(): Promise<void>;
 };
@@ -525,6 +535,47 @@ export function openConnection(options: ConnectionOptions): Connection {
 			// 没有这个模型（或对话）时，后端的说明已经够清楚，比如"没有模型 deepseek/x"。
 			else if (result.error.code === "not_found") update({ error: result.error.message });
 			else update({ error: `切换模型失败：${result.error.message}` });
+		},
+		async resolveProvider(baseUrl) {
+			if (state.status !== "connected") {
+				update({ error: "没有连上后端，无法添加厂商" });
+				return undefined;
+			}
+			let result: Result;
+			try {
+				result = await request({ type: "resolveProvider", baseUrl });
+			} catch {
+				update({ error: "识别接口地址失败：连接断开" });
+				return undefined;
+			}
+			if (!result.ok) {
+				// 认不出地址时（不是网址、对应多个内置厂商等），后端的说明已经够清楚。
+				const { code, message } = result.error;
+				update({ error: code === "bad_request" ? message : `识别接口地址失败：${message}` });
+				return undefined;
+			}
+			update({ error: undefined });
+			return result.value as ResultValue["resolveProvider"];
+		},
+		async addProvider(entry) {
+			if (state.status !== "connected") {
+				update({ error: "没有连上后端，无法添加厂商" });
+				return undefined;
+			}
+			let result: Result;
+			try {
+				result = await request({ type: "addProvider", ...entry });
+			} catch {
+				// 请求可能已经到了后端，文件可能已经写好：不重发，让用户看模型列表。
+				update({ error: "添加厂商失败：连接断开，不确定是否已经保存，用 /model 看看" });
+				return undefined;
+			}
+			if (!result.ok) {
+				update({ error: `添加厂商失败：${result.error.message}` });
+				return undefined;
+			}
+			update({ error: undefined });
+			return result.value as ResultValue["addProvider"];
 		},
 		close() {
 			if (!closing) {

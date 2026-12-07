@@ -23,7 +23,8 @@ function paint(style: TextStyle): (text: string) => string {
 	return (text) => styleText(text, style, "256color");
 }
 
-const gray = paint({ fg: indexedColor(8) });
+/** 灰色：次要的文字，比如状态栏、说明和输入框里的占位文字。 */
+export const gray = paint({ fg: indexedColor(8) });
 const red = paint({ fg: indexedColor(1) });
 const accent = paint({ fg: indexedColor(6), bold: true });
 
@@ -208,8 +209,11 @@ const STATUS_TEXT: Readonly<Record<ConnectionStatus, string>> = {
 	rejected: "连接被拒绝",
 };
 
-/** 状态栏：连接状态、当前对话编号、忙闲、排队数、当前模型；有失败原因时另起一行用红色显示。 */
-export function statusText(state: ConnectionState): string {
+/**
+ * 状态栏：连接状态、当前对话编号、忙闲、排队数、当前模型；有失败原因时另起一行用红色显示。
+ * 有界面自己的提示（hint）时，那一行显示提示。
+ */
+export function statusText(state: ConnectionState, hint?: Hint): string {
 	const parts = [STATUS_TEXT[state.status], `#${state.conversationId}`];
 	if (state.view !== undefined) {
 		parts.push(docOf<LiveState>(state, "pi.live")?.run === undefined ? "空闲" : "回答中");
@@ -218,10 +222,17 @@ export function statusText(state: ConnectionState): string {
 		const model = currentModel(state);
 		if (model !== undefined) parts.push(modelName(model));
 	}
-	const failure = failureText(state);
 	const status = gray(parts.join(" · "));
+	if (hint !== undefined) return `${status}\n${hint.tone === "notice" ? gray(hint.text) : red(hint.text)}`;
+	const failure = failureText(state);
 	return failure === undefined ? status : `${status}\n${red(failure)}`;
 }
+
+/**
+ * 界面自己的提示，显示在状态栏失败原因的那一行，盖住失败原因。
+ * error 用红色（命令的用法、models.json 的问题等），notice 用灰色（比如添加厂商成功）。
+ */
+export type Hint = { readonly text: string; readonly tone: "error" | "notice" };
 
 /**
  * 对话列表里的一行：左边是编号和标题，标题为空时写"（还没有消息）"；

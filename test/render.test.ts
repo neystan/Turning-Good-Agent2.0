@@ -183,6 +183,15 @@ describe("状态栏", () => {
 		).toEqual(["没有需要回答的内容"]);
 		expect(lines(stateWith({ status: "rejected", error: "令牌被拒绝：……" }))).toEqual(["令牌被拒绝：……"]);
 	});
+
+	it("界面自己的提示占用失败原因那一行，盖住失败原因：error 是红色，notice 是灰色", () => {
+		const failed = stateWith({ error: "发送失败：后端内部错误" });
+		const usage = statusText(failed, { text: "用法：/new（不带参数）", tone: "error" });
+		expect(plain(usage)).toEqual(["已连接 · #1", "用法：/new（不带参数）"]);
+		expect(usage.split("\n")[1]).toBe("\x1b[38;5;1m用法：/new（不带参数）\x1b[39m");
+		const notice = statusText(failed, { text: "已添加厂商 deepseek，用 /model 切换", tone: "notice" });
+		expect(notice.split("\n")[1]).toBe("\x1b[38;5;8m已添加厂商 deepseek，用 /model 切换\x1b[39m");
+	});
 });
 
 describe("对话列表", () => {
