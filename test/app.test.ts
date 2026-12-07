@@ -561,6 +561,23 @@ describe("模型列表和换模型", () => {
 		expect(connection.abort).toHaveBeenCalledTimes(2);
 	});
 
+	it("一个模型也没有、models.json 又有问题时：先列出问题，再提示没有可选的模型", async () => {
+		const { terminal, connection } = open(EMPTY);
+		connection.models.mockResolvedValue({ items: [], problems: ["/providers/x/apiKey：不能为空"] });
+		const mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("没有可选的模型"));
+		expectInOrder(screen(terminal, mark), [
+			"models.json 有问题，仍在用上次读成功的配置：",
+			"  /providers/x/apiKey：不能为空",
+			"没有可选的模型：models.json 里的厂商都没有对话模型",
+		]);
+		// 没有打开列表：Esc 照常中止回答。
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(1);
+	});
+
 	it("/model 厂商/模型 直接换，不打开列表；参数不对时提示用法；执行过的命令进输入框历史", async () => {
 		const { terminal, connection } = open(EMPTY);
 		terminal.type("/model openrouter/anthropic/claude-x");

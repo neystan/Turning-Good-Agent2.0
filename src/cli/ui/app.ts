@@ -170,7 +170,9 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		const { items, problems } = result;
 		if (items.length === 0) {
 			// 运行中改过的 models.json 里，厂商可能都没有对话模型（比如只有 typesafe）。不打开空列表。
-			hint = { text: NO_MODELS_TEXT, tone: "error" };
+			// 文件又写错了时先列出问题：这时的模型来自上次读成功的那份，开发者要改的是写错的地方。
+			const text = problems === undefined ? NO_MODELS_TEXT : `${problemsText(problems)}\n${NO_MODELS_TEXT}`;
+			hint = { text, tone: "error" };
 		} else {
 			const current = currentModel(connection.state);
 			const selected = items.findIndex((model) => sameModel(model, current));

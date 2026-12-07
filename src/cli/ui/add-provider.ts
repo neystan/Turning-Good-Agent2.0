@@ -36,6 +36,7 @@ export class AddProviderBox implements Component, Focusable {
 	#apiKey = "";
 	#resolving = false;
 
+	/** 建好时停在第一项：填接口地址。 */
 	constructor(options: AddProviderOptions) {
 		this.#options = options;
 		this.#input = this.#newInput("接口地址：", "例如 https://api.deepseek.com", (value) => {
@@ -43,11 +44,12 @@ export class AddProviderBox implements Component, Focusable {
 		});
 	}
 
-	/** 有没有焦点：由 pi-tui 设置，转给正在填的输入框，让它显示光标。 */
+	/** 有没有焦点。 */
 	get focused(): boolean {
 		return this.#focused;
 	}
 
+	/** 由 pi-tui 设置焦点：转给正在填的输入框，让它显示光标；之后每一项新建的输入框也照这个值设置。 */
 	set focused(value: boolean) {
 		this.#focused = value;
 		this.#input.focused = value;
