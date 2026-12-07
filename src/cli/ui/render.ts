@@ -1,6 +1,13 @@
-// CLI 界面的显示规则：对话条目、正在生成的回答、排队和待发的消息、状态栏、对话列表和模型列表各显示成什么样。
+// CLI 界面的显示规则：对话条目、正在生成的回答、工具调用、排队和待发的消息、状态栏、对话列表和模型列表各显示成什么样。
 // 这里只把数据变成 pi-tui 的组件或文字，不碰终端。颜色只用终端调色板里的 16 色，跟着终端的深色或浅色主题走。
-import type { AgentState, EntryRecord, InboxState, LiveState, RunFailure } from "@earendil-works/pi-durable";
+import type {
+	AgentState,
+	EntryRecord,
+	InboxState,
+	LiveState,
+	RunFailure,
+	ToolDiagnostic,
+} from "@earendil-works/pi-durable";
 import {
 	type Component,
 	Container,
@@ -8,11 +15,14 @@ import {
 	indexedColor,
 	Markdown,
 	type MarkdownTheme,
+	replaceControlCharacters,
 	type SelectItem,
 	Spacer,
+	stripTerminalSequences,
 	styleText,
 	Text,
 	type TextStyle,
+	truncateToWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { ConversationSummary, ModelRef } from "../../protocol/messages.ts";
@@ -57,8 +67,17 @@ export const EDITOR_THEME: EditorTheme = {
 	},
 };
 
-/** 一个条目显示成的组件。 */
-export function entryView(entry: EntryRecord): Component {
+/** 工具调用的参数：按调用编号从回答条目里找到的。 */
+export type CallArgs = Readonly<Record<string, unknown>>;
+
+/** 按调用编号找工具调用的参数；找不到时为 undefined。 */
+export type ArgsLookup = (callId: string) => CallArgs | undefined;
+
+/** 工具的输出最多显示最后几行。 */
+const TAIL_LINES = 5;
+
+/** 一个条目显示成的组件。工具结果的调用行要写参数，用 argsOf 按调用编号去找。 */
+export function entryView(entry: EntryRecord, argsOf: ArgsLookup = () => undefined): Component {
 	const message = entry.model?.[0];
 	switch (entry.kind) {
 		case "pi.user":
@@ -74,9 +93,111 @@ export function entryView(entry: EntryRecord): Component {
 			return note("系统提示已更新");
 		case "pi.reset":
 			return note("开始了新的上下文");
+		case "pi.tool-result":
+			return message?.role === "toolResult" ? toolResultView(entry, message, argsOf) : note(entry.kind);
 		default:
-			// 工具结果（pi.tool-result）等其他种类，只显示种类名。
+			// 其他种类只显示种类名。
 			return note(entry.kind);
+	}
+}
+
+/**
+ * 工具输出和参数里的文字按行拆开，每行只留可以安全显示的字符：先去掉终端控制序列，制表符换成空格，
+ * 再把剩下的控制字符（比如进度条用的 \r、响铃符）换成空格。工具输出可能来自磁盘上的任意文件。
+ */
+function safeLines(text: string): string[] {
+	return stripTerminalSequences(text)
+		.replace(/\t/g, "   ")
+		.split(/\r?\n/)
+		.map((line) => replaceControlCharacters(line));
+}
+
+/** 输出的最后几行，去掉末尾的空行；没有输出时为空数组。 */
+function tailLines(output: string): string[] {
+	const lines = safeLines(output);
+	while (lines.length > 0 && lines.at(-1)?.trim() === "") lines.pop();
+	return lines.slice(-TAIL_LINES);
+}
+
+/** 调用行：▸ 工具名  参数。bash 的参数是命令的第一行，后面还有时加"…"；其他工具的参数是 path；没有参数时只写工具名。 */
+function callLine(name: string, args: CallArgs | undefined): string {
+	const tool = safeLines(name).join(" ");
+	const value = name === "bash" ? args?.command : args?.path;
+	if (typeof value !== "string") return `▸ ${tool}`;
+	const [first = "", ...rest] = safeLines(value.trim());
+	return `▸ ${tool}  ${first}${rest.length > 0 ? "…" : ""}`;
+}
+
+/** 结果的一行：缩进两格。 */
+function resultLine(text: string): string {
+	return `  ${text}`;
+}
+
+/** 一次工具调用显示成的组件：调用行，下面是结果。每行超过宽度时截断，不折行。 */
+class ToolCallView implements Component {
+	readonly #lines: readonly string[];
+
+	constructor(lines: readonly string[]) {
+		this.#lines = lines;
+	}
+
+	/** 每一行按宽度截断，超出的部分换成"…"。 */
+	render(width: number): string[] {
+		return this.#lines.map((line) => truncateToWidth(line, Math.max(1, width), "…"));
+	}
+
+	/** 没有按宽度缓存的内容，不用做什么。 */
+	invalidate(): void {}
+}
+
+/** 工具结果的消息里要用的部分。 */
+type ResultMessage = {
+	readonly toolCallId: string;
+	readonly toolName: string;
+	readonly content: readonly { readonly type: string; readonly text?: string }[];
+	readonly isError: boolean;
+};
+
+/**
+ * 已完成的调用（pi.tool-result 条目）：调用行，下面是结果。bash 显示输出的最后几行，没有输出时写"（没有输出）"；
+ * 其他工具成功时写"完成"。出错时再加一行红色的原因：第一条 error 级别的诊断，没有时取输出的最后一行。
+ * 有诊断时，内容的最后一项是给模型看的 <harness> 诊断块，不显示。
+ */
+function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: ArgsLookup): Component {
+	const diagnostics = (entry.data as { diagnostics?: readonly ToolDiagnostic[] } | undefined)?.diagnostics ?? [];
+	const content = diagnostics.length > 0 ? message.content.slice(0, -1) : message.content;
+	const output = tailLines(content.flatMap((item) => (item.type === "text" ? [item.text ?? ""] : [])).join("\n"));
+	const lines = [callLine(message.toolName, argsOf(message.toolCallId))];
+	if (message.toolName === "bash") {
+		lines.push(...(output.length > 0 ? output : ["（没有输出）"]).map((line) => resultLine(gray(line))));
+	}
+	if (message.isError) {
+		const reason = diagnostics.find((diagnostic) => diagnostic.severity === "error")?.message;
+		const text = reason === undefined ? output.at(-1) : safeLines(reason.trim())[0];
+		lines.push(resultLine(red(`出错：${text ?? "原因不明"}`)));
+	} else if (message.toolName !== "bash") {
+		lines.push(resultLine(gray("完成")));
+	}
+	return new ToolCallView(lines);
+}
+
+/**
+ * 正在运行的调用：pi.live 里这一轮还没完成的调用，按调用顺序各占一段，段与段之间空一行。每段是调用行，下面一行：
+ * 还没开始时灰色"等待中"；运行中的 bash 显示已有输出的最后几行，没有输出时（以及其他工具）显示灰色"运行中"。
+ * 完成的调用不在这里，它们以结果条目的形式出现在对话内容里。
+ */
+export class LiveToolsView extends Container {
+	/** 换成 state 里正在运行的调用。 */
+	update(state: ConnectionState, argsOf: ArgsLookup): void {
+		this.clear();
+		for (const slot of docOf<LiveState>(state, "pi.live")?.tools ?? []) {
+			if (slot.status === "done") continue;
+			const output = slot.name === "bash" ? tailLines(slot.output ?? "") : [];
+			const result = slot.status === "pending" ? ["等待中"] : output.length > 0 ? output : ["运行中"];
+			const lines = [callLine(slot.name, argsOf(slot.callId)), ...result.map((line) => resultLine(gray(line)))];
+			if (this.children.length > 0) this.addChild(new Spacer(1));
+			this.addChild(new ToolCallView(lines));
+		}
 	}
 }
 

@@ -5,9 +5,11 @@ import type { ConnectionState, PendingMessage } from "../src/cli/connection.ts";
 import {
 	AnswerView,
 	ago,
+	type CallArgs,
 	conversationItem,
 	currentModel,
 	entryView,
+	LiveToolsView,
 	liveAnswer,
 	modelItem,
 	problemsText,
@@ -101,6 +103,159 @@ describe("条目的显示", () => {
 		expect(textOf(entryView(entry("pi.system")))).toEqual(["系统提示已更新"]);
 		expect(textOf(entryView(entry("pi.reset")))).toEqual(["开始了新的上下文"]);
 		expect(textOf(entryView(entry("test.note")))).toEqual(["test.note"]);
+	});
+});
+
+/** 测试用的诊断。 */
+type Diagnostic = { severity: "info" | "warn" | "error"; message: string };
+
+/**
+ * 测试用的工具结果条目，和 pi-durable 写的一样：内容是输出的各段文字；有诊断时内容末尾再加一段给模型看的
+ * <harness> 诊断块，结构化的诊断放在 data.diagnostics。
+ */
+function resultEntry(options: {
+	name: string;
+	output?: string[];
+	isError?: boolean;
+	diagnostics?: Diagnostic[];
+}): EntryRecord {
+	const diagnostics = options.diagnostics ?? [];
+	const content = (options.output ?? []).map((text) => ({ type: "text", text }));
+	if (diagnostics.length > 0) {
+		const block = diagnostics.map((diagnostic) => `[${diagnostic.severity}] ${diagnostic.message}`).join("\n");
+		content.push({ type: "text", text: `<harness>\n${block}\n</harness>` });
+	}
+	const message = {
+		role: "toolResult",
+		toolCallId: "c1",
+		toolName: options.name,
+		content,
+		isError: options.isError ?? false,
+		timestamp: 0,
+	};
+	const record = { id: nextId++, conversationId: 1, kind: "pi.tool-result", model: [message], data: { diagnostics } };
+	return record as unknown as EntryRecord;
+}
+
+/** 一个总是找到 args 的参数查找函数。 */
+function argsAre(args: CallArgs): () => CallArgs {
+	return () => args;
+}
+
+describe("工具调用的显示", () => {
+	it("bash：调用行是命令的第一行，多行时加…；下面缩进两格是输出的最后 5 行，灰色", () => {
+		const view = entryView(
+			resultEntry({ name: "bash", output: ["1\n2\n3\n4\n5\n6\n7\n"] }),
+			argsAre({ command: "for i in $(seq 7); do\n  echo $i\ndone" }),
+		);
+		expect(textOf(view)).toEqual(["▸ bash  for i in $(seq 7); do…", "  3", "  4", "  5", "  6", "  7"]);
+		expect(view.render(40)[1]).toContain("\x1b[38;5;8m");
+		expect(textOf(entryView(resultEntry({ name: "bash", output: [] }), argsAre({ command: "true" })))).toEqual([
+			"▸ bash  true",
+			"  （没有输出）",
+		]);
+	});
+
+	it("读、写、编辑成功：调用行写 path，下面是灰色的完成，不显示读到的内容", () => {
+		for (const name of ["read", "write", "edit"]) {
+			const view = entryView(resultEntry({ name, output: ["文件内容"] }), argsAre({ path: "notes/a.txt" }));
+			expect(textOf(view)).toEqual([`▸ ${name}  notes/a.txt`, "  完成"]);
+		}
+	});
+
+	it("出错：最后一行是红色的原因，取第一条 error 级别的诊断，没有时取输出的最后一行；诊断块不显示", () => {
+		const failed = entryView(
+			resultEntry({
+				name: "bash",
+				output: ["出了点问题\n"],
+				isError: true,
+				diagnostics: [
+					{ severity: "info", message: "Full output: /tmp/out.txt" },
+					{ severity: "error", message: "Command exited with code 3" },
+				],
+			}),
+			argsAre({ command: "make" }),
+		);
+		expect(textOf(failed)).toEqual(["▸ bash  make", "  出了点问题", "  出错：Command exited with code 3"]);
+		expect(failed.render(40)[2]).toContain("\x1b[38;5;1m");
+
+		const missing = entryView(
+			resultEntry({ name: "read", output: ["第一行\nENOENT: no such file"], isError: true }),
+			argsAre({ path: "a.txt" }),
+		);
+		expect(textOf(missing)).toEqual(["▸ read  a.txt", "  出错：ENOENT: no such file"]);
+		expect(textOf(entryView(resultEntry({ name: "edit", isError: true }), argsAre({ path: "a.txt" })))).toEqual([
+			"▸ edit  a.txt",
+			"  出错：原因不明",
+		]);
+	});
+
+	it("终端控制序列、制表符和其他控制字符不会原样显示", () => {
+		const view = entryView(
+			resultEntry({ name: "bash", output: ["\x1b[31m红色\x1b[0m\t对齐\r进度\x07响铃"] }),
+			argsAre({ command: "printf '\\x1b]0;标题\\x07'\x1b[2J" }),
+		);
+		const lines = view.render(80);
+		for (const line of lines) {
+			expect(line).not.toMatch(/\x1b\[31m|\x1b\[2J|[\t\r\x07]/);
+		}
+		expect(textOf(view, 80)).toEqual(["▸ bash  printf '\\x1b]0;标题\\x07'", "  红色   对齐 进度 响铃"]);
+	});
+
+	it("每行超过宽度时截断，不折行；找不到参数时调用行只写工具名", () => {
+		const long = "很长的一行输出".repeat(10);
+		expect(textOf(entryView(resultEntry({ name: "bash", output: [long] }), argsAre({ command: long })), 20)).toEqual([
+			"▸ bash  很长的一行…",
+			"  很长的一行输出很…",
+		]);
+		expect(textOf(entryView(resultEntry({ name: "write", output: [] })))).toEqual(["▸ write", "  完成"]);
+	});
+
+	it("回答里的工具调用块不显示，调用之前的文字照常显示", () => {
+		const view = entryView(
+			answerEntry([
+				{ type: "text", text: "我来看看" },
+				{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "ls" } },
+			]),
+		);
+		expect(textOf(view)).toEqual(["我来看看"]);
+	});
+
+	it("正在运行的调用：等待中，运行中，bash 显示已有输出的最后几行；完成的不显示", () => {
+		const view = new LiveToolsView();
+		const calls: Record<string, CallArgs> = { c2: { command: "seq 6" }, c3: { path: "a.txt" } };
+		const tools = (slots: unknown[]) => stateWith({ docs: { "pi.live": { tools: slots } } });
+		view.update(
+			tools([
+				{ callId: "c1", name: "write", status: "done" },
+				{ callId: "c2", name: "bash", status: "running", output: "1\n2\n3\n4\n5\n6\n" },
+				{ callId: "c3", name: "read", status: "pending" },
+			]),
+			(callId) => calls[callId],
+		);
+		expect(textOf(view)).toEqual([
+			"▸ bash  seq 6",
+			"  2",
+			"  3",
+			"  4",
+			"  5",
+			"  6",
+			"",
+			"▸ read  a.txt",
+			"  等待中",
+		]);
+
+		view.update(
+			tools([
+				{ callId: "c2", name: "bash", status: "running" },
+				{ callId: "c3", name: "read", status: "running" },
+			]),
+			(callId) => calls[callId],
+		);
+		expect(textOf(view)).toEqual(["▸ bash  seq 6", "  运行中", "", "▸ read  a.txt", "  运行中"]);
+
+		view.update(stateWith({ docs: {} }), (callId) => calls[callId]);
+		expect(textOf(view)).toEqual([]);
 	});
 });
 

@@ -1,7 +1,7 @@
 // tga cli 的界面：pi-tui 的主屏模式，保留终端原有的滚动记录。
-// 从上到下依次是对话内容、正在生成的回答、排队和待发的消息、状态栏、输入框
+// 从上到下依次是对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、输入框
 // （/list 时换成对话列表，/model 时换成模型列表，/model add 时换成添加框）。只通过 Connection 拿数据、发请求。
-import type { TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
+import type { EntryRecord, TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
 import {
 	type Component,
 	Container,
@@ -20,11 +20,14 @@ import type { Connection, ConnectionState, NewProvider } from "../connection.ts"
 import { AddProviderBox } from "./add-provider.ts";
 import {
 	AnswerView,
+	type ArgsLookup,
+	type CallArgs,
 	conversationItem,
 	currentModel,
 	EDITOR_THEME,
 	entryView,
 	type Hint,
+	LiveToolsView,
 	liveAnswer,
 	modelItem,
 	problemsText,
@@ -78,11 +81,21 @@ class Spaced implements Component {
 	}
 }
 
+/** 记下回答条目里工具调用的参数，按调用编号放进 calls。其他条目什么都不做。 */
+function rememberCalls(entry: EntryRecord, calls: Map<string, CallArgs>): void {
+	const message = entry.model?.[0];
+	if (entry.kind !== "pi.assistant" || message?.role !== "assistant") return;
+	for (const block of message.content) {
+		if (block.type === "toolCall") calls.set(block.id, block.arguments);
+	}
+}
+
 /** 在 terminal 上打开界面。connection 的状态变化由调用方转给 update()。 */
 export function startApp(terminal: Terminal, connection: Connection): App {
 	const tui = new TuiMainScreen(terminal);
 	const transcript = new Container();
 	const live = new AnswerView();
+	const liveTools = new LiveToolsView();
 	const queue = new Text("", 0, 0);
 	const status = new Text("", 0, 0);
 	const editor = new Editor(tui, EDITOR_THEME);
@@ -90,7 +103,14 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	/** 最下面一块：平时是输入框，/list、/model 时换成列表，/model add 时换成添加框。 */
 	const bottom = new Container();
 	bottom.addChild(editor);
-	for (const component of [transcript, new Spaced(live), new Spaced(queue), new Spaced(status), bottom]) {
+	for (const component of [
+		transcript,
+		new Spaced(live),
+		new Spaced(liveTools),
+		new Spaced(queue),
+		new Spaced(status),
+		bottom,
+	]) {
 		tui.addChild(component);
 	}
 
@@ -98,6 +118,12 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	const shown = new Map<number, Component>();
 	let shownItems: readonly TranscriptItem[] | undefined;
 	let shownConversation: number | undefined;
+	/**
+	 * 回答条目里工具调用的参数，按调用编号；换了对话就清空。结果条目的调用行和正在运行的调用都从这里找参数：
+	 * 回答条目总在它的结果之前，所以建结果条目的组件时，参数已经记下了。回答不在已加载的条目里时找不到，只写工具名。
+	 */
+	const calls = new Map<string, CallArgs>();
+	const argsOf: ArgsLookup = (callId) => calls.get(callId);
 	/** 最下面一块里换掉输入框的东西：对话列表、模型列表或添加框；没打开时为 undefined。 */
 	let panel: Component | undefined;
 	/**
@@ -111,6 +137,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		if (state.conversationId !== shownConversation) {
 			shownConversation = state.conversationId;
 			shown.clear();
+			calls.clear();
 		}
 		const view: TranscriptView | undefined = state.view;
 		if (view?.items === shownItems) return;
@@ -118,9 +145,10 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		transcript.clear();
 		for (const item of shownItems ?? []) {
 			if (item.kind !== "entry") continue;
+			rememberCalls(item.entry, calls);
 			let component = shown.get(item.entry.id);
 			if (component === undefined) {
-				component = new Spaced(entryView(item.entry));
+				component = new Spaced(entryView(item.entry, argsOf));
 				shown.set(item.entry.id, component);
 			}
 			transcript.addChild(component);
@@ -131,6 +159,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	function update(state: ConnectionState): void {
 		showTranscript(state);
 		live.update(liveAnswer(state));
+		liveTools.update(state, argsOf);
 		queue.setText(queueText(state));
 		status.setText(statusText(state, hint));
 		tui.requestRender();

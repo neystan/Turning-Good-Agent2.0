@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ConversationRecord, EntryRecord, TranscriptView } from "@earendil-works/pi-durable";
 import { CURSOR_MARKER, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -223,6 +223,89 @@ describe("界面", () => {
 		await vi.waitFor(() => expect(screen(terminal)).toContain("你好，我在"), { timeout: 10_000 });
 		expect(screen(terminal)).toContain("› 你好");
 	});
+});
+
+describe("工具调用", () => {
+	it("已完成的调用显示调用行和结果；正在运行的调用显示在对话内容和状态栏之间，跟着输出刷新", async () => {
+		const answer = {
+			role: "assistant",
+			content: [
+				{ type: "text", text: "我先列一下文件" },
+				{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "ls" } },
+				{ type: "toolCall", id: "c2", name: "bash", arguments: { command: "./build.sh" } },
+			],
+			stopReason: "toolUse",
+		};
+		const result = {
+			role: "toolResult",
+			toolCallId: "c1",
+			toolName: "bash",
+			content: [{ type: "text", text: "a.txt\nb.txt\n" }],
+			isError: false,
+			timestamp: 0,
+		};
+		const items = [
+			{ kind: "entry", entry: entry(1, "pi.user", { role: "user", content: "看看文件", timestamp: 0 }) },
+			{ kind: "entry", entry: entry(2, "pi.assistant", answer) },
+			{ kind: "entry", entry: { ...entry(3, "pi.tool-result", result), data: { diagnostics: [] } } },
+		];
+		/** 第二个调用正在运行、已经有 output 这些输出时的状态。 */
+		const running = (output?: string): ConnectionState => ({
+			...EMPTY,
+			status: "connected",
+			view: {
+				conversation: {} as ConversationRecord,
+				items,
+				docs: {
+					"pi.live": {
+						run: { taskId: 3, inputs: [1], turns: 1 },
+						tools: [
+							{ callId: "c1", name: "bash", status: "done" },
+							{ callId: "c2", name: "bash", status: "running", ...(output === undefined ? {} : { output }) },
+						],
+					},
+				},
+			} as unknown as TranscriptView,
+		});
+
+		const { terminal, app } = open(running());
+		await vi.waitFor(() => expect(screen(terminal)).toContain("运行中"));
+		const text = screen(terminal);
+		const positions = [
+			"我先列一下文件",
+			"▸ bash  ls",
+			"  a.txt",
+			"  b.txt",
+			"▸ bash  ./build.sh",
+			"  运行中",
+			"已连接",
+		].map((part) => text.indexOf(part));
+		expect(positions.every((position) => position >= 0)).toBe(true);
+		expect(positions).toEqual([...positions].sort((a, b) => a - b));
+
+		const mark = terminal.output.length;
+		app.update(running("编译中……\n"));
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("  编译中……"));
+		app.update(running("编译中……\n编译完成\n"));
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("  编译完成"));
+	});
+
+	it("接上真实的后端：模型调用 bash，界面显示调用行和输出；命令失败时显示红色的原因", async () => {
+		const { terminal, faux } = await openWithServer();
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("bash", { command: "echo 工具的输出" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("bash", { command: "exit 3" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("两个命令都运行完了"),
+		]);
+		terminal.type("运行两个命令");
+		terminal.type("\r");
+		await vi.waitFor(() => expect(screen(terminal)).toContain("两个命令都运行完了"), { timeout: 15_000 });
+		const text = screen(terminal);
+		expect(text).toContain("▸ bash  echo 工具的输出");
+		expect(text).toContain("  工具的输出");
+		expect(text).toContain("▸ bash  exit 3");
+		expect(text).toContain("  出错：Command exited with code 3");
+	}, 20_000);
 });
 
 describe("斜杠命令和对话列表", () => {
