@@ -43,6 +43,8 @@ export type FakeExa = {
 	mode: ExaMode;
 	/** initialize 晚这么多毫秒回应，模拟连接很慢。默认 0。 */
 	connectDelayMs: number;
+	/** initialize 回应的 HTTP 状态，默认 200。设成别的值时，下一次 initialize 回这个状态，之后恢复 200。 */
+	initializeStatus: number;
 };
 
 /** 假 Exa 返回的搜索结果，格式照 Exa 的 web_search_exa：两条结果，用 --- 分开。 */
@@ -110,6 +112,11 @@ export async function startFakeExa(): Promise<FakeExa> {
 		message: { id?: number; method?: string; params?: ExaRequest["params"] },
 	) => {
 		const { id, method } = message;
+		if (method === "initialize" && exa.initializeStatus !== 200) {
+			const status = exa.initializeStatus;
+			exa.initializeStatus = 200;
+			return reply(res, status, { error: "initialize 失败" });
+		}
 		if (method === "initialize") {
 			const created = `s-${++sessions}`;
 			live.add(created);
@@ -184,7 +191,13 @@ export async function startFakeExa(): Promise<FakeExa> {
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const { port } = server.address() as AddressInfo;
-	const exa: FakeExa = { url: `http://127.0.0.1:${port}/mcp`, requests, mode: "results", connectDelayMs: 0 };
+	const exa: FakeExa = {
+		url: `http://127.0.0.1:${port}/mcp`,
+		requests,
+		mode: "results",
+		connectDelayMs: 0,
+		initializeStatus: 200,
+	};
 	onTestFinished(async () => {
 		server.closeAllConnections();
 		await new Promise((resolve) => server.close(resolve));

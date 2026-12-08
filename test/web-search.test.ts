@@ -83,6 +83,16 @@ describe("web_search", () => {
 		expect(counts(exa)).toEqual({ initialize: 2, calls: 2, deletes: 1 });
 	});
 
+	it("连接时 Exa 回了错误：这次搜索出错、不重试，下一次搜索重新连接", async () => {
+		const exa = await startFakeExa();
+		exa.initializeStatus = 429;
+		const { search } = searchTool(exa.url);
+		await expect(search({ query: "连接被限流" })).rejects.toThrow(/^Exa 返回 HTTP 429，可能是被限流了$/);
+		expect(counts(exa)).toEqual({ initialize: 1, calls: 0, deletes: 0 });
+		expect((await search({ query: "再试一次" })).details).toEqual({ results: 2 });
+		expect(counts(exa)).toEqual({ initialize: 2, calls: 1, deletes: 0 });
+	});
+
 	it("连续两次会话过期时出错，不再重试", async () => {
 		const exa = await startFakeExa();
 		exa.mode = "expire-always";

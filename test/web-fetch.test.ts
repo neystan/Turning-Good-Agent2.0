@@ -99,12 +99,13 @@ describe("网址和地址规则", () => {
 		}
 	});
 
-	it("网址规则：非 http、https，带用户名，本机，不带点的主机名，内网 IP 都被拒绝；# 后面的部分去掉", () => {
+	it("网址规则：非 http、https，带用户名或密码，本机，不带点的主机名，内网 IP 都被拒绝；# 后面的部分去掉", () => {
 		const rejected: [url: string, message: string][] = [
 			["不是网址", "网址无效"],
 			["ftp://example.com/", "只允许 http 和 https 网址"],
 			["file:///etc/passwd", "只允许 http 和 https 网址"],
 			["http://user:pw@example.com/", "网址里不能带用户名和密码"],
+			["http://:pw@example.com/", "网址里不能带用户名和密码"],
 			["http://localhost:7420/", "不允许访问本机"],
 			["http://a.localhost/", "不允许访问本机"],
 			["http://LOCALHOST./", "不允许访问本机"],
@@ -156,7 +157,20 @@ describe("web_fetch 的内容处理", () => {
 		expect(result.details).toMatchObject({ title: "省略标签", via: "direct" });
 	});
 
-	it("Markdown、纯文本、JSON 解码后原样返回，换行统一成 \\n；gzip 压缩的照常解压", async () => {
+	it("页面自己的 <base> 是相对地址时，先按网址补全，正文里的链接再照它补成绝对地址", async () => {
+		const site = await startFakeSite();
+		const { text } = await webFetch(site, `${site.base}/relative-base`);
+		expect(text).toContain(`[相对于 base 的链接](${site.base}/docs/intro)`);
+	});
+
+	it("标题里的换行合成一个空格，结果开头和 details 里都是", async () => {
+		const site = await startFakeSite();
+		const { result, text } = await webFetch(site, `${site.base}/title-newline`);
+		expect(text.split("\n")[0]).toBe("标题：这是第一行标题文字 这是第二行标题文字");
+		expect(result.details).toMatchObject({ title: "这是第一行标题文字 这是第二行标题文字" });
+	});
+
+	it("Markdown、纯文本、JSON、+xml 类型解码后原样返回，换行统一成 \\n；有 BOM 时按 BOM 解码；gzip 压缩的照常解压", async () => {
 		const site = await startFakeSite();
 		const markdown = await webFetch(site, `${site.base}/doc.md`);
 		expect(markdown.text).toBe(`网址：${site.base}/doc.md\n\n# Markdown 文档\n\n**原样**返回。`);
@@ -167,12 +181,18 @@ describe("web_fetch 的内容处理", () => {
 		expect((await webFetch(site, `${site.base}/data.json`)).text).toBe(
 			`网址：${site.base}/data.json\n\n{"名字":"值"}`,
 		);
+		expect((await webFetch(site, `${site.base}/feed.atom`)).text).toBe(
+			`网址：${site.base}/feed.atom\n\n<feed><title>订阅</title></feed>`,
+		);
+		expect((await webFetch(site, `${site.base}/utf16.txt`)).text).toBe(
+			`网址：${site.base}/utf16.txt\n\nUTF-16 写的文字`,
+		);
 		expect((await webFetch(site, `${site.base}/gzip`)).text).toContain("解压以后的正文。");
 	});
 
-	it("GBK 网页：字符集写在响应头里、写在 <meta> 里都能正确解码", async () => {
+	it("GBK 网页：字符集写在响应头里（带不带引号都行）、写在 <meta> 里都能正确解码", async () => {
 		const site = await startFakeSite();
-		for (const path of ["/gbk-header", "/gbk-meta"]) {
+		for (const path of ["/gbk-header", "/gbk-quoted", "/gbk-meta"]) {
 			const { result, text } = await webFetch(site, `${site.base}${path}`);
 			expect(text, path).toContain(GBK_TEXT);
 			expect(result.details, path).toMatchObject({ title: "国标网页", via: "direct" });
@@ -272,9 +292,9 @@ describe("web_fetch 的网址检查和下载", () => {
 });
 
 describe("web_fetch 的 Jina 兜底", () => {
-	it("只有脚本的页面、403、PDF 改用 Jina：网址写原网址，开头写明经 Jina 读取；404 不改用", async () => {
+	it("只有脚本的页面、403、PDF、不支持的压缩格式改用 Jina：网址写原网址，开头写明经 Jina 读取；404、410 不改用", async () => {
 		const site = await startFakeSite();
-		for (const path of ["/script-only", "/forbidden", "/paper.pdf"]) {
+		for (const path of ["/script-only", "/forbidden", "/paper.pdf", "/zstd"]) {
 			const url = `${site.base}${path}`;
 			const { result, text } = await webFetch(site, url);
 			expect(text.split("\n").slice(0, 5), path).toEqual([
@@ -291,6 +311,7 @@ describe("web_fetch 的 Jina 兜底", () => {
 
 		const before = jinaRequests(site).length;
 		await expect(webFetch(site, `${site.base}/missing`)).rejects.toMatchObject({ message: "网页不存在（HTTP 404）" });
+		await expect(webFetch(site, `${site.base}/gone`)).rejects.toMatchObject({ message: "网页不存在（HTTP 410）" });
 		expect(jinaRequests(site)).toHaveLength(before);
 	});
 
@@ -312,6 +333,20 @@ describe("web_fetch 的 Jina 兜底", () => {
 		expect(site.requests.at(-1)).toBe(`/jina/${site.base}/short`);
 		site.jinaStatus = 200;
 		expect((await webFetch(site, `${site.base}/short`)).result.details).toMatchObject({ via: "jina" });
+	});
+
+	it("经 Jina 读取时中止：很快结束，出错说明只写已中止；正文太短的页面也不返回提取到的内容", async () => {
+		const site = await startFakeSite();
+		site.jinaDelayMs = 5_000;
+		for (const path of ["/script-only", "/short"]) {
+			const controller = new AbortController();
+			const pending = webFetch(site, `${site.base}${path}`, { signal: controller.signal });
+			await vi.waitFor(() => expect(site.requests.at(-1), path).toBe(`/jina/${site.base}${path}`));
+			const started = Date.now();
+			controller.abort();
+			await expect(pending, path).rejects.toMatchObject({ message: "已中止" });
+			expect(Date.now() - started, path).toBeLessThan(1_000);
+		}
 	});
 });
 

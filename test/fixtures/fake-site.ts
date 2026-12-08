@@ -16,6 +16,8 @@ export type FakeSite = {
 	readonly requests: string[];
 	/** 假 Jina 回应的状态码，默认 200；设成 429、500 等模拟 Jina 失败。 */
 	jinaStatus: number;
+	/** 假 Jina 晚这么多毫秒回应，默认 0；用来在经 Jina 读取的中途中止。 */
+	jinaDelayMs: number;
 };
 
 /** 测试用的地址规则：在真实规则的基础上只放行 127.0.0.1，所以 127.0.0.2 仍然被拦。 */
@@ -102,13 +104,19 @@ export async function startFakeSite(): Promise<FakeSite> {
 		requests.push(path);
 		if (path.startsWith("/jina/")) {
 			const target = path.slice("/jina/".length);
-			if (site.jinaStatus !== 200) return send(res, site.jinaStatus, "text/plain", "Jina 出错");
-			return send(
-				res,
-				200,
-				"text/plain; charset=utf-8",
-				`Title: Jina 读到的标题\nURL Source: ${target}\n\nMarkdown Content:\n经 Jina 读取的正文：${target}\n`,
-			);
+			const answer = () => {
+				if (site.jinaStatus !== 200) return send(res, site.jinaStatus, "text/plain", "Jina 出错");
+				send(
+					res,
+					200,
+					"text/plain; charset=utf-8",
+					`Title: Jina 读到的标题\nURL Source: ${target}\n\nMarkdown Content:\n经 Jina 读取的正文：${target}\n`,
+				);
+			};
+			if (site.jinaDelayMs === 0) return answer();
+			const timer = setTimeout(answer, site.jinaDelayMs);
+			res.on("close", () => clearTimeout(timer));
+			return;
 		}
 		switch (path) {
 			case "/article":
@@ -139,6 +147,28 @@ export async function startFakeSite(): Promise<FakeSite> {
 				return send(res, 200, "text/html; charset=GBK", gbkPage(false));
 			case "/gbk-meta":
 				return send(res, 200, "text/html", gbkPage(true));
+			case "/gbk-quoted":
+				return send(res, 200, 'text/html; charset="GBK"', gbkPage(false));
+			case "/utf16.txt":
+				// 响应头没写字符集，开头有 UTF-16LE 的 BOM。
+				return send(res, 200, "text/plain", Buffer.from("\ufeffUTF-16 写的文字", "utf16le"));
+			case "/feed.atom":
+				return send(res, 200, "application/atom+xml", "<feed><title>订阅</title></feed>");
+			case "/relative-base":
+				return send(
+					res,
+					200,
+					"text/html; charset=utf-8",
+					`<!doctype html><html><head><base href="/docs/"><title>相对的 base</title></head><body><article><p>${"这一段是用来凑长度的正文内容。".repeat(12)}</p><p><a href="intro">相对于 base 的链接</a></p></article></body></html>`,
+				);
+			case "/title-newline":
+				// 标题里只有单个换行时，Readability 不会把它合成空格。
+				return send(
+					res,
+					200,
+					"text/html; charset=utf-8",
+					`<!doctype html><html><head><title>这是第一行标题文字\n这是第二行标题文字</title></head><body><article><p>${"这一段是用来凑长度的正文内容。".repeat(12)}</p></article></body></html>`,
+				);
 			case "/doc.md":
 				return send(res, 200, "text/markdown; charset=utf-8", "# Markdown 文档\n\n**原样**返回。");
 			case "/notes.txt":
@@ -157,6 +187,13 @@ export async function startFakeSite(): Promise<FakeSite> {
 				return send(res, 200, "application/zip", "PK");
 			case "/missing":
 				return send(res, 404, "text/html", "没有这个网页");
+			case "/gone":
+				return send(res, 410, "text/html", "这个网页已经删除");
+			case "/zstd": {
+				// 下载方不支持的压缩格式。
+				res.writeHead(200, { "content-type": "text/plain", "content-encoding": "zstd" });
+				return res.end(Buffer.from([0x28, 0xb5, 0x2f, 0xfd]));
+			}
 			case "/forbidden":
 				return send(res, 403, "text/html", "不让看");
 			case "/to-article":
@@ -195,7 +232,7 @@ export async function startFakeSite(): Promise<FakeSite> {
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const { port } = server.address() as AddressInfo;
-	const site: FakeSite = { base: `http://site.test:${port}`, port, requests, jinaStatus: 200 };
+	const site: FakeSite = { base: `http://site.test:${port}`, port, requests, jinaStatus: 200, jinaDelayMs: 0 };
 	onTestFinished(async () => {
 		server.closeAllConnections();
 		await new Promise((resolve) => server.close(resolve));
