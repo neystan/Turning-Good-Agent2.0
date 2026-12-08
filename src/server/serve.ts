@@ -74,7 +74,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 				log(reportLine(report));
 				if (report.kind === "storage_failed") failed.resolve(report.error);
 			},
-			{ exa, fetch: options.web?.fetch },
+			{ exa, fetch: options.web?.fetch, log },
 		);
 		const root = await ensureRootConversation(harness, defaultModel);
 		const gateway = await startGateway({ harness, models: modelConfig, token, port: options.port, log });

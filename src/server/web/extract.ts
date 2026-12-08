@@ -46,12 +46,16 @@ export function extractArticle(html: string, url: string): Article | undefined {
 }
 
 /**
- * 用 linkedom 解析 HTML。HTML5 允许省略 <html>、<head>、<body>，浏览器会自动补上，linkedom 不会，正文就落不进 body；
- * body 是空的时，把整段放进 <body> 再解析一次。这时 <title> 也在 body 里，所以标题用选择器找。
+ * 用 linkedom 解析 HTML。HTML5 允许省略 <html>、<head>、<body>，浏览器会自动补上，linkedom 不会：
+ * - 一个元素也没有时（空页面、只有注释或 doctype、没有标签的文字），解析出的文档没有根元素，读 body 就抛错；
+ * - 有元素、但 body 是空的时，正文落不进 body。
+ * 这两种情况都把整段放进 <body> 再解析一次。先看根元素，再读 body。这时 <title> 也在 body 里，所以标题用选择器找。
  */
 function parseDocument(html: string) {
 	const { document } = parseHTML(html);
-	if (document.body !== null && document.body.childNodes.length > 0) return document;
+	if (document.documentElement !== null && document.body !== null && document.body.childNodes.length > 0) {
+		return document;
+	}
 	return parseHTML(`<!doctype html><html><head></head><body>${html}</body></html>`).document;
 }
 

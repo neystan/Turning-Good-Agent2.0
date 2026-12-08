@@ -15,7 +15,7 @@ import { tgaExtension, type WebTools } from "./extension.ts";
  * 工具的执行环境由 workspaceEnv() 按对话建。其余设置用 pi-durable 的默认值。
  * models 是函数：Harness 每次用到模型时调用它取当前的 Models，换了模型配置不用重新打开 Harness。
  * onReport 收到 pi-durable 的后台报告：任务出错、存储出错等，这些问题不会出现在任何请求的回应里。
- * web 是网页工具要用的东西（Exa 的连接和测试参数），交给 TGA 扩展。
+ * web 是网页工具要用的东西（Exa 的连接、测试参数和写日志的函数），交给 TGA 扩展。
  */
 export async function openHarness(
 	dataDir: string,

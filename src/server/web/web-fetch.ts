@@ -1,6 +1,7 @@
 // web_fetch 工具：读取一个网页，返回正文的 Markdown（阶段文档 A-5 的 5.4 到 5.8）。
 // 先按网址规则检查（address.ts），再自己下载（download.ts），按内容类型处理（HTML 经 extract.ts 提取正文）；
 // 下载失败、提取不到正文或是 PDF 时改用 Jina Reader；正文过长时只返回开头，全文存到工作文件夹的 web/ 里。
+import { inspect } from "node:util";
 import type { JsonValue } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
 import { defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
@@ -14,7 +15,7 @@ import {
 	type Resolver,
 	systemResolver,
 } from "./download.ts";
-import { extractArticle } from "./extract.ts";
+import { type Article, extractArticle } from "./extract.ts";
 
 /** 只给测试用的参数：地址规则、DNS 解析、Jina Reader 的地址和下载超时。tga serve 不传，全用默认值；它们不是配置项。 */
 export type WebFetchOptions = {
@@ -32,6 +33,11 @@ const BODY_MAX_BYTES = 50 * 1024;
 const BODY_MAX_LINES = 2000;
 /** 提取到的正文文字少于这么多个字符时，多半是靠脚本显示的页面，改用 Jina 再试。 */
 const MIN_TEXT_LENGTH = 100;
+/**
+ * 标题最多这么多个字符（按码点算），超出的部分换成"…"。标题来自网页（Readability 还会采用 og:title 等元数据），
+ * 不限长的话能把结果撑过输出上限，被 pi-durable 再截一次，正文末尾就丢了。
+ */
+const TITLE_MAX_CHARS = 200;
 
 const DESCRIPTION = [
 	"Read a web page and return its main content as Markdown.",
@@ -52,8 +58,10 @@ type Page = {
 /** 自己处理的结果：读到的网页；或者要改用 Jina 的原因，提取到的正文太短时一并带上它，Jina 也失败时返回它。 */
 type Handled = { readonly page: Page } | { readonly jina: string; readonly page?: Page };
 
-/** 建 web_fetch 工具。下载器（自己的连接池）在这里建一次，所有对话共用。 */
-export function createWebFetchTool(options: WebFetchOptions = {}) {
+/**
+ * 建 web_fetch 工具。下载器（自己的连接池）在这里建一次，所有对话共用。log 写后端日志：正文提取出错时记一行。
+ */
+export function createWebFetchTool(options: WebFetchOptions = {}, log: (line: string) => void = () => {}) {
 	const isBlocked = options.isBlocked ?? isBlockedAddress;
 	const jinaBase = options.jinaBase ?? JINA_BASE;
 	const downloader = createDownloader({
@@ -63,14 +71,19 @@ export function createWebFetchTool(options: WebFetchOptions = {}) {
 	});
 
 	/**
-	 * 读一个网页：先自己下载和处理；下载失败（可以改用 Jina 的那些）、提取不到正文、提取到的正文太短或是 PDF 时，
-	 * 改用 Jina Reader。网址或地址被拒绝、网页不存在、太大、开发者中止时直接报错，不发给 Jina。
+	 * 读一个网页：先自己下载和处理；下载失败（可以改用 Jina 的那些）、提取不到正文（包括提取时出错）、提取到的正文太短
+	 * 或是 PDF 时，改用 Jina Reader。网址或地址被拒绝、网页不存在、太大、开发者中止时直接报错，不发给 Jina。
+	 * onExtractError 收到提取时抛出的异常，用来记日志。
 	 */
-	async function readPage(url: URL, signal: AbortSignal | undefined): Promise<Page> {
+	async function readPage(
+		url: URL,
+		signal: AbortSignal | undefined,
+		onExtractError: (error: unknown) => void,
+	): Promise<Page> {
 		let reason: string;
 		let own: Page | undefined;
 		try {
-			const handled = handle(await downloader.get(url, signal));
+			const handled = handle(await downloader.get(url, signal), onExtractError);
 			if (!("jina" in handled)) return handled.page;
 			reason = handled.jina;
 			own = handled.page;
@@ -103,17 +116,24 @@ export function createWebFetchTool(options: WebFetchOptions = {}) {
 		replay: "safe",
 		// 比正文的上限大：加上开头几行和外部内容提示以后，Harness 不会再截一次。
 		outputLimits: { maxBytes: 64 * 1024, maxLines: 2100 },
-		execute: async ({ url }, api, context) =>
-			finish(await readPage(checkUrl(url, isBlocked), context.abortSignal), api, context),
+		execute: async ({ url }, api, context) => {
+			/** 提取正文出错时记一行日志：写任务编号和错误，不写网址（网址算对话内容，日志里不放）。 */
+			const onExtractError = (error: unknown) =>
+				log(`web_fetch（任务 ${api.taskId}）提取正文出错，改用 Jina Reader：${inspect(error)}`);
+			return finish(await readPage(checkUrl(url, isBlocked), context.abortSignal, onExtractError), api, context);
+		},
 	});
 }
 
-/** 按内容类型处理自己下载到的网页（类型见阶段文档 A-5 的 5.6）。图片、音频、视频和不支持的类型抛错。 */
-function handle(downloaded: Downloaded): Handled {
+/**
+ * 按内容类型处理自己下载到的网页（类型见阶段文档 A-5 的 5.6）。图片、音频、视频和不支持的类型抛错。
+ * onExtractError 收到提取正文时抛出的异常。
+ */
+function handle(downloaded: Downloaded, onExtractError: (error: unknown) => void): Handled {
 	const { type, body, charset } = downloaded;
 	const url = downloaded.url.href;
 	if (type === "" || type === "text/html" || type === "application/xhtml+xml") {
-		const article = extractArticle(decodeText(body, charset, true), url);
+		const article = extractOrNothing(decodeText(body, charset, true), url, onExtractError);
 		if (article === undefined) return { jina: "没有提取到正文" };
 		const page: Page = { title: article.title, body: article.markdown, url, via: "direct" };
 		return article.textLength < MIN_TEXT_LENGTH ? { jina: "提取到的正文太短", page } : { page };
@@ -124,6 +144,19 @@ function handle(downloaded: Downloaded): Handled {
 	if (type === "application/pdf") return { jina: "PDF 要经 Jina Reader 读取" };
 	if (/^(image|audio|video)\//.test(type)) throw new Error(`不支持读取图片、音频和视频（${type}）`);
 	throw new Error(`不支持的内容类型（${type}）`);
+}
+
+/**
+ * 提取正文。提取时抛出的任何异常（比如解析库的内部错误）都当作没有提取到正文：返回 undefined，
+ * 由调用方改用 Jina Reader，异常交给 onError 记日志。网页本身下载到了，不该因为提取库出错就让这次调用失败。
+ */
+function extractOrNothing(html: string, url: string, onError: (error: unknown) => void): Article | undefined {
+	try {
+		return extractArticle(html, url);
+	} catch (error) {
+		onError(error);
+		return undefined;
+	}
 }
 
 /** 解码后原样作为正文的类型：text/*（HTML 已在前面处理）、JSON、XML，以及 +json、+xml 结尾的类型。 */
@@ -147,11 +180,11 @@ function jinaReason(error: unknown): string {
 /**
  * 把读到的网页写成结果：开头几行（标题、网址、经 Jina 读取、截断说明），空一行，再接正文。
  * 正文过长时只放开头，全文经这次调用的执行环境写到 web/<任务编号>-<主机名>.md：第一行"来源：<网址>"，空一行，第三行起是全文。
- * 换行统一成 \n，去掉正文末尾的空白；标题里的空白（包括换行）合成一个空格。
+ * 换行统一成 \n，去掉正文末尾的空白；标题里的空白（包括换行）合成一个空格，太长时截断（clipTitle）。
  */
 async function finish(page: Page, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
 	const body = page.body.replace(/\r\n?/g, "\n").trimEnd();
-	const title = page.title?.replace(/\s+/g, " ").trim() || undefined;
+	const title = clipTitle(page.title?.replace(/\s+/g, " ").trim() || undefined);
 	const head = truncate(body);
 	const details: { [key: string]: JsonValue } = { url: page.url, via: page.via, truncated: head !== undefined };
 	if (title !== undefined) details.title = title;
@@ -171,6 +204,13 @@ async function finish(page: Page, api: ToolExecutionApi, context: Context): Prom
 		lines.push(`内容较长，下面只有正文的开头（共 ${head.totalLines} 行）。${where}`);
 	}
 	return { output: [{ type: "text", text: `${lines.join("\n")}\n\n${head?.text ?? body}` }], details };
+}
+
+/** 标题超过 TITLE_MAX_CHARS 个字符（按码点算，不把 emoji 从中间截开）时，只留前面这么多，末尾加"…"。 */
+function clipTitle(title: string | undefined): string | undefined {
+	if (title === undefined) return undefined;
+	const chars = [...title];
+	return chars.length <= TITLE_MAX_CHARS ? title : `${chars.slice(0, TITLE_MAX_CHARS).join("")}…`;
 }
 
 /** 经执行环境写全文文件，相对路径从工作文件夹算起，上级文件夹自动建好。成功时返回 undefined，失败时返回原因。 */

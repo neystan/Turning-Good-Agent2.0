@@ -19,10 +19,14 @@ import { createEditTgaMdTool, readTgaMd, tgaMdSection } from "./tga-md.ts";
 import { createWebFetchTool, type WebFetchOptions } from "./web/web-fetch.ts";
 import { createWebSearchTool, type ExaConnection } from "./web/web-search.ts";
 
-/** 网页工具要用的东西：Exa 的连接（后端启动时建好），以及只给测试用的 web_fetch 参数（tga serve 不传）。 */
+/**
+ * 网页工具要用的东西：Exa 的连接（后端启动时建好）、只给测试用的 web_fetch 参数（tga serve 不传），
+ * 以及写后端日志的函数（web_fetch 提取正文出错时记一行）。
+ */
 export type WebTools = {
 	readonly exa: ExaConnection;
 	readonly fetch?: WebFetchOptions;
+	readonly log: (line: string) => void;
 };
 
 /** bash 没给超时时按这么多秒执行。 */
@@ -193,7 +197,7 @@ export function tgaExtension(dataDir: string, web: WebTools): Extension<ToolRegi
 	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	return defineExtension<ToolRegistration>({
 		name: "tga",
-		tools: [createWebSearchTool(web.exa), createWebFetchTool(web.fetch), createEditTgaMdTool(dataDir)],
+		tools: [createWebSearchTool(web.exa), createWebFetchTool(web.fetch, web.log), createEditTgaMdTool(dataDir)],
 		sections: [
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
 			section("environment", ({ conversationId }) =>

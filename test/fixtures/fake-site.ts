@@ -91,6 +91,27 @@ function gbkPage(meta: boolean): Buffer {
 }
 
 /** 写一个回应：状态码、内容类型和内容。 */
+/** 没有任何标签、但足够长（超过 100 个字符）的一段文字，网站当成 HTML 返回。 */
+export const UNTAGGED_TEXT = "这是一段没有任何标签的文字，网站直接把它当成 HTML 返回。".repeat(5);
+
+/** 很长的网页标题：300 个字符，第 200 个是 emoji（按码点算，截断时不能把它从中间截开）。 */
+export const LONG_TITLE = `${"很".repeat(199)}😀${"长".repeat(100)}`;
+
+/**
+ * 解析出来没有根元素的正文，按路径给出状态码、Content-Type（不写就不带这个响应头）和正文：空的、只有注释、只有 doctype、
+ * 没有标签的短文字、当成 HTML 返回的 JSON、没写类型的空正文、204，以及没有标签但足够长的文字。
+ */
+const ROOTLESS: Readonly<Record<string, { status?: number; type?: string; body: string }>> = {
+	"/rootless/empty": { type: "text/html", body: "" },
+	"/rootless/comment": { type: "text/html", body: "<!-- 只有一条注释 -->" },
+	"/rootless/doctype": { type: "text/html", body: "<!doctype html>" },
+	"/rootless/text": { type: "text/html; charset=utf-8", body: "没有任何标签的一句话。" },
+	"/rootless/json": { type: "text/html", body: '{"名字":"值"}' },
+	"/rootless/untyped": { body: "" },
+	"/rootless/no-content": { status: 204, body: "" },
+	"/rootless/long-text": { type: "text/html; charset=utf-8", body: UNTAGGED_TEXT },
+};
+
 function send(res: ServerResponse, status: number, type: string, body: string | Buffer): void {
 	res.writeHead(status, { "content-type": type });
 	res.end(body);
@@ -117,6 +138,11 @@ export async function startFakeSite(): Promise<FakeSite> {
 			const timer = setTimeout(answer, site.jinaDelayMs);
 			res.on("close", () => clearTimeout(timer));
 			return;
+		}
+		const rootless = ROOTLESS[path];
+		if (rootless !== undefined) {
+			res.writeHead(rootless.status ?? 200, rootless.type === undefined ? {} : { "content-type": rootless.type });
+			return res.end(rootless.body);
 		}
 		switch (path) {
 			case "/article":
@@ -176,6 +202,13 @@ export async function startFakeSite(): Promise<FakeSite> {
 					200,
 					"text/html; charset=utf-8",
 					`<!doctype html><html><head><title>这是第一行标题文字\n这是第二行标题文字</title></head><body><article><p>${"这一段是用来凑长度的正文内容。".repeat(12)}</p></article></body></html>`,
+				);
+			case "/long-title":
+				return send(
+					res,
+					200,
+					"text/html; charset=utf-8",
+					`<!doctype html><html><head><title>${LONG_TITLE}</title></head><body><article><p>${"这一段是用来凑长度的正文内容。".repeat(12)}</p></article></body></html>`,
 				);
 			case "/doc.md":
 				return send(res, 200, "text/markdown; charset=utf-8", "# Markdown 文档\n\n**原样**返回。");

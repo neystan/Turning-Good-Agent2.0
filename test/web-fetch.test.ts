@@ -18,6 +18,7 @@ import {
 	startFakeSite,
 	TEST_RESOLVER,
 	TEST_RULE,
+	UNTAGGED_TEXT,
 	WIDE_TEXT,
 	webOptions,
 } from "./fixtures/fake-site.ts";
@@ -161,6 +162,14 @@ describe("web_fetch 的内容处理", () => {
 		const site = await startFakeSite();
 		const { text } = await webFetch(site, `${site.base}/relative-base`);
 		expect(text).toContain(`[相对于 base 的链接](${site.base}/docs/intro)`);
+	});
+
+	it("标题超过 200 个字符时只留前 200 个（按码点算，emoji 不从中间截开），末尾加…，结果开头和 details 里都是", async () => {
+		const site = await startFakeSite();
+		const { result, text } = await webFetch(site, `${site.base}/long-title`);
+		const title = `${"很".repeat(199)}😀…`;
+		expect(text.split("\n")[0]).toBe(`标题：${title}`);
+		expect(result.details).toMatchObject({ title, via: "direct" });
 	});
 
 	it("标题里的换行合成一个空格，结果开头和 details 里都是", async () => {
@@ -316,6 +325,22 @@ describe("web_fetch 的 Jina 兜底", () => {
 		await expect(webFetch(site, `${site.base}/missing`)).rejects.toMatchObject({ message: "网页不存在（HTTP 404）" });
 		await expect(webFetch(site, `${site.base}/gone`)).rejects.toMatchObject({ message: "网页不存在（HTTP 410）" });
 		expect(jinaRequests(site)).toHaveLength(before);
+	});
+
+	it("解析出来没有根元素的正文（空的、只有注释或 doctype、没有标签的短文字、当成 HTML 的 JSON、没写类型的空正文、204）：改用 Jina", async () => {
+		const site = await startFakeSite();
+		for (const name of ["empty", "comment", "doctype", "text", "json", "untyped", "no-content"]) {
+			const url = `${site.base}/rootless/${name}`;
+			const { result } = await webFetch(site, url);
+			expect(result.details, name).toEqual({ url, title: "Jina 读到的标题", via: "jina", truncated: false });
+			expect(site.requests.at(-1), name).toBe(`/jina/${url}`);
+		}
+		// 没有标签、但足够长的文字：包上 <body> 以后照常提取，不发给 Jina。
+		const url = `${site.base}/rootless/long-text`;
+		const { result, text } = await webFetch(site, url);
+		expect(result.details).toEqual({ url, via: "direct", truncated: false });
+		expect(text).toBe(`网址：${url}\n\n${UNTAGGED_TEXT}`);
+		expect(site.requests.at(-1)).toBe("/rootless/long-text");
 	});
 
 	it("Jina 也失败时，出错说明写明两边的原因，429 时说明限额；提取到的正文太短时先试 Jina，失败就返回提取到的内容", async () => {

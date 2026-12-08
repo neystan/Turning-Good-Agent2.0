@@ -231,8 +231,8 @@ describe("执行顺序", () => {
 
 describe("bash 的超时", () => {
 	it("改装后的 bash：没给超时按 120 秒，超过 600 秒按 600 秒；说明写明默认值和上限", async () => {
-		// 改装工具用不到数据目录和 Exa，随便给一个；Exa 的连接不搜索就不联网。
-		const wrap = tgaExtension("data", { exa: new ExaConnection() }).wraps?.find(
+		// 改装工具用不到数据目录、Exa 和日志，随便给一个；Exa 的连接不搜索就不联网。
+		const wrap = tgaExtension("data", { exa: new ExaConnection(), log: () => {} }).wraps?.find(
 			(item) => "tool" in item && item.tool === "bash",
 		);
 		if (wrap === undefined || !("tool" in wrap)) throw new Error("TGA 扩展没有改装 bash");
