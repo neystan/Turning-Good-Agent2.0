@@ -30,14 +30,25 @@ export function tgaMdPath(dataDir: string): string {
 	return join(dataDir, "TGA.md");
 }
 
-/** 读 TGA.md 的原文；文件不存在时为 undefined，其他错误（没有权限、被换成了文件夹等）照常抛出。 */
+/**
+ * 严格的 UTF-8 解码器：遇到不合法的字节就抛错（错误代号 ERR_ENCODING_INVALID_ENCODED_DATA），不换成 U+FFFD；
+ * 开头的 BOM 留在结果里，由 normalize() 去掉、restoreFormat() 写回。
+ */
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * 读 TGA.md 的原文，严格按 UTF-8 解码。文件不存在时为 undefined；其他错误照常抛出，包括没有权限、被换成了文件夹，
+ * 以及不是合法的 UTF-8：宽松解码会把那些字节换成 U+FFFD，注入的是乱码，edit_tga_md 改写以后原文就丢了。
+ */
 async function readRaw(dataDir: string): Promise<string | undefined> {
+	let bytes: Uint8Array;
 	try {
-		return await readFile(tgaMdPath(dataDir), "utf8");
+		bytes = await readFile(tgaMdPath(dataDir));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw error;
 	}
+	return utf8.decode(bytes);
 }
 
 /** 换行统一成 \n：\r\n 和单独的 \r 都换成 \n，和 pi 的 edit 工具一样。 */
@@ -50,7 +61,7 @@ function normalize(raw: string): string {
 	return toLf(raw.startsWith(BOM) ? raw.slice(BOM.length) : raw);
 }
 
-/** 读 TGA.md：去掉开头的 BOM，换行统一成 \n。文件不存在时当作空的；其他错误照常抛出。 */
+/** 读 TGA.md：去掉开头的 BOM，换行统一成 \n。文件不存在时当作空的；其他错误（包括不是合法的 UTF-8）照常抛出。 */
 export async function readTgaMd(dataDir: string): Promise<string> {
 	const raw = await readRaw(dataDir);
 	return raw === undefined ? "" : normalize(raw);

@@ -24,4 +24,4 @@
 2. 写模型配置 `~/.tgagent/server/models.json`，例如 `{ "providers": { "deepseek": { "apiKey": "<你的密钥>" } } }`。格式见 [docs/SPEC.md](docs/SPEC.md) 第 4 节。之后也可以在命令行客户端里用 `/model add` 添加厂商或更换密钥。
 3. 在一个终端里运行 `tga serve`，启动后端。
 4. 在另一个终端里运行 `tga cli`，开始对话。回车发送，Ctrl+J 换行，Esc 中止回答，Ctrl+C 退出。在输入框开头打 `/` 会弹出命令菜单：`/new` 新建对话，`/list` 查看和切换对话，`/switch 编号` 直接切换，`/model` 换当前对话的模型，`/model add` 添加厂商。
-5. 可选：在 `~/.tgagent/server/TGA.md` 里写你是谁、希望 TGA 怎么称呼和回答你、做事的规矩，建议分成"## 用户""## TGA""## 做事规范"三段（见 [docs/SPEC.md](docs/SPEC.md) 3.13）。也可以直接对 TGA 说"记住……"，让它自己写进去。改了以后，各对话的下一条消息就用新内容，不用重启后端。
+5. 可选：在 `~/.tgagent/server/TGA.md` 里写你是谁、希望 TGA 怎么称呼和回答你、做事的规矩，建议分成"## 用户""## TGA""## 做事规范"三段（见 [docs/SPEC.md](docs/SPEC.md) 3.13），用 UTF-8 编码保存（记事本和 VS Code 默认就是）。也可以直接对 TGA 说"记住……"，让它自己写进去。改了以后，各对话的下一条消息就用新内容，不用重启后端。

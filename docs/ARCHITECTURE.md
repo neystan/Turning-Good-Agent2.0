@@ -109,7 +109,7 @@ test/
   - 用 `scanConversations` 分页读出所有对话；每个对话读 `pi.live`（`LiveDoc`）、从前往后第一条用户消息、从后往前第一条消息，再排序。
   - `titleOf()` 把用户消息变成标题。
 - `tga-md.ts`：TGA.md，所有对话共用的用户画像、TGA 的人设和做事规范。
-  - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
+  - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，严格按 UTF-8 解码（`TextDecoder` 的 `fatal`，不合法时抛错，不换成 U+FFFD），去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
 - `atomic-write.ts`：`writeAtomically()` 先写同一目录的临时文件（0o600）并落盘，再改名替换；失败时删掉临时文件，再把错误抛出去。models.json 和 TGA.md 共用。
@@ -281,7 +281,7 @@ test/
   - 工具调用的显示：显示规则用构造好的条目和状态测；界面另有三条接真实后端，让假模型调用 bash、网页工具和 `edit_tga_md`，检查调用行、结果和出错原因。
   - TGA.md：
     - 注入和 `pi.system` 的条数：假模型记下每次请求的消息，按顺序重放系统消息的 `sections`（同名的原地替换、`null` 撤掉、撤掉后再加的排到最后，和 pi-durable 一样），看实际生效的片段和顺序；条数用对话的 `pi.system` 条目数。
-    - 读不了：把 TGA.md 换成同名的文件夹，读的时候报 EISDIR。
+    - 读不了：把 TGA.md 换成同名的文件夹，读的时候报 EISDIR；不是 UTF-8：写入 GBK 编码的字节，检查读的时候抛错，`edit_tga_md` 改写不了，文件的字节不变。
     - 匹配、上限和按行比较是不碰文件的纯函数，直接测；工具本身直接调用 `execute()`，用临时数据目录。没有变化时不写入：比较写入前后文件的编号（`ino`），改名替换会换成新文件。
     - 排队：同时发起两次修改，各加一行，两行都在。不排队时两次都先读到原来的内容，后写的覆盖先写的。
     - `edits` 为空：经过后端，由 pi-durable 按参数定义（`minItems: 1`）拦下，不交给工具执行。

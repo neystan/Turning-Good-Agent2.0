@@ -115,6 +115,9 @@ function updated(edits: number, chars: number): string {
 	return `TGA.md 已更新：改了 ${edits} 处，现在 ${chars} 个字符。各对话下一次请求起用新内容。在回复里告诉用户改了什么。`;
 }
 
+/** "## 用户\n" 的 GBK 编码，不是合法的 UTF-8。Windows PowerShell 5.1 的 Set-Content 在中文系统上默认这样写。 */
+const GBK_USER = Buffer.from([0x23, 0x23, 0x20, 0xd3, 0xc3, 0xbb, 0xa7, 0x0a]);
+
 /** 工具结果条目里的消息：工具名、是否出错、内容和 details。 */
 type ResultMessage = {
 	toolName: string;
@@ -136,6 +139,12 @@ describe("读 TGA.md", () => {
 		const dataDir = await tempDataDir();
 		await mkdir(join(dataDir, "TGA.md"));
 		await expect(readTgaMd(dataDir)).rejects.toMatchObject({ code: "EISDIR" });
+	});
+
+	it("不是合法的 UTF-8 时抛错，不把那些字节换成 U+FFFD", async () => {
+		const dataDir = await tempDataDir();
+		await writeFile(join(dataDir, "TGA.md"), GBK_USER);
+		await expect(readTgaMd(dataDir)).rejects.toMatchObject({ code: "ERR_ENCODING_INVALID_ENCODED_DATA" });
 	});
 });
 
@@ -437,6 +446,18 @@ describe("edit_tga_md", () => {
 		await expect(editTool(dataDir)([{ oldText: "", newText: "称呼：小林" }])).rejects.toThrow(
 			/^读不了 TGA.md（EISDIR）$/,
 		);
+	});
+
+	it("不是合法的 UTF-8 时出错、不写回，文件的字节不变", async () => {
+		const dataDir = await tempDataDir();
+		const path = join(dataDir, "TGA.md");
+		// 后半截是 ASCII：宽松解码时对得上，修改会成功，GBK 写的"用户"就被改写成乱码。
+		const original = Buffer.concat([GBK_USER, Buffer.from("## TGA\n")]);
+		await writeFile(path, original);
+		await expect(editTool(dataDir)([{ oldText: "## TGA\n", newText: "## TGA\n名字：小T\n" }])).rejects.toThrow(
+			/^读不了 TGA.md（ERR_ENCODING_INVALID_ENCODED_DATA）$/,
+		);
+		expect(await readFile(path)).toEqual(original);
 	});
 
 	it("已中止时不写入，出错是已中止", async () => {
