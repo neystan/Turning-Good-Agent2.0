@@ -1,6 +1,6 @@
 # 阶段 A-5：网页工具
 
-状态：进行中。本文是实施 A-5 的依据，只写相对 [SPEC.md](../SPEC.md) 和 [ARCHITECTURE.md](../ARCHITECTURE.md) 的改动。
+状态：已完成（2026-12-08），已归档。本文只作历史记录，不作为开发依据：当前行为以 [SPEC.md](../../SPEC.md) 为准，代码怎么组织以 [ARCHITECTURE.md](../../ARCHITECTURE.md) 为准。
 
 ## 1. 目标
 
@@ -34,7 +34,7 @@
   - 2026-12-05"ws 统一用修复了漏洞的 8.23.1"：覆盖依赖版本的先例。
   - 2026-12-07"本地工具（A-4）"：执行环境；有副作用的工具声明按顺序执行。
   - 2026-12-08"网页工具（A-5）"。
-- A-2 整体审查第 1 条（[reviews/2026-12-06-a-2.md](../reviews/2026-12-06-a-2.md)）。
+- A-2 整体审查第 1 条（[reviews/2026-12-06-a-2.md](../../reviews/2026-12-06-a-2.md)）。
 - pi-durable 1.5.0，已在本机 `pi/` 克隆的 README、类型定义和源码中核对：
   - 自己的工具用 `defineTool()` 定义：参数用 pi-schema 描述，由 Harness 校验；`execute(args, api, context)` 抛错时，模型得到出错结果。`replay: "safe"` 的工具在后端中途重启后重新执行；不写 `executionMode` 时按设置的默认值，同一轮同时执行。
   - 结果分 `output`（给模型）和 `details`（给界面），两者都存进 `pi.tool-result` 条目的消息里，`details` 在消息的 `details` 字段。
