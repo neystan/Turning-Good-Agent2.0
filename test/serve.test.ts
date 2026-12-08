@@ -1,10 +1,12 @@
 import type { ChildProcess } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { acquireLock } from "../src/server/data-dir.ts";
 import { type Server, startServer } from "../src/server/serve.ts";
 import { StartupError } from "../src/server/startup-error.ts";
@@ -102,6 +104,44 @@ describe("startServer", () => {
 		const server = await start({ dataDir, port: 0 });
 		expect(await rootModel(server)).toEqual({ provider: "deepseek", modelId: "deepseek-flash" });
 	});
+
+	it("端口被占用导致启动失败时，不接着做上次没做完的工作；换个端口启动以后才接着答完", async () => {
+		// 第一次启动：模型慢慢回答，回答进行中正常关闭，留下一个没答完的回答。
+		const first = fauxModels({ tokensPerSecond: 20 });
+		first.faux.setResponses([fauxAssistantMessage("这个回答很长，会被关闭打断。".repeat(20))]);
+		const server = await startServer({ dataDir, port: 0, models: first });
+		await server.root.submit({ type: "input", content: "请慢慢回答" }, BACKGROUND_CONTEXT);
+		await vi.waitFor(() => expect(first.faux.state.callCount).toBe(1));
+		// 盯住 pi-durable 的 Harness 实现类的 resume()：两种顺序只差几毫秒，看模型有没有被请求测不稳定。
+		const resume = vi.spyOn(Object.getPrototypeOf(server.harness), "resume");
+		onTestFinished(() => resume.mockRestore());
+		await server.close();
+
+		// 端口被占着：启动失败，没调 resume()，模型也没被请求。
+		const blocker = createServer();
+		await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+		onTestFinished(() => new Promise<void>((resolve) => blocker.close(() => resolve())));
+		const { port } = blocker.address() as AddressInfo;
+		const second = fauxModels();
+		second.faux.setResponses([fauxAssistantMessage("不该出现的回答")]);
+		await expect(startServer({ dataDir, port, models: second })).rejects.toThrow(`端口 ${port} 已被占用`);
+		expect(resume).not.toHaveBeenCalled();
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect(second.faux.state.callCount).toBe(0);
+
+		// 换一个端口：开始监听以后接着做，没答完的回答重新请求、答完。
+		const third = fauxModels();
+		third.faux.setResponses([fauxAssistantMessage("接着答完了")]);
+		const restarted = await start({ dataDir, port: 0, models: third });
+		expect(resume).toHaveBeenCalledTimes(1);
+		await vi.waitFor(() => expect(third.faux.state.callCount).toBe(1));
+		await restarted.root.waitForIdle(BACKGROUND_CONTEXT);
+		const page = await restarted.root.entries({ order: "descending" }, 1, undefined, BACKGROUND_CONTEXT);
+		expect(page.items[0]?.model?.[0]).toMatchObject({
+			role: "assistant",
+			content: [{ type: "text", text: "接着答完了" }],
+		});
+	}, 30_000);
 
 	it("关闭后释放单实例锁，关闭可以重复调用", async () => {
 		const server = await startServer({ dataDir, port: 0, models: fauxModels() });

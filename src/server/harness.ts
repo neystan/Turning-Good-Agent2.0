@@ -9,7 +9,8 @@ import { workspaceEnv } from "./execution-env.ts";
 import { tgaExtension, type WebTools } from "./extension.ts";
 
 /**
- * 打开数据目录下的 tga.db 和 Harness，然后调用 resume()：上次没做完的工作（比如没答完的回答）从这里接着做。
+ * 打开数据目录下的 tga.db 和 Harness。不调用 resume()：上次没做完的工作（比如没答完的回答）等调用方开始监听以后
+ * 再接着做（startServer()），免得启动失败时已经把模型请求和网页请求重新发出去了。
  * 注册表依次装上 pi 的 CodingTools（读、写、编辑、bash）和 TGA 扩展（系统提示片段、时间标记、改装其中三个工具、
  * 网页工具和外部内容提示）。对话不另外选择扩展，所以所有对话都用这两个，包括装上之前建的。
  * 工具的执行环境由 workspaceEnv() 按对话建。其余设置用 pi-durable 的默认值。
@@ -39,7 +40,6 @@ export async function openHarness(
 		await storage.close(BACKGROUND_CONTEXT);
 		throw error;
 	}
-	harness.resume();
 	return harness;
 }
 

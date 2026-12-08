@@ -60,7 +60,7 @@ test/
 
 - `serve-command.ts`：`serveCommand()` 是 `tga serve`：解析参数，参数没问题时才用动态 import 加载 `serve.ts`，交给 `runServer()`。它只用 Node 自带的模块，所以 `tga serve --help` 和参数出错时不加载后端（pi-durable、linkedom 等），马上就有输出。
 - `serve.ts`：
-  - `startServer()` 按顺序启动后端，返回端口、Harness、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。数据目录用 0o700 建；拿到单实例锁以后先清理 models.json 和 TGA.md 残留的临时文件（`removeLeftoverTemps()`）。
+  - `startServer()` 按顺序启动后端，返回端口、Harness、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。数据目录用 0o700 建；拿到单实例锁以后先清理 models.json 和 TGA.md 残留的临时文件（`removeLeftoverTemps()`）。网关开始监听以后才调 `harness.resume()`；启动失败时按 `closer()` 的顺序释放已经拿到的网关、Harness、Exa 的连接和锁。
   - 模型配置：读 models.json 启动时用 `fileModelConfig()`；测试直接传入假模型时用 `fixedModelConfig()`，不读也不写文件。建好的配置交给 Harness（取当前的 Models）和网关（请求处理）。
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，关闭 Harness，断开 Exa 的连接，关闭所有连接，释放锁。
@@ -84,7 +84,7 @@ test/
   - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
   - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
-  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入 `env: workspaceEnv(dataDir)` 和 `onReport`，其余设置用默认值。之后调 `resume()`。
+  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入 `env: workspaceEnv(dataDir)` 和 `onReport`，其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
   - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
   - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
 - `execution-env.ts`：工具的执行环境。
@@ -194,6 +194,7 @@ test/
 
 - 单实例锁的 SQLite 连接由 `data-dir.ts` 的 `heldLocks` 一直持有。node:sqlite 的连接被垃圾回收时会自动关闭，锁也就丢了，所以不能只靠调用方留着释放函数。
 - 所有 pi-durable 调用都用 `BACKGROUND_CONTEXT`。
+- `harness.resume()` 只在网关开始监听以后调：在这之前的任何一步失败，上次没做完的工作（模型请求、网页请求）都不能先发出去。监听之后、`resume()` 之前收到的请求照常处理：按 pi-durable 规范 2.2，只读的调用不启动调度，`submit()`、`abort()` 等会顺带启动。
 - watch 的推送顺序固定：先回 `result`，再推送 `watch.value`，之后才推送 `watch.ops`。
   - `watch.value` 用的是建立 watch 时的 `handle.value`。监听函数要等 `watch.value` 发出后才推送增量。
   - 同一连接、同一对话的 watch，在第一次 await 之前就占好位置，同时到达的第二个 watch 会被拒绝。
@@ -276,6 +277,7 @@ test/
   - 心跳：后端的心跳用 vitest 的假定时器，只替换 `setInterval`。CLI 的心跳超时只替换 `setTimeout`、`clearTimeout`，配合一个从不 ping 的简易后端。不为测试加配置项。
   - 压缩：用 pi-durable 的默认设置触发。把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
   - 存储出错：测试进程另开一个连接，拿住 tga.db 的写锁。后端提交时等 5 秒（pi-durable 的默认值）拿不到锁，就会报错。
+  - 启动失败时不接着做上次的工作：先在回答进行中正常关闭，留下没答完的回答，再在被占用的端口上启动。监听和 `resume()` 的先后只差几毫秒，看模型有没有被请求测不稳定，所以用 `vi.spyOn` 盯住 pi-durable 的 Harness 实现类原型上的 `resume()`（从 `server.harness` 取原型），启动失败时它没被调用。
   - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录。起子进程的用例都显式设 30 秒超时：全量并发跑时，子进程启动比单独跑慢 1 到 3 倍，vitest 默认的 5 秒不够。
   - 列出对话不写存储：先等回答的进度写入落定（最多推迟 1 秒），再在列出前后各用只读连接读一次 `durable_metadata` 的 `next_id`、`next_seq`，两者不变。
   - 切换对话时旧对话的推送：`connection.test.ts` 里有一个简易后端，可以扣住某个回应，等切换以后再放出旧对话的推送、`watch.end` 和补缺口结果，检查它们没有进入新视图。切换期间不收消息也这样测：扣住 `entries` 或 `create`，这时 `send()` 返回 false；切换完成后检查后端收到的每条 `submit` 的对话编号，包括断线后的重发。

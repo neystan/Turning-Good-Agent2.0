@@ -52,8 +52,8 @@ export type Server = {
 
 /**
  * 按顺序启动后端：建数据目录（只有自己能进，0700）、加单实例锁、清理上次没写完的临时文件、准备令牌、读取 models.json、
- * 建 Exa 的连接（不联网）、打开 Harness 并接着做上次没做完的工作、确保根对话存在、开始监听。任何一步失败，
- * 都先释放已经拿到的 Harness、Exa 的连接和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
+ * 建 Exa 的连接（不联网）、打开 Harness、确保根对话存在、开始监听，最后才接着做上次没做完的工作。任何一步失败，
+ * 都先释放已经拿到的网关、Harness、Exa 的连接和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
  */
 export async function startServer(options: ServerOptions): Promise<Server> {
 	const { dataDir } = options;
@@ -64,6 +64,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 	const failed = Promise.withResolvers<unknown>();
 	const exa = new ExaConnection(options.web?.exa);
 	let harness: Harness | undefined;
+	let gateway: Gateway | undefined;
 	try {
 		const modelsPath = join(dataDir, "models.json");
 		// 拿到锁以后才清理：这时没有别的后端在写这些文件。
@@ -83,13 +84,18 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 			{ exa, fetch: options.web?.fetch, log },
 		);
 		const root = await ensureRootConversation(harness, defaultModel);
-		const gateway = await startGateway({ harness, models: modelConfig, token, port: options.port, log });
+		gateway = await startGateway({ harness, models: modelConfig, token, port: options.port, log });
+		// 开始监听以后才接着做上次没做完的工作：端口被占用等启动失败时，上次的模型请求、网页请求不会先重新发出去。
+		// 监听之后、这里之前收到的请求照常处理：只读的请求不启动 pi-durable 的调度，submit、abort 会顺带启动它（规范 2.2）。
+		harness.resume();
 		const close = closer(harness, exa, gateway, releaseLock);
 		return { port: gateway.port, harness, root, token, failed: failed.promise, close };
 	} catch (error) {
-		// 要报告的是启动失败的原因；关闭 Harness 时再出的错不再抛出，免得盖住它。
+		// 要报告的是启动失败的原因；关闭时再出的错不再抛出，免得盖住它。顺序和 closer() 一样。
+		gateway?.stopAccepting();
 		await harness?.close(BACKGROUND_CONTEXT).catch(() => {});
 		await exa.close();
+		await gateway?.closeConnections();
 		releaseLock();
 		throw error;
 	}
