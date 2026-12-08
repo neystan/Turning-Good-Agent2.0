@@ -13,7 +13,7 @@ import {
 	liveAnswer,
 	modelItem,
 	problemsText,
-	queueText,
+	QueueView,
 	statusText,
 } from "../src/cli/ui/render.ts";
 
@@ -416,6 +416,18 @@ describe("正在生成的回答", () => {
 });
 
 describe("排队和待发的消息", () => {
+	/** 排队区显示 state 时，按 width 渲染出的各行。 */
+	function queueOf(state: ConnectionState, width = 40): string[] {
+		const view = new QueueView();
+		view.update(state);
+		return textOf(view, width);
+	}
+
+	/** 只有一条待发消息 text 的状态。 */
+	function waiting(text: string): ConnectionState {
+		return stateWith({ docs: {}, pending: [{ requestId: "r-1", text, status: "waiting" }] });
+	}
+
 	it("先列收件箱里排队的用户消息，再列待发列表；直接写入条目的提交不算", () => {
 		const state = stateWith({
 			docs: {
@@ -431,8 +443,37 @@ describe("排队和待发的消息", () => {
 				{ requestId: "r-2", text: "还没发出", status: "waiting" },
 			],
 		});
-		expect(plain(queueText(state))).toEqual(["排队中：排队的一条", "等待发送：已经发出", "等待发送：还没发出"]);
-		expect(queueText(stateWith({ docs: {} }))).toBe("");
+		expect(queueOf(state)).toEqual(["排队中：排队的一条", "等待发送：已经发出", "等待发送：还没发出"]);
+		expect(queueOf(stateWith({ docs: {} }))).toEqual([]);
+	});
+
+	it("长消息折叠：每条最多显示 3 行，多了写还有几行；按屏幕上显示的行数算", () => {
+		// 30 行的消息：每条单独折叠，后面的消息照常显示。
+		const log = Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 行`).join("\n");
+		const state = stateWith({
+			docs: { "pi.inbox": { items: [{ id: 5, mode: "steer", content: log }] } },
+			pending: [{ requestId: "r-1", text: "短的一条", status: "waiting" }],
+		});
+		expect(queueOf(state)).toEqual(["排队中：第 1 行", "第 2 行", "第 3 行", "……还有 27 行", "等待发送：短的一条"]);
+
+		// 没有换行的长文字按宽度折行以后算：20 列宽时 45 个汉字连同"等待发送："折成 5 行。
+		expect(queueOf(waiting("长".repeat(45)), 20)).toEqual([
+			"等待发送：长长长长长",
+			"长".repeat(10),
+			"长".repeat(10),
+			"……还有 2 行",
+		]);
+		// 正好 3 行时不折叠。
+		expect(queueOf(waiting("长".repeat(25)), 20)).toEqual(["等待发送：长长长长长", "长".repeat(10), "长".repeat(10)]);
+	});
+
+	it("宽度变了重新折行；消息变了重新显示", () => {
+		const view = new QueueView();
+		view.update(waiting("长".repeat(45)));
+		expect(textOf(view, 20)).toHaveLength(4);
+		expect(textOf(view, 120)).toEqual([`等待发送：${"长".repeat(45)}`]);
+		view.update(stateWith({ docs: {} }));
+		expect(textOf(view, 120)).toEqual([]);
 	});
 });
 
@@ -596,14 +637,15 @@ describe("来自后端的文字", () => {
 	});
 
 	it("排队和待发的消息，状态栏里的模型名、失败原因、提示和 models.json 的问题：去掉终端控制序列，换行保留", () => {
-		const queue = queueText(
+		const queue = new QueueView();
+		queue.update(
 			stateWith({
 				docs: { "pi.inbox": { items: [{ id: 5, mode: "steer", content: HOSTILE }] } },
 				pending: [{ requestId: "r-1", text: HOSTILE, status: "waiting" }],
 			}),
 		);
-		expectClean(queue);
-		expect(plain(queue)).toEqual([`排队中：${SHOWN_LINE}`, "第二行", `等待发送：${SHOWN_LINE}`, "第二行"]);
+		expectClean(queue.render(80).join("\n"));
+		expect(textOf(queue, 80)).toEqual([`排队中：${SHOWN_LINE}`, "第二行", `等待发送：${SHOWN_LINE}`, "第二行"]);
 
 		const model = { provider: "代理\x1b]0;改标题\x07", modelId: HOSTILE_LINE };
 		const failed = statusText(stateWith({ docs: { "pi.agent": { model } }, error: HOSTILE }));

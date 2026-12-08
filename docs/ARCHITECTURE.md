@@ -172,7 +172,8 @@ test/
   - 每次工具调用是一个 `ToolCallView`，渲染时按宽度截断每行。工具的参数和输出先经过 `safeLines()`：去掉控制序列、制表符换成空格、按行拆开，再把剩下的控制字符换成空格。网页标题、网址、文件名和 TGA.md 的行经过 `oneLine()`，拼成一行。
   - 其他来自后端的文字（用户消息、回答、标题、模型名、出错原因、提示等）交给组件之前经过 `safeText()`：和 `safeLines()` 一样处理，再按换行拼回去，保留换行。
   - `AnswerView`：回答。可以反复 `update()`，复用已有的 Markdown 组件；工具调用块不显示。
-  - `liveAnswer()`、`queueText()`、`statusText()`：正在生成的回答、排队和待发的消息、状态栏。`statusText()` 有界面的提示（`Hint`）时显示提示，红色或灰色。
+  - `liveAnswer()`、`statusText()`：正在生成的回答、状态栏。`statusText()` 有界面的提示（`Hint`）时显示提示，红色或灰色。
+  - `QueueView`：排队和待发的消息。每条按宽度折行以后最多显示 3 行，多了再加一行"……还有 N 行"（`fold()`）；折行的结果按宽度缓存，消息没变时 `update()` 什么都不做。
   - `conversationItem()`、`ago()`：对话列表的一行、"多久之前"。
   - `modelItem()`、`currentModel()`、`sameModel()`、`problemsText()`：模型列表的一行、当前模型、比较两个模型、models.json 的问题。
   - 16 色的主题，输入框、命令菜单、对话列表和模型列表共用；灰色 `gray` 也给添加框用。
@@ -265,7 +266,7 @@ test/
   - `tcp-proxy.ts`：CLI 和后端之间的 TCP 代理。可以切断连接、拒绝新连接、丢掉一个方向的数据，或者暂停读取后端发来的数据（模拟客户端不读数据）。
   - `emit-sigint.ts`：在 Windows 上，Node 给子进程发 SIGINT 等于强行结束它。所以子进程用 `node --import` 预先加载这个文件：标准输入每收到一行 `SIGINT`，就触发一次 SIGINT 事件。
   - `trace-imports.ts`：子进程用 `node --import` 预先加载，之后每加载一个模块就往标准错误写一行，用来检查 `tga serve --help` 不加载后端。
-  - `fake-terminal.ts`：实现 pi-tui `Terminal` 接口的假终端，用来测试界面的按键和显示。
+  - `fake-terminal.ts`：实现 pi-tui `Terminal` 接口的假终端，用来测试界面的按键和显示。行数默认 50，测内容高过一屏的情况时调小。
   - `view.ts`：把 `TranscriptView` 展开成完整的视图，再从中取出用户消息、回答等。
 - 几种不好测的情况：
   - 心跳：后端的心跳用 vitest 的假定时器，只替换 `setInterval`。CLI 的心跳超时只替换 `setTimeout`、`clearTimeout`，配合一个从不 ping 的简易后端。不为测试加配置项。
@@ -274,6 +275,7 @@ test/
   - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录。起子进程的用例都显式设 30 秒超时：全量并发跑时，子进程启动比单独跑慢 1 到 3 倍，vitest 默认的 5 秒不够。
   - 列出对话不写存储：先等回答的进度写入落定（最多推迟 1 秒），再在列出前后各用只读连接读一次 `durable_metadata` 的 `next_id`、`next_seq`，两者不变。
   - 切换对话时旧对话的推送：`connection.test.ts` 里有一个简易后端，可以扣住某个回应，等切换以后再放出旧对话的推送、`watch.end` 和补缺口结果，检查它们没有进入新视图。切换期间不收消息也这样测：扣住 `entries` 或 `create`，这时 `send()` 返回 false；切换完成后检查后端收到的每条 `submit` 的对话编号，包括断线后的重发。
+  - 整屏重画：pi-tui 整屏重画时清屏连同滚动记录，会写出 `\x1b[3J`，数它就知道有没有整屏重画。排队区折叠用 20 行高的假终端测：排着 40 行的消息，回答流式更新几次，不该出现它。
   - 命令菜单、列表和添加框：用假终端打字、按键。它们是异步出现的，等它们出现在输出里再按下一个键。pi-tui 只写出变了的行，画面和上一次一样时什么都不写，所以要等的是每一步的新画面。
   - 换模型以后的回答：假模型有 faux-1、faux-2 两个，换成 faux-2 后发消息，看回答记的模型；正在回答时换，正在进行的回答仍是 faux-1。
   - 重新读取和添加以后，发给厂商的请求用了哪个模型、哪个密钥：`model-requests.test.ts` 在 127.0.0.1 上起一个假厂商，models.json 里的自定义厂商指向它；它记下每个请求的密钥和模型，一律回 401。

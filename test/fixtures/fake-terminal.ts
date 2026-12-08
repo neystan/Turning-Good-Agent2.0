@@ -1,13 +1,18 @@
-// 测试用：实现 pi-tui 的 Terminal 接口的假终端。宽高固定，记下界面写出的全部内容；用 type() 模拟按键。
+// 测试用：实现 pi-tui 的 Terminal 接口的假终端。宽 80 列，高默认 50 行；记下界面写出的全部内容，用 type() 模拟按键。
 import type { Terminal } from "@earendil-works/pi-tui";
 
 export class FakeTerminal implements Terminal {
 	readonly columns = 80;
-	readonly rows = 50;
+	readonly rows: number;
 	readonly kittyProtocolActive = false;
 	/** 界面写出的全部内容，包括控制序列。 */
 	output = "";
 	#onInput: ((data: string) => void) | undefined;
+
+	/** rows 是终端的行数，测试内容高过一屏的情况时调小。 */
+	constructor(rows = 50) {
+		this.rows = rows;
+	}
 
 	/** 界面启动时调用，记下处理输入的函数。 */
 	start(onInput: (data: string) => void): void {

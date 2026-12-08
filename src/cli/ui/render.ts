@@ -26,7 +26,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { ConversationSummary, ModelRef } from "../../protocol/messages.ts";
-import type { ConnectionState, ConnectionStatus, PendingMessage } from "../connection.ts";
+import type { ConnectionState, ConnectionStatus } from "../connection.ts";
 
 /** 返回一个给文字加样式的函数。只用调色板序号表示的颜色，所以按 256 色输出即可。 */
 function paint(style: TextStyle): (text: string) => string {
@@ -385,13 +385,59 @@ function queuedInputs(state: ConnectionState): InputContent[] {
 	return items.flatMap((item) => (item.mode === "write" ? [] : [item.content]));
 }
 
-/** 排队中（pi.inbox）和待发列表里的消息，灰色，按先后顺序各占一段；都没有时为空字符串。 */
-export function queueText(state: ConnectionState): string {
-	const lines = [
-		...queuedInputs(state).map((content) => `排队中：${inputText(content)}`),
-		...state.pending.map((message: PendingMessage) => `等待发送：${message.text}`),
-	];
-	return lines.map((line) => gray(safeText(line))).join("\n");
+/** 排队区每条消息最多显示几行（按终端宽度折行以后算），多出来的写成一行"……还有 N 行"。 */
+const QUEUE_LINES = 3;
+
+/** 排队区的一条消息：标签（"排队中"或"等待发送"）和原文。 */
+type QueuedMessage = { readonly label: string; readonly text: string };
+
+/**
+ * 排队中（pi.inbox）和待发列表里的消息，灰色，按先后顺序各占一段。每条按宽度折行以后最多显示 QUEUE_LINES 行，
+ * 多出来的写成一行"……还有 N 行"：回答进行中粘贴一段很长的日志时，排队区不会高过一屏、把正在生成的回答挤到可见区域上方，
+ * 不然 pi-tui 每次流式更新都要清屏、整个重画。按行数算的是屏幕上显示的行，一整段不换行的长文字折行后同样会很高。
+ * 折行的结果按宽度缓存：流式更新时排队的消息一般不变，不用每次重新折行。
+ */
+export class QueueView implements Component {
+	#messages: readonly QueuedMessage[] = [];
+	#cache: { width: number; lines: string[] } | undefined;
+
+	/** 换成 state 里排队和待发的消息。和上次一样时（流式更新时一般都一样）什么都不做。 */
+	update(state: ConnectionState): void {
+		const messages = [
+			...queuedInputs(state).map((content) => ({ label: "排队中", text: inputText(content) })),
+			...state.pending.map((message) => ({ label: "等待发送", text: message.text })),
+		];
+		const same =
+			messages.length === this.#messages.length &&
+			messages.every(
+				(message, i) => message.label === this.#messages[i]?.label && message.text === this.#messages[i]?.text,
+			);
+		if (same) return;
+		this.#messages = messages;
+		this.#cache = undefined;
+	}
+
+	/** 各条消息折行、折叠以后的行，灰色；文字来自后端，先去掉控制序列。没有消息时为空数组。 */
+	render(width: number): string[] {
+		if (this.#cache?.width !== width) {
+			const lines = this.#messages.flatMap(({ label, text }) =>
+				fold(wrapTextWithAnsi(safeText(`${label}：${text}`), Math.max(1, width))),
+			);
+			this.#cache = { width, lines: lines.map(gray) };
+		}
+		return this.#cache.lines;
+	}
+
+	/** 主题变了：下次渲染时重新折行。 */
+	invalidate(): void {
+		this.#cache = undefined;
+	}
+}
+
+/** 一条消息折行以后的行：不超过 QUEUE_LINES 行时原样返回，否则只留前 QUEUE_LINES 行，再加一行"……还有 N 行"。 */
+function fold(lines: string[]): string[] {
+	if (lines.length <= QUEUE_LINES) return lines;
+	return [...lines.slice(0, QUEUE_LINES), `……还有 ${lines.length - QUEUE_LINES} 行`];
 }
 
 const STATUS_TEXT: Readonly<Record<ConnectionStatus, string>> = {

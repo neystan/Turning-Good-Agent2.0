@@ -32,7 +32,7 @@ import {
 	liveAnswer,
 	modelItem,
 	problemsText,
-	queueText,
+	QueueView,
 	sameModel,
 	statusText,
 } from "./render.ts";
@@ -107,7 +107,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	const transcript = new Container();
 	const live = new AnswerView();
 	const liveTools = new LiveToolsView();
-	const queue = new Text("", 0, 0);
+	const queue = new QueueView();
 	const status = new Text("", 0, 0);
 	const editor = new Editor(tui, EDITOR_THEME);
 	editor.setAutocompleteProvider(commandAutocomplete());
@@ -176,7 +176,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		showTranscript(state);
 		live.update(liveAnswer(state));
 		liveTools.update(state, argsOf);
-		queue.setText(queueText(state));
+		queue.update(state);
 		status.setText(statusText(state, hint));
 		tui.requestRender();
 	}

@@ -170,6 +170,43 @@ describe("界面", () => {
 		expect(positions).toEqual([...positions].sort((a, b) => a - b));
 	});
 
+	it("排队的长消息折叠显示，回答流式更新时不整屏重画", async () => {
+		// 只有 20 行高的终端，排队的消息有 40 行。全文显示的话排队区高过一屏，正在生成的回答落到可见区域上方，
+		// pi-tui 每次更新都要清屏连同滚动记录、整个重画（写出 \x1b[3J）。
+		const terminal = new FakeTerminal(20);
+		const app = startApp(terminal, fakeConnection(EMPTY));
+		onTestFinished(() => app.stop());
+		const log = Array.from({ length: 40 }, (_, i) => `日志第 ${i + 1} 行`).join("\n");
+		const docs = FULL.view?.docs ?? {};
+		/** 回答正在生成到 text、收件箱里排着那条长消息的状态。 */
+		const generating = (text: string): ConnectionState => ({
+			...FULL,
+			pending: [],
+			view: {
+				...FULL.view,
+				docs: {
+					...docs,
+					"pi.live": {
+						...(docs["pi.live"] as object),
+						generation: { attempt: 1, message: { content: [{ type: "text", text }] } },
+					},
+					"pi.inbox": { items: [{ id: 4, mode: "steer", content: log }] },
+				},
+			} as TranscriptView,
+		});
+		app.update(generating("正在生成"));
+		await vi.waitFor(() => expect(screen(terminal)).toContain("正在生成"));
+		const mark = terminal.output.length;
+		for (let i = 1; i <= 5; i++) {
+			const text = `正在生成${"。".repeat(i)}`;
+			app.update(generating(text));
+			await vi.waitFor(() => expect(screen(terminal, mark)).toContain(text));
+		}
+		expect(terminal.output.slice(mark)).not.toContain("\x1b[3J");
+		expect(screen(terminal)).toContain("排队中：日志第 1 行");
+		expect(screen(terminal)).not.toContain("日志第 4 行");
+	});
+
 	it("回答里的链接显示成文字加地址，不用终端的超链接；终端支持超链接时也一样", async () => {
 		// 装成支持超链接的终端（PI_HYPERLINKS 是 pi-tui 认的开关）。不关掉的话，链接会写成只显示文字的超链接。
 		vi.stubEnv("PI_HYPERLINKS", "1");
