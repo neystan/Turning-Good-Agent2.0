@@ -120,7 +120,7 @@ test/
   - `readPage()` 先自己下载、按内容类型处理（`handle()`），需要时改用 Jina（`readWithJina()`，走同一个下载器）；`finish()` 写结果开头几行，用 `truncate()` 截断，全文经这次调用的执行环境（`api.env.writeFile()`）写进工作文件夹。
   - `WebFetchOptions` 是只给测试用的参数：地址规则、DNS 解析、Jina 的地址、超时。
 - `web-search.ts`：
-  - `ExaConnection` 管 Exa 的连接：第一次搜索时用 pi-mcp 的 `McpClient` 加 `StreamableHttpTransport` 连接，之后复用；同时到达的搜索共用一次连接过程。连接层面的失败（`isConnectionFailure()`）丢掉客户端，重连再试一次。等连接时用 chord 的 `awaitWithContext()`，中止只结束这一次等待。`close()` 断开，之后不再连接。`ExaOptions` 是只给测试用的地址和超时。
+  - `ExaConnection` 管 Exa 的连接：第一次搜索时用 pi-mcp 的 `McpClient` 加 `StreamableHttpTransport` 连接，之后复用；同时到达的搜索共用一次连接过程。连接层面的失败（`isConnectionFailure()`）丢掉客户端，重连再试一次。等连接时用 chord 的 `awaitWithContext()`，中止只结束这一次等待。连接过程一建好就挂一个空的 `catch`：开始时中止信号已经触发的调用不等它，没有别的调用在等时，连接失败会成为未处理的拒绝，Node 会因此结束后端进程。`close()` 断开，之后不再连接。`ExaOptions` 是只给测试用的地址和超时。
   - `createWebSearchTool()` 建 web_search；`describeFailure()` 把 pi-mcp 的错误换成中文说明。
 - `error-reason.ts`：`errorReason()` 取错误的原因，`AggregateError`（一个主机名的几个地址都连不上）时列出每个地址的原因。两个工具共用。
 

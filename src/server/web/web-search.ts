@@ -94,6 +94,8 @@ export class ExaConnection {
 	/**
 	 * 取当前的客户端：还没有时新建一个并开始连接（客户端名 tgagent；不开服务端推送用的 GET 流，搜索用不到）。
 	 * 连接失败时 pi-mcp 已经关闭了这个客户端，这里把它清掉，下次搜索重新连接。
+	 * ready 建好就挂一个空的 catch：开始时中止信号已经触发的调用不等它（awaitWithContext 直接拒绝），
+	 * 没有别的调用在等时，连接失败就成了未处理的拒绝，Node 会因此结束后端进程。等它的调用照样各自拿到错误。
 	 */
 	#connect(): Session {
 		if (this.#closed) throw new McpConnectionClosedError("后端正在关闭");
@@ -110,6 +112,7 @@ export class ExaConnection {
 				},
 			),
 		};
+		session.ready.catch(() => {});
 		this.#session = session;
 		return session;
 	}

@@ -2,7 +2,7 @@ import { createServer } from "node:net";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { McpHttpError } from "@earendil-works/pi-mcp";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Result } from "../src/protocol/messages.ts";
 import { EXTERNAL_CONTENT_NOTICE } from "../src/server/extension.ts";
 import { createWebSearchTool, describeFailure, ExaConnection, type ExaOptions } from "../src/server/web/web-search.ts";
@@ -148,6 +148,28 @@ describe("web_search", () => {
 		expect(Date.now() - started).toBeLessThan(800);
 		expect((await search({ query: "接着搜" })).details).toEqual({ results: 2 });
 		expect(counts(exa)).toEqual({ initialize: 1, calls: 1, deletes: 0 });
+	});
+
+	it("开始时中止信号已经触发：这次调用以已中止结束；照样发起的连接失败了，也不算未处理的拒绝，下一次搜索重新连接", async () => {
+		const exa = await startFakeExa();
+		exa.initializeStatus = 429;
+		const unhandled: unknown[] = [];
+		const listener = (reason: unknown) => unhandled.push(reason);
+		process.on("unhandledRejection", listener);
+		onTestFinished(() => {
+			process.off("unhandledRejection", listener);
+		});
+		const { search } = searchTool(exa.url);
+		const controller = new AbortController();
+		controller.abort();
+		await expect(search({ query: "已经中止" }, controller.signal)).rejects.toThrow(/^已中止$/);
+		// 连接照样发了出去，假 Exa 回 429。等它失败：没人处理的话，未处理的拒绝会在这期间报出来。
+		await vi.waitFor(() => expect(counts(exa).initialize).toBe(1));
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(unhandled).toEqual([]);
+		// 下一次搜索重新连接，说明上面那次连接确实已经失败、被清掉了。
+		expect((await search({ query: "接着搜" })).details).toEqual({ results: 2 });
+		expect(counts(exa)).toEqual({ initialize: 2, calls: 1, deletes: 0 });
 	});
 
 	it("连不上时出错，说明写明原因；关闭以后不再连接", async () => {
