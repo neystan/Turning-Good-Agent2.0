@@ -152,18 +152,23 @@ export function createDownloader(options: DownloaderOptions): Downloader {
 	};
 }
 
-/** 重定向的目标：按当前网址算出新网址，再按网址规则检查。不允许时抛出不能改用 Jina 的 DownloadError。 */
+/**
+ * 重定向的目标：按当前网址算出新网址，再按网址规则检查。不允许时抛出不能改用 Jina 的 DownloadError。
+ * 出错说明不带 Location 的原文，只写目标的主机名：Location 由网站随意写，可以是一段指令，也可以有十几 KB。
+ * 主机名里不能有空格等字符，写不进一句话。目标没有主机名时（比如 file: 网址）只写原因。
+ */
 function redirectTarget(location: string, base: URL, isBlocked: AddressRule): URL {
-	let target: string;
+	let target: URL;
 	try {
-		target = new URL(location, base).href;
+		target = new URL(location, base);
 	} catch {
-		throw new DownloadError(`重定向的网址无效：${location}`, false);
+		throw new DownloadError("重定向的网址无效", false);
 	}
 	try {
-		return checkUrl(target, isBlocked);
+		return checkUrl(target.href, isBlocked);
 	} catch (error) {
-		throw new DownloadError(`重定向到 ${target}：${(error as Error).message}`, false);
+		const where = target.hostname === "" ? "重定向被拒绝" : `重定向到 ${target.hostname}`;
+		throw new DownloadError(`${where}：${(error as Error).message}`, false);
 	}
 }
 

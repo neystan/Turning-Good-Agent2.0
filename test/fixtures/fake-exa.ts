@@ -45,6 +45,8 @@ export type FakeExa = {
 	connectDelayMs: number;
 	/** initialize 回应的 HTTP 状态，默认 200。设成别的值时，下一次 initialize 回这个状态，之后恢复 200。 */
 	initializeStatus: number;
+	/** 设了时，tool-error 和 protocol-error 回应里说明的第一行换成它（用来测很长的说明）。默认不设。 */
+	errorText: string | undefined;
 };
 
 /** 假 Exa 返回的搜索结果，格式照 Exa 的 web_search_exa：两条结果，用 --- 分开。 */
@@ -149,14 +151,17 @@ export async function startFakeExa(): Promise<FakeExa> {
 				return result({ content: [] });
 			case "tool-error":
 				return result({
-					content: [{ type: "text", text: "Search failed: quota exceeded\n详细信息" }],
+					content: [{ type: "text", text: `${exa.errorText ?? "Search failed: quota exceeded"}\n详细信息` }],
 					isError: true,
 				});
 			case "protocol-error":
 				return reply(res, 200, {
 					jsonrpc: "2.0",
 					id,
-					error: { code: -32602, message: "Invalid params: objective is required\n详细信息" },
+					error: {
+						code: -32602,
+						message: `${exa.errorText ?? "Invalid params: objective is required"}\n详细信息`,
+					},
 				});
 			case "rate-limited":
 				return reply(res, 429, { error: "Too Many Requests" });
@@ -197,6 +202,7 @@ export async function startFakeExa(): Promise<FakeExa> {
 		mode: "results",
 		connectDelayMs: 0,
 		initializeStatus: 200,
+		errorText: undefined,
 	};
 	onTestFinished(async () => {
 		server.closeAllConnections();

@@ -15,12 +15,15 @@ import {
 	toLlmContent,
 } from "@earendil-works/pi-mcp";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { clip } from "./clip.ts";
 import { errorReason } from "./error-reason.ts";
 
 const EXA_URL = "https://mcp.exa.ai/mcp";
 /** 一次请求最多等多久，和 pi-mcp 的默认值一样。连接时的 initialize 也按这个。 */
 const TIMEOUT_MS = 30_000;
 const DEFAULT_RESULTS = 5;
+/** 出错说明里 Exa 给的文字最多这么多个字符（按码点算），超出的部分换成"…"。 */
+const REMOTE_TEXT_MAX_CHARS = 200;
 
 const DESCRIPTION = [
 	"Search the web and return the most relevant results, each with its title, URL, publication date when known,",
@@ -146,9 +149,12 @@ export function describeFailure(error: unknown, timeoutSeconds: number): string 
 	return `搜索失败：${firstLine(errorReason(error))}`;
 }
 
-/** 文字的第一行，去掉首尾空白。 */
+/**
+ * 出错说明里放 Exa 给的文字：只取第一行，去掉首尾空白，超过 REMOTE_TEXT_MAX_CHARS 个字符时截断。
+ * 这些文字来自远端，不限长的话可能把一大段原文带进出错说明。
+ */
 function firstLine(text: string): string {
-	return text.trim().split("\n", 1)[0]?.trim() ?? "";
+	return clip(text.trim().split("\n", 1)[0]?.trim() ?? "", REMOTE_TEXT_MAX_CHARS);
 }
 
 /** 内容里的文字，按顺序用换行连起来。 */

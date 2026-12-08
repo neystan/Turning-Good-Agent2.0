@@ -7,6 +7,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { type AddressRule, checkUrl, isBlockedAddress } from "./address.ts";
+import { clip } from "./clip.ts";
 import {
 	createDownloader,
 	DownloadError,
@@ -180,11 +181,12 @@ function jinaReason(error: unknown): string {
 /**
  * 把读到的网页写成结果：开头几行（标题、网址、经 Jina 读取、截断说明），空一行，再接正文。
  * 正文过长时只放开头，全文经这次调用的执行环境写到 web/<任务编号>-<主机名>.md：第一行"来源：<网址>"，空一行，第三行起是全文。
- * 换行统一成 \n，去掉正文末尾的空白；标题里的空白（包括换行）合成一个空格，太长时截断（clipTitle）。
+ * 换行统一成 \n，去掉正文末尾的空白；标题里的空白（包括换行）合成一个空格，太长时截断。
  */
 async function finish(page: Page, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
 	const body = page.body.replace(/\r\n?/g, "\n").trimEnd();
-	const title = clipTitle(page.title?.replace(/\s+/g, " ").trim() || undefined);
+	const spaced = page.title?.replace(/\s+/g, " ").trim();
+	const title = spaced ? clip(spaced, TITLE_MAX_CHARS) : undefined;
 	const head = truncate(body);
 	const details: { [key: string]: JsonValue } = { url: page.url, via: page.via, truncated: head !== undefined };
 	if (title !== undefined) details.title = title;
@@ -204,13 +206,6 @@ async function finish(page: Page, api: ToolExecutionApi, context: Context): Prom
 		lines.push(`内容较长，下面只有正文的开头（共 ${head.totalLines} 行）。${where}`);
 	}
 	return { output: [{ type: "text", text: `${lines.join("\n")}\n\n${head?.text ?? body}` }], details };
-}
-
-/** 标题超过 TITLE_MAX_CHARS 个字符（按码点算，不把 emoji 从中间截开）时，只留前面这么多，末尾加"…"。 */
-function clipTitle(title: string | undefined): string | undefined {
-	if (title === undefined) return undefined;
-	const chars = [...title];
-	return chars.length <= TITLE_MAX_CHARS ? title : `${chars.slice(0, TITLE_MAX_CHARS).join("")}…`;
 }
 
 /** 经执行环境写全文文件，相对路径从工作文件夹算起，上级文件夹自动建好。成功时返回 undefined，失败时返回原因。 */

@@ -14,6 +14,7 @@ import { createWebFetchTool, type WebFetchOptions } from "../src/server/web/web-
 import {
 	type FakeSite,
 	GBK_TEXT,
+	INJECTED,
 	LONG_TEXT,
 	startFakeSite,
 	TEST_RESOLVER,
@@ -235,11 +236,29 @@ describe("web_fetch 的网址检查和下载", () => {
 			[`http://127.0.0.2:${site.port}/article`, "不允许访问内网地址 127.0.0.2"],
 			// 连接时检查：evil.test 解析到 10.0.0.1。
 			[`http://evil.test:${site.port}/article`, "evil.test 解析到内网地址 10.0.0.1，不允许访问"],
-			[`${site.base}/to-blocked`, `重定向到 http://127.0.0.2:${site.port}/article：不允许访问内网地址 127.0.0.2`],
+			[`${site.base}/to-blocked`, "重定向到 127.0.0.2：不允许访问内网地址 127.0.0.2"],
 		];
 		for (const [url, message] of rejected) await expect(webFetch(site, url), url).rejects.toMatchObject({ message });
 		// 只有重定向前的那一次请求到了假网站。
 		expect(site.requests).toEqual(["/to-blocked"]);
+	});
+
+	it("重定向出错的说明不带 Location 的原文：网址无效时不写网址，被拒绝时只写主机名，没有主机名时只写原因", async () => {
+		const site = await startFakeSite();
+		const rejected: [path: string, message: string][] = [
+			["/to-invalid", "重定向的网址无效"],
+			["/to-local-long", "重定向到 localhost：不允许访问本机"],
+			["/to-file", "重定向被拒绝：只允许 http 和 https 网址"],
+		];
+		for (const [path, message] of rejected) {
+			const failed = await webFetch(site, `${site.base}${path}`).then(
+				() => undefined,
+				(error: unknown) => error as Error,
+			);
+			expect(failed?.message, path).toBe(message);
+			expect(failed?.message, path).not.toContain(INJECTED);
+		}
+		expect(jinaRequests(site)).toEqual([]);
 	});
 
 	it("重定向：跟随本站的重定向，结果写最终网址；超过 10 次出错，不改用 Jina", async () => {

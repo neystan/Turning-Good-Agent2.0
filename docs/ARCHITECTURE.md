@@ -41,7 +41,7 @@ src/
 ├─ protocol/messages.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
 │            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  atomic-write.ts
-│            web/address.ts  web/download.ts  web/extract.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts
+│            web/address.ts  web/download.ts  web/extract.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
 ├─ *.test.ts
@@ -121,17 +121,18 @@ test/
 - `address.ts`：`isBlockedAddress()` 是真实的地址规则，用 `net.BlockList` 存要拦的网段；`checkUrl()` 是网址规则，最初的网址和每次重定向后的网址都用它，返回去掉 `#` 的网址。`AddressRule` 是地址规则的类型，测试换成放行 127.0.0.1 的版本。
 - `download.ts`：受检查的下载。只用 `node:http`、`node:https`：Node 自带的 fetch 不能指定 DNS 解析函数。
   - `createDownloader()` 建只给网页工具用的 http、https 连接池（不开 keep-alive）。池里每个连接建立时经过 `lookup`：用 `Resolver` 解析出全部地址，有一个被拦就拒绝这次连接。网址里直接写的 IP 不经过 `lookup`，已在 `checkUrl()` 里查过。
-  - `get()` 跟随重定向（`redirectTarget()` 重新检查网址），整体超时用 `AbortSignal.timeout()` 和开发者的中止信号合起来；`readBody()` 解压、限制 5 MB。失败一律抛 `DownloadError`，`fallback` 表示能不能改用 Jina。
+  - `get()` 跟随重定向（`redirectTarget()` 重新检查网址，出错说明只写目标的主机名，不带 `Location` 的原文），整体超时用 `AbortSignal.timeout()` 和开发者的中止信号合起来；`readBody()` 解压、限制 5 MB。失败一律抛 `DownloadError`，`fallback` 表示能不能改用 Jina。
   - `decodeText()` 按 BOM、响应头、`<meta>` 的顺序找字符集（BOM 最先，和浏览器一致），用 `TextDecoder` 解码。
 - `extract.ts`：`extractArticle()` 用 linkedom 解析 HTML，插入或补全 `<base>`，交给 Readability 找正文，再用 Turndown 转成 Markdown。`parseDocument()` 先看有没有根元素、再读 body：没有根元素（空页面、只有注释等，这时读 body 会抛错）或 body 是空的页面，包上 `<body>` 再解析一次。Turndown 的实例和规则在模块里建一次。
 - `web-fetch.ts`：`createWebFetchTool(options, log)` 建 web_fetch。下载器在这里建一次，所有对话共用。
-  - `readPage()` 先自己下载、按内容类型处理（`handle()`），需要时改用 Jina（`readWithJina()`，走同一个下载器）；`finish()` 写结果开头几行（标题由 `clipTitle()` 截到 200 个字符），用 `truncate()` 截断，全文经这次调用的执行环境（`api.env.writeFile()`）写进工作文件夹。
+  - `readPage()` 先自己下载、按内容类型处理（`handle()`），需要时改用 Jina（`readWithJina()`，走同一个下载器）；`finish()` 写结果开头几行（标题用 `clip()` 截到 200 个字符），用 `truncate()` 截断，全文经这次调用的执行环境（`api.env.writeFile()`）写进工作文件夹。
   - 提取正文经过 `extractOrNothing()`：提取时抛出的任何异常都当作没有提取到正文、改用 Jina，异常交给 `log` 记一行（写任务编号，不写网址）。`log` 由 `startServer()` 经 `WebTools` 传进来。
   - `WebFetchOptions` 是只给测试用的参数：地址规则、DNS 解析、Jina 的地址、超时。
 - `web-search.ts`：
   - `ExaConnection` 管 Exa 的连接：第一次搜索时用 pi-mcp 的 `McpClient` 加 `StreamableHttpTransport` 连接，之后复用；同时到达的搜索共用一次连接过程。连接层面的失败（`isConnectionFailure()`）丢掉客户端，重连再试一次。等连接时用 chord 的 `awaitWithContext()`，中止只结束这一次等待。连接过程一建好就挂一个空的 `catch`：开始时中止信号已经触发的调用不等它，没有别的调用在等时，连接失败会成为未处理的拒绝，Node 会因此结束后端进程。`close()` 断开，之后不再连接。`ExaOptions` 是只给测试用的地址和超时。
-  - `createWebSearchTool()` 建 web_search；`describeFailure()` 把 pi-mcp 的错误换成中文说明。
+  - `createWebSearchTool()` 建 web_search；`describeFailure()` 把 pi-mcp 的错误换成中文说明。出错说明里 Exa 给的文字经过 `firstLine()`：只取第一行，截到 200 个字符。
 - `error-reason.ts`：`errorReason()` 取错误的原因，`AggregateError`（一个主机名的几个地址都连不上）时列出每个地址的原因。两个工具共用。
+- `clip.ts`：`clip()` 把文字截到固定长度（按码点算），末尾加"…"。web_fetch 的标题和 web_search 出错说明里 Exa 的文字共用。
 
 **CLI（cli/）**
 
