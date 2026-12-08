@@ -191,11 +191,17 @@ describe("执行顺序", () => {
 		expect(results[1]!.text).toContain("hello");
 	}, 20_000);
 
-	it("写、编辑、bash 标成按顺序执行，读保持 pi 的默认（只有读的一轮同时执行）", async () => {
+	it("写、编辑、bash 标成按顺序执行，读和 web_fetch 保持 pi 的默认（只有它们的一轮同时执行）", async () => {
 		const { server } = await startTestServer();
 		const agent = await server.root.agent(BACKGROUND_CONTEXT);
 		const modes = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.executionMode ?? "默认"]));
-		expect(modes).toEqual({ read: "默认", write: "sequential", edit: "sequential", bash: "sequential" });
+		expect(modes).toEqual({
+			read: "默认",
+			write: "sequential",
+			edit: "sequential",
+			bash: "sequential",
+			web_fetch: "默认",
+		});
 	});
 });
 

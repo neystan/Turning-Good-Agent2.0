@@ -11,6 +11,7 @@ import { ensureRootConversation, openHarness } from "./harness.ts";
 import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
 import { StartupError } from "./startup-error.ts";
+import type { WebFetchOptions } from "./web/web-fetch.ts";
 
 const DEFAULT_PORT = 7420;
 
@@ -31,6 +32,8 @@ export type ServerOptions = {
 	models?: ModelSetup;
 	/** 写后端日志（连接建立和断开、错误、pi-durable 的后台报告）；不传就不写。 */
 	log?: (line: string) => void;
+	/** 测试用：网页工具的地址规则、DNS 解析、Jina 的地址和超时，让测试连本机的假网站。tga serve 不传。 */
+	web?: WebFetchOptions;
 };
 
 /** 一个已经启动的后端。 */
@@ -76,6 +79,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 				log(reportLine(report));
 				if (report.kind === "storage_failed") failed.resolve(report.error);
 			},
+			options.web,
 		);
 		const root = await ensureRootConversation(harness, defaultModel);
 		const gateway = await startGateway({ harness, models: modelConfig, token, port: options.port, log });

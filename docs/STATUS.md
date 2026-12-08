@@ -9,7 +9,7 @@
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md) 和 [phases/done/phase-a-4.md](./phases/done/phase-a-4.md)。
 - 整体审查报告：A-1 见 [reviews/2026-12-06.md](./reviews/2026-12-06.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)，A-3 见 [reviews/2026-12-07-a-3.md](./reviews/2026-12-07-a-3.md)，A-4 见 [reviews/2026-12-07-a-4.md](./reviews/2026-12-07-a-4.md)。
 
-正在进行 A-5（网页工具）：第 1 步（CLI 显示来自后端的文字前去掉终端控制序列）已完成，下一步是第 2 步（后端的 web_fetch 和外部内容提示），分步计划见阶段文档 [phases/phase-a-5.md](./phases/phase-a-5.md)。待定问题已和开发者讨论完（DECISIONS.md 2026-12-08"网页工具（A-5）"）。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
+正在进行 A-5（网页工具）：第 1、2 步（CLI 显示来自后端的文字前去掉终端控制序列；后端的 web_fetch 和外部内容提示）已完成，下一步是第 3 步（后端的 web_search），分步计划见阶段文档 [phases/phase-a-5.md](./phases/phase-a-5.md)。待定问题已和开发者讨论完（DECISIONS.md 2026-12-08"网页工具（A-5）"）。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
 
 ## 等待开发者决定
 
@@ -52,3 +52,7 @@ A-4 整体审查（[报告](./reviews/2026-12-07-a-4.md)）记下、留到以后
 A-5 讨论定下、留到以后处理的问题：
 
 - 阶段 B 做敏感操作确认时，要覆盖网页内容引发的操作。A-5 只在网页工具的结果开头加了一段提示，它不是防线（DECISIONS 2026-12-08）。
+
+A-5 实施中发现、留到以后处理的问题：
+
+- web_fetch 的正文提取（linkedom、Readability、Turndown）在后端进程里同步执行，这期间所有对话都停住，时间主要花在 Readability 上。实测：181 KB 到 440 KB 的真实网页约 0.1 到 0.25 秒，3 MB 的维基百科长条目约 1.7 秒。阶段 A 只有开发者一个人用，暂时接受。多个 worker 同时工作（阶段 C）之前要定：放到 worker 线程里执行，还是限制交给 Readability 的网页大小。
