@@ -140,7 +140,10 @@ test/
 - `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`models()`、`setModel()`、`resolveProvider()`、`addProvider()`、`close()` 十一个成员。
   - 状态每次变化都换一个新对象，并调用 `onChange`。状态里有当前对话的编号 `conversationId`。
   - 读取类的请求（`list()`、`models()`）共用 `read()`：检查是否连着、发请求，失败时设置失败原因，成功时清除。
+  - 没连上时的"没有连上后端，无法……"都由 `notConnected()` 写；令牌被拒以后它什么都不写，失败原因一直是被拒的说明。
+  - `send()` 在新建或切换期间、令牌被拒以后返回 false，不收消息。
   - `setModel()` 要求已连接、没有切换正在进行，不要求待发列表为空。`setModel()`、`addProvider()` 没收到回应就断线时不重发，提示去看结果。
+  - `resolveProvider()` 可以带一个 AbortSignal：中止以后结果回来也不管，不改失败原因。添加框按 Esc 时中止它。
   - 内部负责：请求编号配对、心跳超时、重连间隔（`reconnectDelay()`）、按输入顺序逐条发送（`flush()`）、本地视图和 `ConversationTranscript`、补缺口（`fillGaps()`）、发送前检查大小（`MAX_TEXT_BYTES`）。
   - 切换对话：`canChange()` 检查前提，`switchTo()` 先用 `entries` 确认目标存在，`watchInstead()` 换掉当前对话、退订旧对话、订阅目标。
   - 订阅成功后，当前对话和上次记下的不同（切换过，或回退到了根对话）时，`remember()` 调 `onConversationChange`。连接层不碰配置文件。
@@ -152,7 +155,7 @@ test/
   - 一开始调用 pi-tui 的 `setCapabilityOverrides({ hyperlinks: false })`：回答里的 Markdown 链接不用终端的超链接，显示成"文字 (地址)"。
   - 从上到下依次是：对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表、模型列表时换成 pi-tui 的 `SelectList`，`/model add` 时换成添加框，关掉再换回来。换上去的东西记在 `panel` 里，由 `showPanel()` 换上、`closePanel()` 换下。
   - 回车时用 `parseCommand()` 分发。界面自己的提示（`hint`：命令的用法、models.json 的问题、添加成功等）显示在状态栏的失败原因那一行，盖住连接层的失败原因；下次提交或关掉列表、添加框时清除。
-  - `openModelList()` 读出模型列表，选中当前模型；`openAddBox()` 打开添加框，识别地址交给 `Connection.resolveProvider()`，填好后先关掉添加框，再由 `addProvider()` 发出请求、显示灰色提示。
+  - `openModelList()` 读出模型列表，选中当前模型；`openAddBox()` 打开添加框，识别地址交给 `Connection.resolveProvider()`（带一个按 Esc 时中止的 signal），填好后先关掉添加框，再由 `addProvider()` 发出请求、显示灰色提示。
   - 条目组件按条目编号缓存，只给新条目建组件；换了对话就清空。
   - 排列条目时，`rememberCalls()` 把回答条目里工具调用的参数按调用编号记进 `calls`，换了对话就清空。结果条目的调用行和正在运行的调用都从这里找参数。回答条目排在它的结果之前，所以通常建结果的组件时参数已经记下了。
   - 例外是回答还在缺口里的结果：建组件时找不到参数，缓存里用 `missingCall()` 记下缺参数的调用编号；补齐缺口、找到参数以后，重建这一条。
@@ -213,6 +216,7 @@ test/
 
   ws 可能一口气同步交出几条消息，所以切换时要先改当前对话、再发 watch，旧对话迟到的推送、`watch.end` 和补缺口结果才不会写进新视图。
 - 切换前先用 `entries` 确认目标对话存在，再退订旧对话。不要改成"订阅失败再订阅回原来的对话"：旧订阅迟到的 `watch.end` 会被当成新订阅结束。
+- 切换对话和发送消息互斥，两个方向都要挡：`canChange()` 挡住"有待发消息时开始切换"，`send()` 挡住"切换中途来了消息"。只挡一个方向，消息就可能发到切换前后的另一个对话（`flush()` 发送时才读当前对话），重发时还可能在两个对话里各存一份。
 - `ConnectionState` 每次变化都是新对象。界面比较 `view.items` 是不是同一个数组：没变时不重排条目组件。
 
 ## 4. 依赖包和工具链
@@ -269,7 +273,7 @@ test/
   - 存储出错：测试进程另开一个连接，拿住 tga.db 的写锁。后端提交时等 5 秒（pi-durable 的默认值）拿不到锁，就会报错。
   - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录。起子进程的用例都显式设 30 秒超时：全量并发跑时，子进程启动比单独跑慢 1 到 3 倍，vitest 默认的 5 秒不够。
   - 列出对话不写存储：先等回答的进度写入落定（最多推迟 1 秒），再在列出前后各用只读连接读一次 `durable_metadata` 的 `next_id`、`next_seq`，两者不变。
-  - 切换对话时旧对话的推送：`connection.test.ts` 里有一个简易后端，可以扣住某个回应，等切换以后再放出旧对话的推送、`watch.end` 和补缺口结果，检查它们没有进入新视图。
+  - 切换对话时旧对话的推送：`connection.test.ts` 里有一个简易后端，可以扣住某个回应，等切换以后再放出旧对话的推送、`watch.end` 和补缺口结果，检查它们没有进入新视图。切换期间不收消息也这样测：扣住 `entries` 或 `create`，这时 `send()` 返回 false；切换完成后检查后端收到的每条 `submit` 的对话编号，包括断线后的重发。
   - 命令菜单、列表和添加框：用假终端打字、按键。它们是异步出现的，等它们出现在输出里再按下一个键。pi-tui 只写出变了的行，画面和上一次一样时什么都不写，所以要等的是每一步的新画面。
   - 换模型以后的回答：假模型有 faux-1、faux-2 两个，换成 faux-2 后发消息，看回答记的模型；正在回答时换，正在进行的回答仍是 faux-1。
   - 重新读取和添加以后，发给厂商的请求用了哪个模型、哪个密钥：`model-requests.test.ts` 在 127.0.0.1 上起一个假厂商，models.json 里的自定义厂商指向它；它记下每个请求的密钥和模型，一律回 401。

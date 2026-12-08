@@ -83,7 +83,8 @@ function fakeConnection(state: ConnectionState) {
 		models: vi.fn(async (): Promise<ResultValue["models"] | undefined> => ({ items: [] })),
 		setModel: vi.fn(async (_model: ModelRef) => {}),
 		resolveProvider: vi.fn(
-			async (_baseUrl: string): Promise<ResultValue["resolveProvider"] | undefined> => undefined,
+			async (_baseUrl: string, _signal?: AbortSignal): Promise<ResultValue["resolveProvider"] | undefined> =>
+				undefined,
 		),
 		addProvider: vi.fn(
 			async (_entry: NewProvider): Promise<ResultValue["addProvider"] | undefined> => ({
@@ -946,7 +947,7 @@ describe("添加厂商（/model add）", () => {
 		// 首尾空白去掉；认出是内置厂商后，这一项写明厂商，接着填密钥。
 		terminal.type("  https://api.deepseek.com  ");
 		terminal.type(KEY.enter);
-		expect(connection.resolveProvider).toHaveBeenCalledWith("https://api.deepseek.com");
+		expect(connection.resolveProvider).toHaveBeenCalledWith("https://api.deepseek.com", expect.any(AbortSignal));
 		await vi.waitFor(() =>
 			expect(screen(terminal)).toContain("接口地址：https://api.deepseek.com（内置厂商 deepseek）"),
 		);
@@ -1017,7 +1018,7 @@ describe("添加厂商（/model add）", () => {
 		terminal.type(KEY.enter);
 		terminal.type(KEY.enter);
 		expect(connection.resolveProvider).toHaveBeenCalledTimes(2);
-		expect(connection.resolveProvider).toHaveBeenLastCalledWith("https://api.deepseek.com");
+		expect(connection.resolveProvider).toHaveBeenLastCalledWith("https://api.deepseek.com", expect.any(AbortSignal));
 		// 等按键引起的重画做完，再让识别结果回来：之后添加框要自己请求重画，才会显示认出的厂商。
 		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("接口地址：https://api.deepseek.com"));
 		pending.resolve({ provider: "deepseek", builtin: true });
@@ -1074,13 +1075,16 @@ describe("添加厂商（/model add）", () => {
 		terminal.type("test-key-app-3");
 		terminal.type(KEY.esc);
 
-		// 识别期间按 Esc：结果回来以后不显示，也不接着填。
+		// 识别期间按 Esc：结果回来以后不显示，也不接着填；交给连接的 signal 被中止，连接也就不改状态栏。
 		const pending = Promise.withResolvers<ResultValue["resolveProvider"] | undefined>();
 		connection.resolveProvider.mockReturnValueOnce(pending.promise);
 		await openAddBox(terminal);
 		terminal.type("https://proxy.example.com");
 		terminal.type(KEY.enter);
+		const signal = connection.resolveProvider.mock.lastCall?.[1];
+		expect(signal?.aborted).toBe(false);
 		terminal.type(KEY.esc);
+		expect(signal?.aborted).toBe(true);
 		const mark = terminal.output.length;
 		pending.resolve({ provider: "proxy.example.com", builtin: false });
 		await pending.promise;
@@ -1101,6 +1105,20 @@ describe("添加厂商（/model add）", () => {
 		terminal.type("你好");
 		terminal.type(KEY.enter);
 		expect(connection.send).toHaveBeenCalledWith("你好");
+	});
+
+	it("令牌被拒以后也不打开添加框，但不提示没连上：状态栏一直留着被拒的说明", async () => {
+		const rejected = "令牌被拒绝：删掉 cli/config.json 里的 token，再重新打开 tga cli";
+		const { terminal } = open({ ...EMPTY, status: "rejected", error: rejected });
+		await vi.waitFor(() => expect(screen(terminal)).toContain(rejected));
+		const mark = terminal.output.length;
+		terminal.type("/model add");
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("/model add"));
+		terminal.type(KEY.enter);
+		// 没连上时这条提示几毫秒内就会画出来（上一条用例）；这里等一会儿，确认没有出现。
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(screen(terminal, mark)).not.toContain("没有连上后端");
+		expect(screen(terminal, mark)).not.toContain("接口地址：");
 	});
 
 	it("接上读 models.json 的后端：添加内置厂商后 /model 里就有它的模型；文件写错时添加失败，列出问题，文件不变", async () => {

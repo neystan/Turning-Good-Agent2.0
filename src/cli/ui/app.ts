@@ -238,19 +238,27 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		update(connection.state);
 	}
 
-	/** /model add：没连上时提示；连着时在输入框的位置打开添加框。填好后关掉添加框，再发出添加请求。 */
+	/**
+	 * /model add：没连上时提示；连着时在输入框的位置打开添加框。填好后关掉添加框，再发出添加请求。
+	 * 按 Esc 关掉添加框时中止 cancelled：识别地址的结果迟到时不管，也不改状态栏。
+	 */
 	function openAddBox(): void {
 		if (connection.state.status !== "connected") {
-			hint = { text: "没有连上后端，无法添加厂商", tone: "error" };
+			// 令牌被拒以后，状态栏一直留着被拒的说明，不用这条提示盖掉它。
+			if (connection.state.status !== "rejected") hint = { text: "没有连上后端，无法添加厂商", tone: "error" };
 			return;
 		}
+		const cancelled = new AbortController();
 		const box = new AddProviderBox({
-			resolve: (baseUrl) => connection.resolveProvider(baseUrl),
+			resolve: (baseUrl) => connection.resolveProvider(baseUrl, cancelled.signal),
 			submit(entry) {
 				closePanel();
 				void addProvider(entry);
 			},
-			cancel: closePanel,
+			cancel() {
+				cancelled.abort();
+				closePanel();
+			},
 			changed: () => tui.requestRender(),
 		});
 		showPanel(box);

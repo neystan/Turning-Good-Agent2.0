@@ -163,6 +163,13 @@ async function allEntries(client: TestClient): Promise<EntryRecord[]> {
 
 type FakeReply = { ok: true; value: unknown } | { ok: false; error: { code: ErrorCode; message: string } };
 
+type SubmitRequest = Extract<Request, { type: "submit" }>;
+
+/** requests 里的提交请求，按后端收到的顺序。 */
+function submits(requests: readonly Request[]): SubmitRequest[] {
+	return requests.filter((request): request is SubmitRequest => request.type === "submit");
+}
+
 /**
  * 简易后端：接受任何令牌，按 reply 回应每个请求，从不主动 ping，也不主动推送视图。用来单独测试心跳和出错的情况。
  * reply 可以返回 Promise，用来推迟某个回应。sockets 是它接受的连接，按顺序。测试结束时断开所有连接并关闭。
@@ -236,6 +243,31 @@ describe("连接", () => {
 		// 等过第一次重连的间隔，确认没有再连。
 		await realSleep(1500);
 		expect(proxy.connections).toBe(1);
+	});
+
+	it("令牌被拒绝以后不收新消息，被拒之前排着的照旧留着；其他操作的提示不盖掉被拒的说明", async () => {
+		const { server } = await startTestServer();
+		const probe = openProbe({ url: urlOf(server.port), token: "test-token-wrong", conversationId: 1 });
+		// 还在连接中时输入的，照常进待发列表。
+		expect(probe.connection.send("被拒之前输入的")).toBe(true);
+		const rejected = await probe.waitFor((state) => (state.status === "rejected" ? state.error : undefined));
+		expect(rejected).toBe("令牌被拒绝：删掉 cli/config.json 里的 token，再重新打开 tga cli");
+
+		expect(probe.connection.send("被拒以后输入的")).toBe(false);
+		expect(probe.connection.state.pending.map((message) => [message.text, message.status])).toEqual([
+			["被拒之前输入的", "waiting"],
+		]);
+		// 没连上时这些操作都会提示"没有连上后端……"，被拒以后不提示，免得盖掉该怎么做。
+		await probe.connection.abort();
+		expect(await probe.connection.list()).toBeUndefined();
+		expect(await probe.connection.models()).toBeUndefined();
+		await probe.connection.create();
+		await probe.connection.switchTo(2);
+		await probe.connection.setModel({ provider: "faux", modelId: "faux-2" });
+		expect(await probe.connection.resolveProvider("https://api.deepseek.com")).toBeUndefined();
+		const provider = { baseUrl: "https://api.deepseek.com", apiKey: "test-key-rejected" };
+		expect(await probe.connection.addProvider(provider)).toBeUndefined();
+		expect(probe.connection.state.error).toBe(rejected);
 	});
 
 	it("回答过程中断线：重连后补齐，最终内容和一直连着的客户端一致", async () => {
@@ -661,6 +693,69 @@ describe("新建、列出和切换对话", () => {
 		expect(probe.connection.state.conversationId).toBe(1);
 	});
 
+	it("切换期间不收消息、文字退回；切换完成后发的消息到目标对话，断线后重发也到目标对话（简易后端）", async () => {
+		const checked = Promise.withResolvers<FakeReply>();
+		const requests: Request[] = [];
+		const backend = await startFakeBackend((request) => {
+			requests.push(request);
+			// 扣住切换前确认目标存在的 entries：这段时间就是切换窗口。
+			if (request.type === "entries") return checked.promise;
+			// 第一次提交的回应不回：模拟消息到了后端、回应还在路上时断线。
+			if (request.type === "submit" && submits(requests).length === 1) return new Promise<FakeReply>(() => {});
+			if (request.type === "submit") return { ok: true, value: { submissionId: 9 } };
+			return { ok: true, value: null };
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		const switching = probe.connection.switchTo(2);
+		await vi.waitFor(() => expect(requests.map((request) => request.type)).toContain("entries"));
+		expect(probe.connection.send("切换中输入的")).toBe(false);
+		expect(probe.connection.send("切换中又输入的")).toBe(false);
+		expect(probe.connection.state.error).toBe("正在切换对话，稍后再试");
+		expect(probe.connection.state.pending).toEqual([]);
+		checked.resolve({ ok: true, value: { items: [] } });
+		await switching;
+		expect(probe.connection.state.conversationId).toBe(2);
+		expect(probe.connection.state.error).toBeUndefined();
+
+		expect(probe.connection.send("切换后输入的")).toBe(true);
+		await vi.waitFor(() => expect(submits(requests)).toHaveLength(1));
+		backend.sockets[0]?.terminate();
+		await probe.waitFor((state) => (state.status === "connected" && state.pending.length === 0 ? true : undefined));
+		// 后端收到的每条提交都发给 #2，重发用的是同一个 requestId；切换窗口里输入的一条也没发出去。
+		const sent = submits(requests);
+		expect(sent.map((request) => [request.conversationId, request.text])).toEqual([
+			[2, "切换后输入的"],
+			[2, "切换后输入的"],
+		]);
+		expect(sent[1]?.requestId).toBe(sent[0]?.requestId);
+	});
+
+	it("新建期间不收消息、文字退回；新建完成后发的消息到新对话（简易后端）", async () => {
+		const created = Promise.withResolvers<FakeReply>();
+		const requests: Request[] = [];
+		const backend = await startFakeBackend((request) => {
+			requests.push(request);
+			if (request.type === "create") return created.promise;
+			if (request.type === "submit") return { ok: true, value: { submissionId: 9 } };
+			return { ok: true, value: null };
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		const creating = probe.connection.create();
+		await vi.waitFor(() => expect(requests.map((request) => request.type)).toContain("create"));
+		expect(probe.connection.send("新建中输入的")).toBe(false);
+		expect(probe.connection.state.error).toBe("正在切换对话，稍后再试");
+		created.resolve({ ok: true, value: { conversationId: 5 } });
+		await creating;
+
+		expect(probe.connection.send("新建后输入的")).toBe(true);
+		await probe.waitFor((state) => (state.pending.length === 0 ? true : undefined));
+		expect(submits(requests).map((request) => [request.conversationId, request.text])).toEqual([[5, "新建后输入的"]]);
+	});
+
 	it("新建发出后没收到回应就断线：提示不确定是否已经新建，重连后不重发（简易后端）", async () => {
 		const requests: Request["type"][] = [];
 		const backend = await startFakeBackend((request) => {
@@ -947,6 +1042,53 @@ describe("识别接口地址和添加厂商", () => {
 			"添加厂商失败：models.json 有问题，先改好再添加：\n  /providers/my-proxy/api：取值不对",
 		);
 		expect(JSON.stringify(probe.history)).not.toContain(KEY);
+	});
+
+	it("识别期间中止（添加框按了 Esc）：结果迟到时不管，失败原因不变（简易后端）", async () => {
+		/** 每次识别地址的回应，由测试决定什么时候回。 */
+		const replies: PromiseWithResolvers<FakeReply>[] = [];
+		const backend = await startFakeBackend((request) => {
+			if (request.type !== "resolveProvider") return { ok: true, value: null };
+			const reply = Promise.withResolvers<FakeReply>();
+			replies.push(reply);
+			return reply.promise;
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+		const reason = "接口地址要以 http:// 或 https:// 开头";
+		const unknown: FakeReply = { ok: false, error: { code: "bad_request", message: reason } };
+
+		// 认不出的结果迟到：不显示。
+		const first = new AbortController();
+		const failing = probe.connection.resolveProvider("ftp://example.com", first.signal);
+		await vi.waitFor(() => expect(replies).toHaveLength(1));
+		first.abort();
+		replies[0]?.resolve(unknown);
+		expect(await failing).toBeUndefined();
+		expect(probe.connection.state.error).toBeUndefined();
+
+		// 没中止的照常显示。认出来的结果迟到：不清除这个失败原因。
+		const shown = probe.connection.resolveProvider("ftp://example.com");
+		await vi.waitFor(() => expect(replies).toHaveLength(2));
+		replies[1]?.resolve(unknown);
+		await shown;
+		expect(probe.connection.state.error).toBe(reason);
+		const second = new AbortController();
+		const resolving = probe.connection.resolveProvider("https://api.deepseek.com", second.signal);
+		await vi.waitFor(() => expect(replies).toHaveLength(3));
+		second.abort();
+		replies[2]?.resolve({ ok: true, value: { provider: "deepseek", builtin: true } });
+		expect(await resolving).toBeUndefined();
+		expect(probe.connection.state.error).toBe(reason);
+
+		// 中止以后断线：也不写"识别接口地址失败：连接断开"。
+		const third = new AbortController();
+		const dropped = probe.connection.resolveProvider("https://api.deepseek.com", third.signal);
+		await vi.waitFor(() => expect(replies).toHaveLength(4));
+		third.abort();
+		backend.sockets[0]?.terminate();
+		expect(await dropped).toBeUndefined();
+		expect(probe.connection.state.error).toBe(reason);
 	});
 
 	it("没连上时不能识别地址，也不能添加", async () => {

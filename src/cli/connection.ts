@@ -23,6 +23,7 @@ const CLOSE_TIMEOUT_MS = 1000;
 /** 重连间隔的上限。 */
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const REJECTED_TEXT = "令牌被拒绝：删掉 cli/config.json 里的 token，再重新打开 tga cli";
+const SWITCHING_TEXT = "正在切换对话，稍后再试";
 /**
  * 一条消息的文字最多多少字节，按 JSON 转义后的 UTF-8 算（比如换行要写成两个字节的 \n）。整条 submit 请求超过
  * 后端的上限时，后端会断开连接，重连后重发又被断开，所以发送前检查；这里给请求的其余字段留出 1 KiB。
@@ -85,7 +86,8 @@ export type Connection = {
 	readonly state: ConnectionState;
 	/**
 	 * 把一条消息加进待发列表：已连接时立即发出，否则连上后按输入顺序发出。返回是否加进去了：
-	 * 空字符串和正在关闭时不加；太长的消息也不加，并设置 error。
+	 * 空字符串和正在关闭时不加；令牌被拒以后不加（失败原因仍是被拒的说明）；正在新建或切换对话时、
+	 * 太长的消息也不加，并设置 error。
 	 */
 	send(text: string): boolean;
 	/** 中止对话当前的工作。没连上或失败时设置 error。 */
@@ -103,8 +105,11 @@ export type Connection = {
 	models(): Promise<ResultValue["models"] | undefined>;
 	/** 把当前对话的模型换成 model；换好后状态里的模型随后端推送更新。不能换或失败时设置 error。 */
 	setModel(model: ModelRef): Promise<void>;
-	/** 识别接口地址对应的厂商，不读也不写 models.json。没连上或认不出时设置 error，返回 undefined。 */
-	resolveProvider(baseUrl: string): Promise<ResultValue["resolveProvider"] | undefined>;
+	/**
+	 * 识别接口地址对应的厂商，不读也不写 models.json。没连上或认不出时设置 error，返回 undefined。
+	 * signal 中止以后（添加框按了 Esc），结果回来也不管：不改 error，返回 undefined。
+	 */
+	resolveProvider(baseUrl: string, signal?: AbortSignal): Promise<ResultValue["resolveProvider"] | undefined>;
 	/**
 	 * 添加厂商或更换密钥，写进 models.json，不自动换模型。没连上或失败时设置 error，返回 undefined。
 	 * 密钥只出现在发出的请求里，不写进状态、提示或任何文件。
@@ -369,12 +374,20 @@ export function openConnection(options: ConnectionOptions): Connection {
 	}
 
 	/**
+	 * 没连上后端时，提示"没有连上后端，无法<action>"。令牌被拒以后不提示：只能退出 CLI 去换令牌，
+	 * 失败原因要一直是被拒的说明，告诉用户该怎么做，不能被这类提示盖掉。
+	 */
+	function notConnected(action: string): void {
+		if (!rejected) update({ error: `没有连上后端，无法${action}` });
+	}
+
+	/**
 	 * 发一个只读的请求（列出对话或模型）：没连上、断线或后端回错时设置 error，返回 undefined；成功时清除 error。
 	 * what 是提示里的动作，比如"读取对话列表"。
 	 */
 	async function read<T extends "list" | "models">(type: T, what: string): Promise<ResultValue[T] | undefined> {
 		if (state.status !== "connected") {
-			update({ error: `没有连上后端，无法${what}` });
+			notConnected(what);
 			return undefined;
 		}
 		let result: Result;
@@ -392,10 +405,13 @@ export function openConnection(options: ConnectionOptions): Connection {
 		return result.value as ResultValue[T];
 	}
 
-	/** 能不能换看别的对话：要连着后端、没有消息等着确认、没有别的切换正在进行。不能时设置 error，返回 false。 */
+	/**
+	 * 能不能换看别的对话：要连着后端、没有消息等着确认、没有别的切换正在进行。不能时设置 error，返回 false。
+	 * 反过来，切换期间 send() 不收消息。两个方向都挡住，切换时待发列表一定是空的，消息不会发到切换前后的另一个对话。
+	 */
 	function canChange(action: string): boolean {
 		if (state.status !== "connected") {
-			update({ error: `没有连上后端，无法${action}` });
+			notConnected(action);
 			return false;
 		}
 		if (state.pending.length > 0) {
@@ -403,7 +419,7 @@ export function openConnection(options: ConnectionOptions): Connection {
 			return false;
 		}
 		if (switching) {
-			update({ error: "正在切换对话，稍后再试" });
+			update({ error: SWITCHING_TEXT });
 			return false;
 		}
 		return true;
@@ -440,6 +456,13 @@ export function openConnection(options: ConnectionOptions): Connection {
 		},
 		send(text) {
 			if (text === "" || closing) return false;
+			// 令牌被拒以后，消息永远发不出去：不收，失败原因仍是被拒的说明。
+			if (rejected) return false;
+			// 新建或切换对话期间不收：当前对话马上要变，这时收下的消息可能发到另一个对话（DECISIONS 2026-12-08）。
+			if (switching) {
+				update({ error: SWITCHING_TEXT });
+				return false;
+			}
 			if (Buffer.byteLength(JSON.stringify(text)) > MAX_TEXT_BYTES) {
 				update({ error: TOO_LONG_TEXT });
 				return false;
@@ -450,7 +473,7 @@ export function openConnection(options: ConnectionOptions): Connection {
 		},
 		async abort() {
 			if (state.status !== "connected") {
-				update({ error: "没有连上后端，无法中止" });
+				notConnected("中止");
 				return;
 			}
 			let result: Result;
@@ -515,12 +538,12 @@ export function openConnection(options: ConnectionOptions): Connection {
 		async setModel(model) {
 			// 有消息还没确认送达时也可以换：换模型不改变消息发给哪个对话。
 			if (state.status !== "connected") {
-				update({ error: "没有连上后端，无法切换模型" });
+				notConnected("切换模型");
 				return;
 			}
 			// 新建或切换对话正在进行时不换：当前对话马上要变，这时换的是要离开的那个对话。
 			if (switching) {
-				update({ error: "正在切换对话，稍后再试" });
+				update({ error: SWITCHING_TEXT });
 				return;
 			}
 			let result: Result;
@@ -536,18 +559,20 @@ export function openConnection(options: ConnectionOptions): Connection {
 			else if (result.error.code === "not_found") update({ error: result.error.message });
 			else update({ error: `切换模型失败：${result.error.message}` });
 		},
-		async resolveProvider(baseUrl) {
+		async resolveProvider(baseUrl, signal) {
 			if (state.status !== "connected") {
-				update({ error: "没有连上后端，无法添加厂商" });
+				notConnected("添加厂商");
 				return undefined;
 			}
 			let result: Result;
 			try {
 				result = await request({ type: "resolveProvider", baseUrl });
 			} catch {
-				update({ error: "识别接口地址失败：连接断开" });
+				if (!signal?.aborted) update({ error: "识别接口地址失败：连接断开" });
 				return undefined;
 			}
+			// 添加框已经关掉（按了 Esc）：结果不管，失败原因也不动。
+			if (signal?.aborted) return undefined;
 			if (!result.ok) {
 				// 认不出地址时（不是网址、对应多个内置厂商等），后端的说明已经够清楚。
 				const { code, message } = result.error;
@@ -559,7 +584,7 @@ export function openConnection(options: ConnectionOptions): Connection {
 		},
 		async addProvider(entry) {
 			if (state.status !== "connected") {
-				update({ error: "没有连上后端，无法添加厂商" });
+				notConnected("添加厂商");
 				return undefined;
 			}
 			let result: Result;
