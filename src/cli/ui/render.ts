@@ -112,6 +112,14 @@ function safeLines(text: string): string[] {
 		.map((line) => replaceControlCharacters(line));
 }
 
+/**
+ * 来自后端的文字（用户消息、回答、标题、模型名、出错原因等）交给组件之前先经过这里：做和 safeLines 相同的处理，
+ * 再按换行拼回去，保留换行。这些文字可能夹带网页等外部内容，其中的终端控制序列不能原样写进终端。
+ */
+export function safeText(text: string): string {
+	return safeLines(text).join("\n");
+}
+
 /** 输出的最后几行，去掉末尾的空行；没有输出时为空数组。 */
 function tailLines(output: string): string[] {
 	const lines = safeLines(output);
@@ -201,9 +209,9 @@ export class LiveToolsView extends Container {
 	}
 }
 
-/** 一行灰色的提示。 */
+/** 一行灰色的提示。文字可能来自后端（条目的种类名、回答的出错原因），先去掉控制序列。 */
 function note(text: string): Component {
-	return new Text(gray(text), 0, 0);
+	return new Text(gray(safeText(text)), 0, 0);
 }
 
 /** 用户输入：文字，或者文字和图片的列表。正式条目里的和收件箱里排队的都是这个形状。 */
@@ -215,13 +223,13 @@ function inputText(content: InputContent): string {
 	return content.map((block) => (block.type === "text" ? (block.text ?? "") : "[图片]")).join("");
 }
 
-/** 用户的消息：第一行前面是彩色的"›"，换行和折行后的内容对齐缩进。原样显示，不按 Markdown 渲染。 */
+/** 用户的消息：第一行前面是彩色的"›"，换行和折行后的内容对齐缩进。去掉控制序列后原样显示，不按 Markdown 渲染。 */
 class UserText implements Component {
 	readonly #text: string;
 	#cache: { width: number; lines: string[] } | undefined;
 
 	constructor(text: string) {
-		this.#text = text.replace(/\t/g, "   ");
+		this.#text = safeText(text);
 	}
 
 	render(width: number): string[] {
@@ -262,7 +270,8 @@ export class AnswerView extends Container {
 		this.clear();
 		for (const block of message?.content ?? []) {
 			const kind = block.type === "thinking" || block.type === "text" ? block.type : undefined;
-			const text = (kind === "thinking" ? block.thinking : block.text)?.trim() ?? "";
+			// 先去掉控制序列再去首尾空白：只有控制序列的一段会变成空的，不显示。
+			const text = safeText((kind === "thinking" ? block.thinking : block.text) ?? "").trim();
 			if (kind === undefined || text === "") continue;
 			const reused = previous[this.#parts.length];
 			const markdown = reused?.kind === kind ? reused.markdown : newMarkdown(kind);
@@ -320,7 +329,7 @@ export function queueText(state: ConnectionState): string {
 		...queuedInputs(state).map((content) => `排队中：${inputText(content)}`),
 		...state.pending.map((message: PendingMessage) => `等待发送：${message.text}`),
 	];
-	return lines.map((line) => gray(line)).join("\n");
+	return lines.map((line) => gray(safeText(line))).join("\n");
 }
 
 const STATUS_TEXT: Readonly<Record<ConnectionStatus, string>> = {
@@ -344,9 +353,13 @@ export function statusText(state: ConnectionState, hint?: Hint): string {
 		if (model !== undefined) parts.push(modelName(model));
 	}
 	const status = gray(parts.join(" · "));
-	if (hint !== undefined) return `${status}\n${hint.tone === "notice" ? gray(hint.text) : red(hint.text)}`;
+	// 提示和失败原因里可能有后端给的文字（厂商名、models.json 的问题、出错说明），先去掉控制序列。
+	if (hint !== undefined) {
+		const text = safeText(hint.text);
+		return `${status}\n${hint.tone === "notice" ? gray(text) : red(text)}`;
+	}
 	const failure = failureText(state);
-	return failure === undefined ? status : `${status}\n${red(failure)}`;
+	return failure === undefined ? status : `${status}\n${red(safeText(failure))}`;
 }
 
 /**
@@ -360,7 +373,7 @@ export type Hint = { readonly text: string; readonly tone: "error" | "notice" };
  * 右边是灰色的说明，依次是"当前""回答中"和最近活动时间，没有的项不写。value 是对话编号。
  */
 export function conversationItem(summary: ConversationSummary, currentId: number, now: number): SelectItem {
-	const title = summary.title === "" ? "（还没有消息）" : summary.title;
+	const title = summary.title === "" ? "（还没有消息）" : safeText(summary.title);
 	const notes = [
 		...(summary.conversationId === currentId ? ["当前"] : []),
 		...(summary.busy ? ["回答中"] : []),
@@ -395,9 +408,9 @@ export function sameModel(a: ModelRef | undefined, b: ModelRef | undefined): boo
 	return a !== undefined && b !== undefined && a.provider === b.provider && a.modelId === b.modelId;
 }
 
-/** 模型写成"厂商/模型"，和 /model 命令的参数一样。 */
+/** 模型写成"厂商/模型"，和 /model 命令的参数一样。名字来自后端，状态栏和模型列表都经过这里，先去掉控制序列。 */
 function modelName(model: ModelRef): string {
-	return `${model.provider}/${model.modelId}`;
+	return safeText(`${model.provider}/${model.modelId}`);
 }
 
 /**

@@ -414,3 +414,85 @@ describe("模型列表", () => {
 		for (const line of lines.slice(1)) expect(line.startsWith("\x1b[38;5;1m")).toBe(true);
 	});
 });
+
+/**
+ * 带终端控制序列的一行字：改窗口标题（OSC 0）、写剪贴板（OSC 52）、少见的颜色组合、清屏、
+ * pi-tui 认不出的重置终端（ESC c）、响铃和回车符。显示出来应当是 SHOWN_LINE。
+ */
+const HOSTILE_LINE = "甲\x1b]0;改标题\x07\x1b]52;c;aGk=\x07\x1b[5;31;47m乙\x1b[2J\x1bc丙\x07丁\r戊";
+const SHOWN_LINE = "甲乙 c丙 丁 戊";
+/** 两行：第一行带控制序列，第二行是普通文字。 */
+const HOSTILE = `${HOSTILE_LINE}\n第二行`;
+
+/** 渲染出的文字里没有 HOSTILE_LINE 带进来的控制序列：没有那个颜色组合；去掉界面自己加的颜色以后，除了换行没有别的控制字符。 */
+function expectClean(rendered: string): void {
+	expect(rendered).not.toContain("\x1b[5;31;47m");
+	expect(rendered.replace(/\x1b\[[0-9;]*m/g, "")).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+}
+
+describe("来自后端的文字", () => {
+	it("用户消息、回答的思考和正文、回答的出错原因、其他种类的种类名：去掉终端控制序列，换行保留", () => {
+		const user = entryView(userEntry(HOSTILE));
+		expectClean(user.render(40).join("\n"));
+		expect(textOf(user)).toEqual([`› ${SHOWN_LINE}`, "  第二行"]);
+
+		const answer = entryView(
+			answerEntry(
+				[
+					{ type: "thinking", thinking: HOSTILE },
+					{ type: "text", text: HOSTILE },
+				],
+				"error",
+				HOSTILE,
+			),
+		);
+		expectClean(answer.render(40).join("\n"));
+		expect(textOf(answer)).toEqual([SHOWN_LINE, "第二行", "", SHOWN_LINE, "第二行", `出错：${SHOWN_LINE}`, "第二行"]);
+		// 只有控制序列的一段，去掉以后是空的，不显示。
+		const empty = entryView(
+			answerEntry([
+				{ type: "text", text: "\x1b]0;改标题\x07\x07" },
+				{ type: "text", text: "答案" },
+			]),
+		);
+		expect(textOf(empty)).toEqual(["答案"]);
+
+		const other = entryView(entry("test\x1b]0;改标题\x07.note"));
+		expectClean(other.render(40).join("\n"));
+		expect(textOf(other)).toEqual(["test.note"]);
+	});
+
+	it("排队和待发的消息，状态栏里的模型名、失败原因、提示和 models.json 的问题：去掉终端控制序列，换行保留", () => {
+		const queue = queueText(
+			stateWith({
+				docs: { "pi.inbox": { items: [{ id: 5, mode: "steer", content: HOSTILE }] } },
+				pending: [{ requestId: "r-1", text: HOSTILE, status: "waiting" }],
+			}),
+		);
+		expectClean(queue);
+		expect(plain(queue)).toEqual([`排队中：${SHOWN_LINE}`, "第二行", `等待发送：${SHOWN_LINE}`, "第二行"]);
+
+		const model = { provider: "代理\x1b]0;改标题\x07", modelId: HOSTILE_LINE };
+		const failed = statusText(stateWith({ docs: { "pi.agent": { model } }, error: HOSTILE }));
+		expectClean(failed);
+		expect(plain(failed)).toEqual([`已连接 · #1 · 空闲 · 代理/${SHOWN_LINE}`, SHOWN_LINE, "第二行"]);
+
+		const notice = statusText(stateWith({}), { text: HOSTILE, tone: "notice" });
+		expectClean(notice);
+		expect(plain(notice)).toEqual(["已连接 · #1", SHOWN_LINE, "第二行"]);
+		const problems = statusText(stateWith({}), { text: problemsText([HOSTILE_LINE]), tone: "error" });
+		expectClean(problems);
+		expect(plain(problems)).toEqual([
+			"已连接 · #1",
+			"models.json 有问题，仍在用上次读成功的配置：",
+			`  ${SHOWN_LINE}`,
+		]);
+	});
+
+	it("对话列表的标题、模型列表的每一项：去掉终端控制序列", () => {
+		const item = conversationItem({ conversationId: 3, title: HOSTILE_LINE, busy: false }, 1, 0);
+		expect(item.label).toBe(`#3  ${SHOWN_LINE}`);
+		const model = modelItem({ provider: "代理\x1b]0;改标题\x07", modelId: HOSTILE_LINE }, 0, undefined);
+		expect(model.label).toBe(`代理/${SHOWN_LINE}`);
+	});
+});

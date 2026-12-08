@@ -3,7 +3,7 @@
 import { type Component, type Focusable, Input, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { ResultValue } from "../../protocol/messages.ts";
 import type { NewProvider } from "../connection.ts";
-import { gray } from "./render.ts";
+import { gray, safeText } from "./render.ts";
 
 /** 接口地址对应的厂商。 */
 type Resolved = ResultValue["resolveProvider"];
@@ -95,7 +95,8 @@ export class AddProviderBox implements Component, Focusable {
 		this.#baseUrl = baseUrl;
 		this.#provider = provider;
 		const kind = provider.builtin ? "内置厂商" : "自定义厂商";
-		this.#done.push(`接口地址：${baseUrl}（${kind} ${provider.provider}）`);
+		// 厂商名是后端给的，先去掉控制序列。
+		this.#done.push(`接口地址：${baseUrl}（${kind} ${safeText(provider.provider)}）`);
 		this.#input = this.#newInput("密钥：", undefined, (apiKey) => this.#enterApiKey(apiKey));
 		this.#options.changed();
 	}

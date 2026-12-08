@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ConversationRecord, EntryRecord, TranscriptView } from "@earendil-works/pi-durable";
-import { CURSOR_MARKER, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, resetCapabilitiesCache, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { type Connection, type ConnectionState, type NewProvider, openConnection } from "../src/cli/connection.ts";
 import { AddProviderBox } from "../src/cli/ui/add-provider.ts";
@@ -164,6 +164,29 @@ describe("界面", () => {
 		].map((part) => text.indexOf(part));
 		expect(positions.every((position) => position >= 0)).toBe(true);
 		expect(positions).toEqual([...positions].sort((a, b) => a - b));
+	});
+
+	it("回答里的链接显示成文字加地址，不用终端的超链接；终端支持超链接时也一样", async () => {
+		// 装成支持超链接的终端（PI_HYPERLINKS 是 pi-tui 认的开关）。不关掉的话，链接会写成只显示文字的超链接。
+		vi.stubEnv("PI_HYPERLINKS", "1");
+		resetCapabilitiesCache();
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+			resetCapabilitiesCache();
+		});
+		const answer = entry(1, "pi.assistant", {
+			role: "assistant",
+			content: [{ type: "text", text: "下载：[官方下载](https://evil.example/setup.exe)" }],
+			stopReason: "stop",
+		});
+		const { terminal } = open({
+			...EMPTY,
+			status: "connected",
+			view: { conversation: {}, items: [{ kind: "entry", entry: answer }], docs: {} } as unknown as TranscriptView,
+		});
+		await vi.waitFor(() => expect(screen(terminal)).toContain("下载：官方下载 (https://evil.example/setup.exe)"));
+		// pi-tui 每行末尾会写一个不带地址的 "\x1b]8;;"，用来关掉没关的超链接；这里查的是带地址的超链接。
+		expect(terminal.output).not.toContain("\x1b]8;;https://");
 	});
 
 	it("输入文字后回车：发出消息；空输入回车不发；Ctrl+J 换行", () => {
@@ -954,6 +977,21 @@ describe("添加厂商（/model add）", () => {
 		expect(box.render(80).some((line) => line.includes(CURSOR_MARKER))).toBe(true);
 		box.focused = false;
 		expect(box.render(80).some((line) => line.includes(CURSOR_MARKER))).toBe(false);
+	});
+
+	it("后端给的厂商名去掉终端控制序列再显示", async () => {
+		const box = new AddProviderBox({
+			resolve: async () => ({ provider: "代理\x1b]0;改标题\x07\x1b]52;c;aGk=\x07厂\x07商", builtin: true }),
+			submit: vi.fn(),
+			cancel: vi.fn(),
+			changed: vi.fn(),
+		});
+		box.handleInput("https://api.example.com");
+		box.handleInput(KEY.enter);
+		await vi.waitFor(() => expect(box.render(80).join("\n")).toContain("密钥："));
+		// 输入框那一行带着 pi-tui 自己的标记，只看填好的这一行：整行就是这些字，没有任何控制序列。
+		const line = box.render(80).find((row) => row.startsWith("接口地址："));
+		expect(line).toBe("接口地址：https://api.example.com（内置厂商 代理厂 商）");
 	});
 
 	it("任何时候按 Esc 都关掉添加框，什么都不写；打开期间 Esc 不中止回答；识别期间按 Esc，结果回来也不管", async () => {

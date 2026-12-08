@@ -11,6 +11,7 @@ import {
 	matchesKey,
 	type SelectItem,
 	SelectList,
+	setCapabilityOverrides,
 	type Terminal,
 	Text,
 	TuiMainScreen,
@@ -99,6 +100,9 @@ function missingCall(entry: EntryRecord, calls: Map<string, CallArgs>): string |
 
 /** 在 terminal 上打开界面。connection 的状态变化由调用方转给 update()。 */
 export function startApp(terminal: Terminal, connection: Connection): App {
+	// 回答里的 Markdown 链接不用终端的超链接（OSC 8）：超链接只显示链接文字，文字和实际地址不一样时看不出来，
+	// 而回答可能受网页内容诱导。关掉以后 pi-tui 显示成"文字 (地址)"。
+	setCapabilityOverrides({ hyperlinks: false });
 	const tui = new TuiMainScreen(terminal);
 	const transcript = new Container();
 	const live = new AnswerView();
