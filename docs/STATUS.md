@@ -9,7 +9,7 @@
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md)、[phases/done/phase-a-4.md](./phases/done/phase-a-4.md)、[phases/done/phase-a-5.md](./phases/done/phase-a-5.md) 和 [phases/done/phase-a-6.md](./phases/done/phase-a-6.md)。
 - 整体审查报告：A-1 见 [reviews/2026-12-06.md](./reviews/2026-12-06.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)，A-3 见 [reviews/2026-12-07-a-3.md](./reviews/2026-12-07-a-3.md)，A-4 见 [reviews/2026-12-07-a-4.md](./reviews/2026-12-07-a-4.md)，A-5 见 [reviews/2026-12-08-a-5.md](./reviews/2026-12-08-a-5.md)，A-6 见 [reviews/2026-12-08-a-6.md](./reviews/2026-12-08-a-6.md)；阶段 A 全仓审阅见 [reviews/2026-12-08-phase-a.md](./reviews/2026-12-08-phase-a.md)。
 
-A-6 整体审查发现的三个问题都已修好。阶段 A 全仓审阅已复核，要在阶段 B 之前修的一批算阶段 A 的收尾修复（见待办第 1 条）。修完以后，先把 web_fetch 的正文提取改到 worker 线程里执行（待办第 2 条），再开始阶段 B：先和开发者把它拆成小阶段。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05）。
+A-6 整体审查发现的三个问题都已修好。阶段 A 全仓审阅已复核，要在阶段 B 之前修的一批算阶段 A 的收尾修复（见待办第 1 条）。修完以后，先把 web_fetch 的正文提取改到单独的线程里执行（待办第 2 条），再开始阶段 B：先和开发者把它拆成小阶段。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05）。
 
 ## 等待开发者决定
 
@@ -43,7 +43,7 @@ A-6 整体审查发现的三个问题都已修好。阶段 A 全仓审阅已复�
    12. 审阅报告"文档和实际不符"一节里写"文档"的各处，以及第 21、22 项：改规格和架构说明。
 
    全部做完以后，对这批新测试做一次故意改错的检查。
-2. web_fetch 的正文提取（linkedom、Readability、Turndown）改到 worker 线程里执行，设一个超时，超时就结束 worker、改用 Jina Reader（DECISIONS 2026-12-08）。排在第 1 条做完以后、阶段 B 拆分之前，单独一个修复；超时多久、中止和 worker 的复用等具体做法，动手前先和开发者确认。
+2. web_fetch 的正文提取（linkedom、Readability、Turndown）改到单独的线程（Node.js 的 worker_threads，和 TGA 的 worker 无关）里执行，设一个超时，超时就结束这个线程、改用 Jina Reader（DECISIONS 2026-12-08）。排在第 1 条做完以后、阶段 B 拆分之前，单独一个修复；超时多久、中止和线程的复用等具体做法，动手前先和开发者确认。
    - 现在提取在后端进程里同步执行，这期间所有对话都停住，Esc 和 Ctrl+C 都要等它跑完。真实网页 181 KB 到 440 KB 约 0.1 到 0.25 秒，3 MB 的维基百科长条目约 1.7 秒。
    - 嵌套很深的网页慢得多，耗时接近按嵌套深度的三次方增长，几乎都花在 Readability 上：`<div>` 嵌套 32 层约 21 毫秒，200 层约 0.2 秒，500 层约 2.2 秒，1000 层（约 11 KB）约 15.6 秒，5000 层两分钟内没跑完。linkedom 不纠正没闭合的标签，不闭合的 `<div>`、`<font>`、`<b>`、`<span>` 重复 1000 次就解析成 1002 层，所以不只恶意网页会碰上。
    - 强行结束后重启，web_fetch 声明了可以重跑，会再读同一个网页、再卡住；按 pi-durable 的重启上限（默认 5），要强行结束 5 次才放弃这次调用。
