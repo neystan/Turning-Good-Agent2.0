@@ -9,7 +9,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { ConversationView, Cursor, EntryRecord, Page } from "@earendil-works/pi-durable";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { type WebSocket, WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import {
 	type Connection,
 	type ConnectionOptions,
@@ -1164,4 +1164,43 @@ describe("心跳（假定时器）", () => {
 		await probe.waitFor(statusIs("connected"));
 		expect(backend.sockets).toHaveLength(2);
 	});
+
+	it("握手卡住也算断线：从发起连接算起 45 秒还没连上就断开，1 秒后重连", async () => {
+		const backend = await startFakeBackend();
+		const proxy = await startTcpProxy(Number(new URL(backend.url).port));
+		// 代理丢掉后端发来的数据：后端回的 101 到不了 CLI，握手一直完成不了。
+		proxy.blockDownstream(true);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const probe = openProbe({ url: urlOf(proxy.port), token: TOKEN, conversationId: 1 });
+		// 后端那边已经接受了连接，只是 CLI 收不到回应。
+		await until(() => backend.sockets.length === 1);
+		vi.advanceTimersByTime(44_999);
+		await realSleep(100);
+		expect(probe.connection.state.status).toBe("connecting");
+		expect(backend.sockets[0]?.readyState).toBe(WebSocket.OPEN);
+
+		// 满 45 秒：CLI 断开这次连接（状态再通知一次，后端那边的连接也关了）。之后放行后端的数据，1 秒后重连就能连上。
+		const changes = probe.history.length;
+		vi.advanceTimersByTime(1);
+		await until(() => probe.history.length > changes && backend.sockets[0]?.readyState === WebSocket.CLOSED);
+		proxy.blockDownstream(false);
+		vi.advanceTimersByTime(999);
+		await realSleep(100);
+		expect(proxy.connections).toBe(1);
+		vi.advanceTimersByTime(1);
+		await probe.waitFor(statusIs("connected"));
+		expect(proxy.connections).toBe(2);
+		expect(backend.sockets).toHaveLength(2);
+	});
 });
+
+/** 每 20 毫秒检查一次，直到 check 返回 true，最多等 5 秒。用真实的计时器等，假计时器的测试里也能用。 */
+async function until(check: () => boolean): Promise<void> {
+	for (let waited = 0; !check(); waited += 20) {
+		if (waited >= 5000) throw new Error("等了 5 秒，条件仍未满足");
+		await realSleep(20);
+	}
+}

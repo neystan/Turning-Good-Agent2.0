@@ -1,5 +1,6 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { describe, expect, it, vi } from "vitest";
+import type { WatchHandle } from "@earendil-works/pi-durable";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { Result, ServerMessage } from "../src/protocol/messages.ts";
 import { acquireLock } from "../src/server/data-dir.ts";
@@ -183,6 +184,30 @@ describe("协议", () => {
 
 		const client = await connect();
 		expect(await client.request({ type: "watch", conversationId: 1 })).toMatchObject({ ok: true });
+	});
+});
+
+describe("连接断开", () => {
+	it("停掉这个连接的所有 watch：pi-durable 那边的 watch 都以 stopped 结束", async () => {
+		const { server, connect } = await startTestServer();
+		// 盯住 pi-durable 对话实现类原型上的 watch()，拿到网关打开的 watch 句柄。
+		const watch = vi.spyOn(Object.getPrototypeOf(server.root), "watch");
+		onTestFinished(() => watch.mockRestore());
+		const client = await connect();
+		const created = await client.request({ type: "create", modelFrom: 1 });
+		if (!created.ok) throw new Error(created.error.message);
+		const { conversationId } = created.value as { conversationId: number };
+		await client.request({ type: "watch", conversationId: 1 });
+		await client.request({ type: "watch", conversationId });
+		const handles = (await Promise.all(watch.mock.results.map((result) => result.value))) as WatchHandle<unknown>[];
+		expect(handles).toHaveLength(2);
+
+		client.socket.terminate();
+		// 停掉的 watch 很快结束；没停掉的话 closed 一直不完成，两秒后按"还在看"算。
+		const ends = await Promise.all(
+			handles.map((handle) => Promise.race([handle.closed, sleep(2000).then(() => "还在看")])),
+		);
+		expect(ends).toEqual([{ kind: "stopped" }, { kind: "stopped" }]);
 	});
 });
 

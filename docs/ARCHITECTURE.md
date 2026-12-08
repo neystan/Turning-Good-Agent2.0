@@ -274,7 +274,8 @@ test/
   - `fake-terminal.ts`：实现 pi-tui `Terminal` 接口的假终端，用来测试界面的按键和显示。行数默认 50，测内容高过一屏的情况时调小。
   - `view.ts`：把 `TranscriptView` 展开成完整的视图，再从中取出用户消息、回答等。
 - 几种不好测的情况：
-  - 心跳：后端的心跳用 vitest 的假定时器，只替换 `setInterval`。CLI 的心跳超时只替换 `setTimeout`、`clearTimeout`，配合一个从不 ping 的简易后端。不为测试加配置项。
+  - 心跳：后端的心跳用 vitest 的假定时器，只替换 `setInterval`。CLI 的心跳超时只替换 `setTimeout`、`clearTimeout`，配合一个从不 ping 的简易后端。握手卡住也这样测：简易后端前面加 TCP 代理，丢掉后端发来的数据，101 到不了 CLI。不为测试加配置项。
+  - 断线时停掉 watch：网关只把 watch 记在连接上，从外面看不到。用 `vi.spyOn` 盯住 pi-durable 对话实现类原型上的 `watch()`（从 `server.root` 取原型），拿到网关打开的句柄，断开连接以后看它的 `closed` 是不是以 `stopped` 结束。
   - 压缩：用 pi-durable 的默认设置触发。把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
   - 存储出错：测试进程另开一个连接，拿住 tga.db 的写锁。后端提交时等 5 秒（pi-durable 的默认值）拿不到锁，就会报错。
   - 启动失败时不接着做上次的工作：先在回答进行中正常关闭，留下没答完的回答，再在被占用的端口上启动。监听和 `resume()` 的先后只差几毫秒，看模型有没有被请求测不稳定，所以用 `vi.spyOn` 盯住 pi-durable 的 Harness 实现类原型上的 `resume()`（从 `server.harness` 取原型），启动失败时它没被调用。
