@@ -7,6 +7,8 @@ import { type Connection, type ConnectionState, type NewProvider, openConnection
 import { AddProviderBox } from "../src/cli/ui/add-provider.ts";
 import { type App, startApp } from "../src/cli/ui/app.ts";
 import type { ConversationSummary, ModelRef, ResultValue } from "../src/protocol/messages.ts";
+import { startFakeExa } from "./fixtures/fake-exa.ts";
+import { startFakeSite, webOptions } from "./fixtures/fake-site.ts";
 import { FakeTerminal } from "./fixtures/fake-terminal.ts";
 import { startFileServer, startTestServer } from "./fixtures/test-server.ts";
 
@@ -405,6 +407,37 @@ describe("工具调用", () => {
 		expect(text).toContain("  工具的输出");
 		expect(text).toContain("▸ bash  exit 3");
 		expect(text).toContain("  出错：Command exited with code 3");
+	}, 20_000);
+
+	it("接上真实的后端：模型调用 web_search 和 web_fetch，界面显示调用行和结果，不显示外部内容提示", async () => {
+		const exa = await startFakeExa();
+		const site = await startFakeSite();
+		const { server, faux } = await startTestServer({ web: { exa: { url: exa.url }, fetch: webOptions(site) } });
+		const terminal = await openConnected(server.port, server.token, "已连接 · #1 · 空闲 · faux/faux-1");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("web_search", { query: "测试网页" }),
+					fauxToolCall("web_fetch", { url: `${site.base}/article` }),
+					fauxToolCall("web_fetch", { url: `${site.base}/long` }),
+					fauxToolCall("web_fetch", { url: "http://localhost:7420/" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("网页都读完了"),
+		]);
+		terminal.type("搜一下再读");
+		terminal.type("\r");
+		await vi.waitFor(() => expect(screen(terminal)).toContain("网页都读完了"), { timeout: 15_000 });
+		const text = screen(terminal);
+		expect(text).toContain("▸ web_search  测试网页");
+		expect(text).toContain("  2 条结果");
+		expect(text).toContain(`▸ web_fetch  ${site.base}/article`);
+		expect(text).toContain("  一篇测试文章");
+		// 长网页是 Markdown，没有标题，第一行写网址；截断了，第二行写全文文件。
+		expect(text).toMatch(new RegExp(`  ${site.base}/long\\s+全文在 web/\\d+-site\\.test\\.md`));
+		expect(text).toContain("  出错：不允许访问本机");
+		expect(text).not.toContain("[外部内容]");
 	}, 20_000);
 });
 

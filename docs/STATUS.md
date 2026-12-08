@@ -9,7 +9,7 @@
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md) 和 [phases/done/phase-a-4.md](./phases/done/phase-a-4.md)。
 - 整体审查报告：A-1 见 [reviews/2026-12-06.md](./reviews/2026-12-06.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)，A-3 见 [reviews/2026-12-07-a-3.md](./reviews/2026-12-07-a-3.md)，A-4 见 [reviews/2026-12-07-a-4.md](./reviews/2026-12-07-a-4.md)。
 
-正在进行 A-5（网页工具）：第 1 至 3 步（CLI 显示来自后端的文字前去掉终端控制序列；后端的 web_fetch 和外部内容提示；后端的 web_search）已完成，下一步是第 4 步（CLI 显示网页工具的调用和结果），分步计划见阶段文档 [phases/phase-a-5.md](./phases/phase-a-5.md)。待定问题已和开发者讨论完（DECISIONS.md 2026-12-08"网页工具（A-5）"）。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
+正在进行 A-5（网页工具）：第 1 至 4 步（CLI 显示来自后端的文字前去掉终端控制序列；后端的 web_fetch 和外部内容提示；后端的 web_search；CLI 显示网页工具的调用和结果）已完成，下一步是第 5 步（收尾：改错检查、开发者手动验证、更新规格和架构说明），分步计划见阶段文档 [phases/phase-a-5.md](./phases/phase-a-5.md)。待定问题已和开发者讨论完（DECISIONS.md 2026-12-08"网页工具（A-5）"）。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
 
 ## 等待开发者决定
 

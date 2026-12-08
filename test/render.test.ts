@@ -111,13 +111,14 @@ type Diagnostic = { severity: "info" | "warn" | "error"; message: string };
 
 /**
  * 测试用的工具结果条目，和 pi-durable 写的一样：内容是输出的各段文字；有诊断时内容末尾再加一段给模型看的
- * <harness> 诊断块，结构化的诊断放在 data.diagnostics。
+ * <harness> 诊断块，结构化的诊断放在 data.diagnostics。details 是工具给界面的数据。
  */
 function resultEntry(options: {
 	name: string;
 	output?: string[];
 	isError?: boolean;
 	diagnostics?: Diagnostic[];
+	details?: unknown;
 }): EntryRecord {
 	const diagnostics = options.diagnostics ?? [];
 	const content = (options.output ?? []).map((text) => ({ type: "text", text }));
@@ -130,6 +131,7 @@ function resultEntry(options: {
 		toolCallId: "c1",
 		toolName: options.name,
 		content,
+		details: options.details,
 		isError: options.isError ?? false,
 		timestamp: 0,
 	};
@@ -211,6 +213,58 @@ describe("工具调用的显示", () => {
 		expect(textOf(entryView(resultEntry({ name: "write", output: [] })))).toEqual(["▸ write", "  完成"]);
 	});
 
+	it("网页工具：调用行写查询和网址，只取第一行；web_search 成功写结果条数，拿不到时写完成；外部内容提示不显示；出错时和其他工具一样", () => {
+		const output = ["[外部内容] 下面是网页搜索或抓取的结果……", "Title: 一篇\nURL: https://example.org/"];
+		const search = (details?: unknown) =>
+			textOf(
+				entryView(resultEntry({ name: "web_search", output, details }), argsAre({ query: "怎么写测试\n第二行" })),
+			);
+		expect(search({ results: 3 })).toEqual(["▸ web_search  怎么写测试…", "  3 条结果"]);
+		expect(search({ results: 0 })).toEqual(["▸ web_search  怎么写测试…", "  0 条结果"]);
+		expect(search()).toEqual(["▸ web_search  怎么写测试…", "  完成"]);
+		expect(search({ results: "三" })).toEqual(["▸ web_search  怎么写测试…", "  完成"]);
+
+		const rejected = entryView(
+			resultEntry({ name: "web_fetch", output: ["不允许访问本机"], isError: true }),
+			argsAre({ url: "http://localhost:7420/" }),
+		);
+		expect(textOf(rejected)).toEqual(["▸ web_fetch  http://localhost:7420/", "  出错：不允许访问本机"]);
+	});
+
+	it("web_fetch 成功：第一行是标题，没有时写网址，经 Jina 时注明；截断时第二行写全文文件，没存成时写全文没能保存", () => {
+		const url = "https://example.org/a";
+		const fetched = (details: unknown) =>
+			textOf(entryView(resultEntry({ name: "web_fetch", output: ["正文"], details }), argsAre({ url })));
+		const call = `▸ web_fetch  ${url}`;
+		expect(fetched({ url, title: "一篇文章", via: "direct", truncated: false })).toEqual([call, "  一篇文章"]);
+		expect(fetched({ url, via: "jina", truncated: false })).toEqual([call, `  ${url}（经 Jina）`]);
+		const file = "web/7-example.org.md";
+		expect(fetched({ url, title: "长文", via: "direct", truncated: true, file })).toEqual([
+			call,
+			"  长文",
+			`  全文在 ${file}`,
+		]);
+		expect(fetched({ url, title: "长文", via: "jina", truncated: true })).toEqual([
+			call,
+			"  长文（经 Jina）",
+			"  全文没能保存",
+		]);
+		expect(fetched(undefined)).toEqual([call, "  完成"]);
+
+		// 标题来自网页：去掉终端控制序列，换行换成空格，结果是灰色。
+		const hostile = entryView(
+			resultEntry({
+				name: "web_fetch",
+				details: { url, title: "标题\x1b]0;改标题\x07\x1b[31m红\r\n第二行", via: "direct", truncated: false },
+			}),
+			argsAre({ url }),
+		);
+		const lines = hostile.render(40);
+		for (const line of lines) expect(line).not.toMatch(/\x1b\]0;|\x1b\[31m|[\r\x07]/);
+		expect(lines[1]).toContain("\x1b[38;5;8m");
+		expect(textOf(hostile)).toEqual([call, "  标题红 第二行"]);
+	});
+
 	it("回答里的工具调用块不显示，调用之前的文字照常显示", () => {
 		const view = entryView(
 			answerEntry([
@@ -253,6 +307,23 @@ describe("工具调用的显示", () => {
 			(callId) => calls[callId],
 		);
 		expect(textOf(view)).toEqual(["▸ bash  seq 6", "  运行中", "", "▸ read  a.txt", "  运行中"]);
+
+		// 网页工具和读、写、编辑一样只写运行中，调用行写查询和网址。
+		const web: Record<string, CallArgs> = { c4: { query: "测试网页" }, c5: { url: "https://example.org/" } };
+		view.update(
+			tools([
+				{ callId: "c4", name: "web_search", status: "running", output: "不显示" },
+				{ callId: "c5", name: "web_fetch", status: "pending" },
+			]),
+			(callId) => web[callId],
+		);
+		expect(textOf(view)).toEqual([
+			"▸ web_search  测试网页",
+			"  运行中",
+			"",
+			"▸ web_fetch  https://example.org/",
+			"  等待中",
+		]);
 
 		view.update(stateWith({ docs: {} }), (callId) => calls[callId]);
 		expect(textOf(view)).toEqual([]);

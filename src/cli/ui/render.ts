@@ -127,10 +127,25 @@ function tailLines(output: string): string[] {
 	return lines.slice(-TAIL_LINES);
 }
 
-/** 调用行：▸ 工具名  参数。bash 的参数是命令的第一行，后面还有时加"…"；其他工具的参数是 path；没有参数时只写工具名。 */
+/** 来自后端的一段文字合成一行显示：去掉控制序列，换行换成空格。 */
+function oneLine(text: string): string {
+	return safeLines(text).join(" ");
+}
+
+/** 各工具在调用行上显示哪个参数；没列出的工具（读、写、编辑）显示 path。 */
+const CALL_ARGUMENTS: ReadonlyMap<string, string> = new Map([
+	["bash", "command"],
+	["web_search", "query"],
+	["web_fetch", "url"],
+]);
+
+/**
+ * 调用行：▸ 工具名  参数。参数是 bash 的命令、web_search 的查询、web_fetch 的网址，其他工具的 path；
+ * 只取第一行，后面还有时加"…"。没有参数时只写工具名。
+ */
 function callLine(name: string, args: CallArgs | undefined): string {
-	const tool = safeLines(name).join(" ");
-	const value = name === "bash" ? args?.command : args?.path;
+	const tool = oneLine(name);
+	const value = args?.[CALL_ARGUMENTS.get(name) ?? "path"];
 	if (typeof value !== "string") return `▸ ${tool}`;
 	const [first = "", ...rest] = safeLines(value.trim());
 	return `▸ ${tool}  ${first}${rest.length > 0 ? "…" : ""}`;
@@ -158,17 +173,36 @@ class ToolCallView implements Component {
 	invalidate(): void {}
 }
 
-/** 工具结果的消息里要用的部分。 */
+/** 工具结果的消息里要用的部分。details 是工具给界面的数据，网页工具的结果行从这里取。 */
 type ResultMessage = {
 	readonly toolCallId: string;
 	readonly toolName: string;
 	readonly content: readonly { readonly type: string; readonly text?: string }[];
+	readonly details?: unknown;
 	readonly isError: boolean;
 };
 
 /**
+ * 读、写、编辑和网页工具成功时的结果行（阶段文档 A-5 的 7.2），网页工具的内容取自 details：
+ * web_search 写结果条数；web_fetch 写标题，没有标题时写网址，经 Jina 时注明，截断时第二行写全文文件，没存成时写"全文没能保存"。
+ * 拿不到要用的字段时，和读、写、编辑一样写"完成"。标题来自网页，和其他来自后端的文字一样去掉控制序列。
+ * 结果开头的外部内容提示在 output 里，不显示。
+ */
+function doneLines(name: string, details: unknown): string[] {
+	const fields = (typeof details === "object" && details !== null ? details : {}) as Record<string, unknown>;
+	if (name === "web_search" && typeof fields.results === "number") return [`${fields.results} 条结果`];
+	const heading = typeof fields.title === "string" ? fields.title : fields.url;
+	if (name === "web_fetch" && typeof heading === "string") {
+		const first = `${oneLine(heading)}${fields.via === "jina" ? "（经 Jina）" : ""}`;
+		if (fields.truncated !== true) return [first];
+		return [first, typeof fields.file === "string" ? `全文在 ${oneLine(fields.file)}` : "全文没能保存"];
+	}
+	return ["完成"];
+}
+
+/**
  * 已完成的调用（pi.tool-result 条目）：调用行，下面是结果。bash 显示输出的最后几行，没有输出时写"（没有输出）"；
- * 其他工具成功时写"完成"。出错时再加一行红色的原因：第一条 error 级别的诊断，没有时取输出的最后一行。
+ * 其他工具成功时按 doneLines()。出错时再加一行红色的原因：第一条 error 级别的诊断，没有时取输出的最后一行。
  * 有诊断时，内容的最后一项是给模型看的 <harness> 诊断块，不显示。
  */
 function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: ArgsLookup): Component {
@@ -184,7 +218,7 @@ function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: Args
 		const text = reason === undefined ? output.at(-1) : safeLines(reason.trim())[0];
 		lines.push(resultLine(red(`出错：${text ?? "原因不明"}`)));
 	} else if (message.toolName !== "bash") {
-		lines.push(resultLine(gray("完成")));
+		lines.push(...doneLines(message.toolName, message.details).map((line) => resultLine(gray(line))));
 	}
 	return new ToolCallView(lines);
 }
