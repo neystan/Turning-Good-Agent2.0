@@ -90,6 +90,13 @@ function rememberCalls(entry: EntryRecord, calls: Map<string, CallArgs>): void {
 	}
 }
 
+/** 工具结果条目找不到参数（它的回答还没加载）时，返回它的调用编号；其他情况返回 undefined。 */
+function missingCall(entry: EntryRecord, calls: Map<string, CallArgs>): string | undefined {
+	const message = entry.model?.[0];
+	if (entry.kind !== "pi.tool-result" || message?.role !== "toolResult") return undefined;
+	return calls.has(message.toolCallId) ? undefined : message.toolCallId;
+}
+
 /** 在 terminal 上打开界面。connection 的状态变化由调用方转给 update()。 */
 export function startApp(terminal: Terminal, connection: Connection): App {
 	const tui = new TuiMainScreen(terminal);
@@ -114,13 +121,18 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		tui.addChild(component);
 	}
 
-	/** 显示过的条目组件，按条目编号。条目提交后不再变化，组件可以一直复用；换了对话就清空。 */
-	const shown = new Map<number, Component>();
+	/**
+	 * 显示过的条目组件，按条目编号；换了对话就清空。条目提交后不再变化，组件一般可以一直复用。
+	 * 例外是工具结果：建组件时它的回答还没加载（比如在缺口里），调用行只能写工具名，missing 记下缺参数的调用编号；
+	 * 补齐缺口、找到参数以后，重建这一条。
+	 */
+	const shown = new Map<number, { component: Component; missing: string | undefined }>();
 	let shownItems: readonly TranscriptItem[] | undefined;
 	let shownConversation: number | undefined;
 	/**
 	 * 回答条目里工具调用的参数，按调用编号；换了对话就清空。结果条目的调用行和正在运行的调用都从这里找参数：
-	 * 回答条目总在它的结果之前，所以建结果条目的组件时，参数已经记下了。回答不在已加载的条目里时找不到，只写工具名。
+	 * 回答条目排在它的结果之前，所以通常建结果条目的组件时，参数已经记下了。回答还没加载时找不到，只写工具名，
+	 * 加载以后重建（见 shown）。
 	 */
 	const calls = new Map<string, CallArgs>();
 	const argsOf: ArgsLookup = (callId) => calls.get(callId);
@@ -146,12 +158,12 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		for (const item of shownItems ?? []) {
 			if (item.kind !== "entry") continue;
 			rememberCalls(item.entry, calls);
-			let component = shown.get(item.entry.id);
-			if (component === undefined) {
-				component = new Spaced(entryView(item.entry, argsOf));
-				shown.set(item.entry.id, component);
+			let cached = shown.get(item.entry.id);
+			if (cached === undefined || (cached.missing !== undefined && calls.has(cached.missing))) {
+				cached = { component: new Spaced(entryView(item.entry, argsOf)), missing: missingCall(item.entry, calls) };
+				shown.set(item.entry.id, cached);
 			}
-			transcript.addChild(component);
+			transcript.addChild(cached.component);
 		}
 	}
 

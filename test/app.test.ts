@@ -324,6 +324,49 @@ describe("工具调用", () => {
 		expect(screen(terminal, mark)).not.toContain("旧对话的命令");
 	});
 
+	it("补齐缺口以后，原来找不到参数的结果重建，调用行写出命令", async () => {
+		const answer = {
+			role: "assistant",
+			content: [{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "make" } }],
+			stopReason: "toolUse",
+		};
+		const result = {
+			role: "toolResult",
+			toolCallId: "c1",
+			toolName: "bash",
+			content: [{ type: "text", text: "编译完成" }],
+			isError: false,
+			timestamp: 0,
+		};
+		const resultEntry = { ...entry(12, "pi.tool-result", result), data: { diagnostics: [] } };
+		/** 视图里是 items 时的状态。 */
+		const viewing = (items: unknown[]): ConnectionState => ({
+			...EMPTY,
+			status: "connected",
+			view: { conversation: {} as ConversationRecord, items, docs: {} } as unknown as TranscriptView,
+		});
+
+		// 重连后视图从结果条目开始，它的回答在前面的缺口里：调用行先只写工具名。
+		const { terminal, app } = open(
+			viewing([
+				{ kind: "gap", after: 1, upTo: 12 },
+				{ kind: "entry", entry: resultEntry },
+			]),
+		);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("编译完成"));
+		expect(screen(terminal)).toContain("▸ bash");
+		expect(screen(terminal)).not.toContain("make");
+		// 缺口补齐，回答条目加载进来：结果条目重建，调用行写出命令。
+		const mark = terminal.output.length;
+		app.update(
+			viewing([
+				{ kind: "entry", entry: entry(11, "pi.assistant", answer) },
+				{ kind: "entry", entry: resultEntry },
+			]),
+		);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("▸ bash  make"));
+	});
+
 	it("接上真实的后端：模型调用 bash，界面显示调用行和输出；命令失败时显示红色的原因", async () => {
 		const { terminal, faux } = await openWithServer();
 		faux.setResponses([
