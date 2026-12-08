@@ -44,6 +44,16 @@ const proxy = {
 	models: [{ id: "model-a" }],
 };
 
+/** 模型名是"中文"的 models.json，name 的两个字按 encoded 的字节写，其余是 ASCII。 */
+function withName(encoded: Buffer): Buffer {
+	const json = JSON.stringify({ providers: { "my-proxy": { ...proxy, models: [{ id: "model-a", name: "NAME" }] } } });
+	const [head = "", tail = ""] = json.split("NAME");
+	return Buffer.concat([Buffer.from(head), encoded, Buffer.from(tail)]);
+}
+
+/** "中文"的 GBK 编码。 */
+const GBK_NAME = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]);
+
 describe("loadModels：合法的 models.json", () => {
 	it("内置厂商：默认模型是内置目录里的第一个，密钥来自 models.json 而不是环境变量", async () => {
 		vi.stubEnv("DEEPSEEK_API_KEY", "sk-test-from-env");
@@ -217,6 +227,18 @@ describe("loadModels：有问题的 models.json", () => {
 		expect(message).toContain(`models.json 有问题：${path}`);
 		expect(message).toContain("  读不了这个文件（EISDIR）");
 	});
+
+	it("不是 UTF-8 编码（比如模型名存成了 GBK）：拒绝启动，写明是哪个文件、要存成 UTF-8；同样的内容存成 UTF-8 就能启动", async () => {
+		await writeFile(path, withName(GBK_NAME));
+		const { message } = await loadError();
+		expect(message).toContain(`models.json 有问题：${path}`);
+		expect(message).toContain("  不是 UTF-8 编码，要存成 UTF-8");
+		expect(message).not.toContain(PROXY_KEY);
+
+		await writeFile(path, withName(Buffer.from("中文")));
+		const { models } = await loadModels(path);
+		expect(models.getModels("my-proxy").map((model) => model.name)).toEqual(["中文"]);
+	});
 });
 
 describe("readModels：运行中重新读取用，有问题时返回问题列表而不抛错", () => {
@@ -239,7 +261,7 @@ describe("readModels：运行中重新读取用，有问题时返回问题列表
 		});
 	});
 
-	it("找不到文件、不是合法的 JSON、读不了文件，都返回问题", async () => {
+	it("找不到文件、不是合法的 JSON、读不了文件、不是 UTF-8，都返回问题", async () => {
 		expect(await readModels(path)).toEqual({ ok: false, problems: ["找不到这个文件"] });
 
 		await writeFile(path, `{\n  "providers": { "deepseek": { "apiKey": "${KEY}" "x": 1 } }\n}`);
@@ -251,6 +273,10 @@ describe("readModels：运行中重新读取用，有问题时返回问题列表
 		await rm(path);
 		await mkdir(path);
 		expect(await readModels(path)).toEqual({ ok: false, problems: ["读不了这个文件（EISDIR）"] });
+
+		await rm(path, { recursive: true });
+		await writeFile(path, withName(GBK_NAME));
+		expect(await readModels(path)).toEqual({ ok: false, problems: ["不是 UTF-8 编码，要存成 UTF-8"] });
 	});
 
 	it("第一个厂商没有对话模型也能读：这一条只在启动时检查，因为默认模型只在启动时用", async () => {

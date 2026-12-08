@@ -72,6 +72,7 @@ test/
   - `loadOrCreateToken()` 读写令牌。
 - `models.ts`：models.json 的格式。
   - `readModels()` 读取并校验文件，`parseModels()` 校验一份内容，都建好 pi-ai 的 `Models`；有问题时返回问题列表，不抛错。启动、运行中重新读取、添加厂商写入前的检查都用它们。
+  - 读文件时严格按 UTF-8 解码（`TextDecoder` 的 `fatal`），不是合法的 UTF-8 时是一条问题，不换成 U+FFFD；开头的 BOM 由解码器去掉。
   - `loadModels()` 是启动时用的：在 `readModels()` 之外再算出默认模型；有问题时抛出 `StartupError`，附上正确写法。
   - 所有密钥放进 `InMemoryCredentialStore`。
   - 内置厂商从 `builtinProviders()` 里取。
@@ -282,6 +283,7 @@ test/
   - 改名替换 models.json 失败：`model-config-write-failure.test.ts` 用 `vi.mock` 换掉 `node:fs/promises` 的 `rename`，让它失败，检查临时文件已删掉、原文件没变。单独一个文件，不影响其他测试。TGA.md 的同一种情况在 `tga-md-write-failure.test.ts`，做法相同。这两个测试让 `rename` 一直失败，Windows 上先重试完才出错。
   - 改名时的重试：`atomic-write.test.ts` 也换掉 `rename`，测先失败几次再成功、一直失败、别的错误代号。重试只在 Windows 上做，测试里临时改 `process.platform`，在哪个平台上跑都测得到两种情况。另有一条只在 Windows 上跑：真的打开着目标文件，改名先失败，关掉以后重试成功。
   - 密钥：添加成功和各种失败时，收集后端日志和回应，检查都不含密钥。
+  - models.json 不是 UTF-8：模型名写成 GBK 编码的字节，其余是 ASCII（宽松解码时这份文件照样能读）。启动时拒绝、重新读取时报告问题并沿用旧配置、添加厂商时不写入且文件逐字节不变，三处都测。
   - 工具调用：假模型用 pi-ai 的 `fauxToolCall` 预设调用（回答的 `stopReason` 是 `toolUse`），工具真的在临时数据目录的工作文件夹里执行。
   - 环境变量：测试进程里临时设几个虚构的变量，bash 用内置的 `export -p` 列出变量。不用 `env`：PATH 里可能有同名的脚本挡住它（比如 uv 放在 `~/.local/bin` 里的 env）。
   - 执行顺序：同一轮里先让 bash 慢慢写文件（`sleep 1`）、再读它，同时执行的话读会找不到文件。先写再用 bash 读测不出来：写文件比启动 bash 快得多。另外检查装好以后各工具的顺序、`executionMode` 和 `replay`：后端重启后重新执行由 pi-durable 负责，测试只检查网页工具声明了可以重跑，不真的在调用中途重启后端。

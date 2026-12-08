@@ -219,13 +219,20 @@ async function buildModels(checked: readonly CheckedProvider[]): Promise<Models>
 }
 
 /**
- * 读取文件并解析 JSON。读不了时只说原因的代号（比如 EACCES）。
+ * 严格的 UTF-8 解码器：遇到不合法的字节就抛错，不换成 U+FFFD。宽松解码的话，文件照样能读，
+ * /model add 整份写回时，那些字节（比如用 GBK 写的 name）就被永久换成了乱码。
+ * 开头的 BOM（Windows 上有些编辑器保存 UTF-8 文件时会加，JSON.parse 不接受）解码时直接去掉。
+ */
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * 读取文件，严格按 UTF-8 解码，再解析 JSON。读不了时只说原因的代号（比如 EACCES）；不是合法的 UTF-8 时要求存成 UTF-8。
  * 不把 JSON.parse 的报错原文写进问题：原文可能带着出错位置附近的文字，也就可能带着密钥。
  */
 async function readJson(path: string): Promise<Checked<unknown>> {
-	let text: string;
+	let bytes: Uint8Array;
 	try {
-		text = await readFile(path, "utf8");
+		bytes = await readFile(path);
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		return {
@@ -233,9 +240,14 @@ async function readJson(path: string): Promise<Checked<unknown>> {
 			problems: [code === "ENOENT" ? "找不到这个文件" : `读不了这个文件（${code ?? "原因不明"}）`],
 		};
 	}
+	let text: string;
 	try {
-		// Windows 上有些编辑器保存的 UTF-8 文件开头带 BOM，JSON.parse 不接受，先去掉。
-		return { ok: true, value: JSON.parse(text.replace(/^\uFEFF/, "")) };
+		text = utf8.decode(bytes);
+	} catch {
+		return { ok: false, problems: ["不是 UTF-8 编码，要存成 UTF-8"] };
+	}
+	try {
+		return { ok: true, value: JSON.parse(text) };
 	} catch (error) {
 		// 只取报错里的行号和列号。
 		const position = /\(line (\d+) column (\d+)\)/.exec((error as Error).message);

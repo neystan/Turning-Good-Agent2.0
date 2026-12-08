@@ -32,6 +32,17 @@ function writeModels(value: unknown): Promise<void> {
 	return writeFile(path, JSON.stringify(value, null, 2));
 }
 
+/** 写一份不是 UTF-8 的 models.json：模型名用 GBK 写成"中文"（d6 d0 ce c4），其余是 ASCII。返回写进去的字节。 */
+async function writeGbkModels(apiKey: string): Promise<Buffer> {
+	const json = JSON.stringify({
+		providers: { "my-proxy": { ...proxy(apiKey), models: [{ id: "m", name: "NAME" }] } },
+	});
+	const [head = "", tail = ""] = json.split("NAME");
+	const bytes = Buffer.concat([Buffer.from(head), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from(tail)]);
+	await writeFile(path, bytes);
+	return bytes;
+}
+
 /** 像启动时一样读一次 models.json，用读到的那份建模型配置，并收集它写的日志。 */
 async function openConfig() {
 	const read = await readModels(path);
@@ -85,6 +96,16 @@ describe("fileModelConfig", () => {
 		await writeModels({ providers: { "my-proxy": proxy(KEY_B, "model-b") } });
 		expect(await config.reload()).toEqual({});
 		expect(names(config)).toEqual(["my-proxy/model-b"]);
+	});
+
+	it("读到不是 UTF-8 的文件：报告问题，继续用上次读成功的那份，日志写一行", async () => {
+		await writeModels({ providers: { "my-proxy": proxy(KEY_A, "model-a") } });
+		const { config, initial, logs } = await openConfig();
+
+		await writeGbkModels(KEY_B);
+		expect(await config.reload()).toEqual({ problems: ["不是 UTF-8 编码，要存成 UTF-8"] });
+		expect(config.current()).toBe(initial);
+		expect(logs).toEqual(["重新读取 models.json 失败，仍在用上次读成功的配置：\n  不是 UTF-8 编码，要存成 UTF-8"]);
 	});
 });
 
@@ -151,6 +172,19 @@ describe("fileModelConfig：添加厂商", () => {
 			problems: ["/providers/my-proxy/api：取值不对"],
 		});
 		expect(await readFile(path, "utf8")).toBe(before);
+		expect(config.current()).toBe(initial);
+	});
+
+	it("文件不是 UTF-8 时不写入：返回问题，文件逐字节不变，不会把原来的字节写成乱码", async () => {
+		await writeModels({ providers: { "my-proxy": proxy(KEY_A, "model-a") } });
+		const { config, initial } = await openConfig();
+		const before = await writeGbkModels(KEY_A);
+
+		expect(await add(config, customEntry("other.example.com", KEY_B, "model-x"))).toEqual({
+			ok: false,
+			problems: ["不是 UTF-8 编码，要存成 UTF-8"],
+		});
+		expect(await readFile(path)).toEqual(before);
 		expect(config.current()).toBe(initial);
 	});
 
