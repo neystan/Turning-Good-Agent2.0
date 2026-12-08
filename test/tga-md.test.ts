@@ -1,10 +1,20 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { Result } from "../src/protocol/messages.ts";
-import { readTgaMd, tgaMdPath, tgaMdSection } from "../src/server/tga-md.ts";
+import {
+	applyTgaMdEdits,
+	createEditTgaMdTool,
+	lineChanges,
+	readTgaMd,
+	TGA_MD_LIMIT,
+	type TgaMdEdit,
+	tgaMdPath,
+	tgaMdSection,
+} from "../src/server/tga-md.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, entriesOf, isIdle } from "./fixtures/view.ts";
@@ -34,7 +44,7 @@ async function watch(client: TestClient, conversationId: number): Promise<void> 
 
 let nextRequest = 0;
 
-/** 在一个已经在看的对话里发一条消息，等到对话空闲、一共有 count 条回答。 */
+/** 在一个已经在看的对话里发一条消息，等到对话空闲、一共有 count 条回答（调用工具的那条也算）。 */
 async function ask(client: TestClient, conversationId: number, text: string, count: number): Promise<void> {
 	nextRequest++;
 	okValue(await client.request({ type: "submit", conversationId, requestId: `r-${nextRequest}`, text }));
@@ -88,6 +98,30 @@ function tagged(text: string): string {
 function systemCount(client: TestClient, conversationId: number): number {
 	return entriesOf(client.views.get(conversationId), "pi.system").length;
 }
+
+/** 在 dataDir 上建一个 edit_tga_md，返回直接调用它的函数（不经过模型和 Harness）；给了 signal 时带上中止信号。 */
+function editTool(dataDir: string) {
+	const tool = createEditTgaMdTool(dataDir);
+	return (edits: TgaMdEdit[], signal?: AbortSignal) =>
+		tool.execute(
+			{ edits },
+			undefined as never,
+			signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT),
+		);
+}
+
+/** edit_tga_md 成功时给模型的文字。 */
+function updated(edits: number, chars: number): string {
+	return `TGA.md 已更新：改了 ${edits} 处，现在 ${chars} 个字符。各对话下一次请求起用新内容。在回复里告诉用户改了什么。`;
+}
+
+/** 工具结果条目里的消息：工具名、是否出错、内容和 details。 */
+type ResultMessage = {
+	toolName: string;
+	isError: boolean;
+	content: { type: string; text?: string }[];
+	details?: unknown;
+};
 
 describe("读 TGA.md", () => {
 	it("在数据目录里；去掉开头的 BOM，换行统一成 \\n；文件不存在时是空的", async () => {
@@ -227,5 +261,249 @@ describe("注入", () => {
 			"第 2 条回答",
 			"第 3 条回答",
 		]);
+	});
+});
+
+describe("应用修改", () => {
+	const text = "## 用户\n称呼：小林\n\n## 做事规范\n先说结论。\n";
+
+	it("按原文精确替换，一次可以改几处，顺序不限", () => {
+		expect(
+			applyTgaMdEdits(text, [
+				{ oldText: "先说结论。", newText: "先说结论，再讲理由。" },
+				{ oldText: "称呼：小林\n", newText: "称呼：小林\n喜欢简短的回答\n" },
+			]),
+		).toBe("## 用户\n称呼：小林\n喜欢简短的回答\n\n## 做事规范\n先说结论，再讲理由。\n");
+	});
+
+	it("每处都对着原文匹配，不在前一处改完的结果上找；紧挨着、不重叠的两处可以", () => {
+		// 在改完第一处的结果上找，"乙"会出现两次；对着原文找，只有一次。
+		expect(
+			applyTgaMdEdits("甲\n乙\n", [
+				{ oldText: "甲", newText: "乙" },
+				{ oldText: "乙", newText: "丙" },
+			]),
+		).toBe("乙\n丙\n");
+		expect(
+			applyTgaMdEdits("甲乙\n", [
+				{ oldText: "乙", newText: "B" },
+				{ oldText: "甲", newText: "A" },
+			]),
+		).toBe("AB\n");
+	});
+
+	it("找不到、出现多次（互相重叠的也算）、有内容时给了空 oldText、两处重叠，都出错，说明写明第几处", () => {
+		expect(() =>
+			applyTgaMdEdits(text, [
+				{ oldText: "称呼：小林", newText: "称呼：小林" },
+				{ oldText: "称呼：老林", newText: "称呼：小林" },
+			]),
+		).toThrow(/^第 2 处修改的 oldText 在 TGA.md 里找不到$/);
+		expect(() => applyTgaMdEdits(text, [{ oldText: "## ", newText: "# " }])).toThrow(
+			/^第 1 处修改的 oldText 在 TGA.md 里出现了 2 次，多带些上下文，让它只出现一次$/,
+		);
+		// "哈哈"在"哈哈哈"里从第 1 个字和第 2 个字开始各出现一次，互相重叠，也算两次。
+		expect(() => applyTgaMdEdits("哈哈哈\n", [{ oldText: "哈哈", newText: "嘿" }])).toThrow(/出现了 2 次/);
+		expect(() => applyTgaMdEdits(text, [{ oldText: "", newText: "开头\n" }])).toThrow(
+			/^第 1 处修改的 oldText 是空的；TGA.md 有内容，要写明替换哪段原文$/,
+		);
+		// 第 3 处在原文里排在第 2 处前面，说明里仍按编号从小到大写。
+		expect(() =>
+			applyTgaMdEdits(text, [
+				{ oldText: "先说结论。", newText: "a" },
+				{ oldText: "小林\n\n## 做事", newText: "b" },
+				{ oldText: "称呼：小林", newText: "c" },
+			]),
+		).toThrow(/^第 2 处和第 3 处修改重叠了，合成一处$/);
+		expect(() =>
+			applyTgaMdEdits(text, [
+				{ oldText: "先说结论。", newText: "a" },
+				{ oldText: "先说结论。", newText: "b" },
+			]),
+		).toThrow(/^第 1 处和第 2 处修改重叠了，合成一处$/);
+	});
+
+	it("TGA.md 没有内容时，一处 oldText 为空的修改写入全文，末尾没有换行时补一个；不是这样时出错；newText 也只有空白时没有变化", () => {
+		expect(applyTgaMdEdits("", [{ oldText: "", newText: "## 用户\n称呼：小林" }])).toBe("## 用户\n称呼：小林\n");
+		expect(applyTgaMdEdits(" \n\n", [{ oldText: "", newText: "## 用户\n称呼：小林\n" }])).toBe(
+			"## 用户\n称呼：小林\n",
+		);
+		const empty = /^TGA.md 现在是空的，用一处 oldText 为空的修改写入全文$/;
+		expect(() => applyTgaMdEdits("", [{ oldText: "称呼", newText: "称呼：小林" }])).toThrow(empty);
+		expect(() =>
+			applyTgaMdEdits("", [
+				{ oldText: "", newText: "## 用户\n" },
+				{ oldText: "", newText: "## 做事规范\n" },
+			]),
+		).toThrow(empty);
+		expect(applyTgaMdEdits(" \n", [{ oldText: "", newText: "\n" }])).toBe(" \n");
+	});
+
+	it("上限：改完超过 1 万字符而且比原来长时出错，正好 1 万可以；原来就超过上限时，不变长就可以；按码点数", () => {
+		const full = `${"字".repeat(TGA_MD_LIMIT - 1)}\n`;
+		expect(applyTgaMdEdits("", [{ oldText: "", newText: full }])).toBe(full);
+		expect(() => applyTgaMdEdits(full, [{ oldText: "\n", newText: "字\n" }])).toThrow(
+			/^改完以后 TGA.md 有 10001 个字符，超过上限 10000（原来 10000 个）。先删掉或精简过时的内容，和这次的改动放在同一次调用里$/,
+		);
+		// 手工写的，比上限长。
+		const long = `甲\n${"字".repeat(12_000)}\n`;
+		expect(applyTgaMdEdits(long, [{ oldText: "甲\n", newText: "" }])).toBe(`${"字".repeat(12_000)}\n`);
+		expect(applyTgaMdEdits(long, [{ oldText: "甲", newText: "乙" }])).toBe(`乙\n${"字".repeat(12_000)}\n`);
+		expect(() => applyTgaMdEdits(long, [{ oldText: "甲", newText: "甲乙" }])).toThrow(
+			/^改完以后 TGA.md 有 12004 个字符，超过上限 10000（原来 12003 个）/,
+		);
+		// 一个 emoji 在 JavaScript 字符串里占两个位置，按码点只算一个。
+		const emoji = `${"😀".repeat(TGA_MD_LIMIT - 1)}\n`;
+		expect(applyTgaMdEdits("", [{ oldText: "", newText: emoji }])).toBe(emoji);
+	});
+});
+
+describe("新旧全文按行比较", () => {
+	it("按每行出现的次数比：多出来的行和没有了的行各按自己全文里的顺序；挪了位置的行不算；只有空白的行不算", () => {
+		expect(lineChanges("甲\n乙\n\n乙\n丙\n", "乙\n丁\n  \n甲\n戊\n")).toEqual({
+			added: ["丁", "戊"],
+			removed: ["乙", "丙"],
+		});
+		expect(lineChanges("", "")).toEqual({ added: [], removed: [] });
+	});
+});
+
+describe("edit_tga_md", () => {
+	it("TGA.md 不存在时新建，用 \\n 换行、不带 BOM；结果写明改了几处、现在多少字符，details 列出加上的行", async () => {
+		const dataDir = await tempDataDir();
+		expect(await editTool(dataDir)([{ oldText: "", newText: "## 用户\r\n称呼：小林" }])).toEqual({
+			output: [{ type: "text", text: updated(1, 12) }],
+			details: { added: ["## 用户", "称呼：小林"], removed: [], chars: 12 },
+		});
+		expect(await readFile(join(dataDir, "TGA.md"), "utf8")).toBe("## 用户\n称呼：小林\n");
+	});
+
+	it("保留原来的 BOM 和 \\r\\n；模型给的 \\r\\n 也换成 \\n 再匹配；details 列出删掉和加上的行", async () => {
+		const dataDir = await tempDataDir();
+		const path = join(dataDir, "TGA.md");
+		await writeFile(path, "﻿## 用户\r\n称呼：小林\r\n\r\n## 做事规范\r\n先说结论。\r\n");
+		expect(
+			await editTool(dataDir)([
+				{ oldText: "称呼：小林\r\n", newText: "称呼：小林\r\n喜欢简短的回答\r\n" },
+				{ oldText: "先说结论。", newText: "先说结论，再讲理由。" },
+			]),
+		).toEqual({
+			output: [{ type: "text", text: updated(2, 40) }],
+			details: { added: ["喜欢简短的回答", "先说结论，再讲理由。"], removed: ["先说结论。"], chars: 40 },
+		});
+		expect(await readFile(path, "utf8")).toBe(
+			"﻿## 用户\r\n称呼：小林\r\n喜欢简短的回答\r\n\r\n## 做事规范\r\n先说结论，再讲理由。\r\n",
+		);
+	});
+
+	it("出错时文件不变：对不上原文、超过上限", async () => {
+		const dataDir = await tempDataDir();
+		const path = join(dataDir, "TGA.md");
+		const original = "## 用户\r\n称呼：小林\r\n";
+		await writeFile(path, original);
+		const edit = editTool(dataDir);
+		await expect(edit([{ oldText: "称呼：老林", newText: "称呼：小林" }])).rejects.toThrow(
+			/^第 1 处修改的 oldText 在 TGA.md 里找不到$/,
+		);
+		await expect(edit([{ oldText: "称呼：小林", newText: "字".repeat(TGA_MD_LIMIT) }])).rejects.toThrow(
+			/^改完以后 TGA.md 有 \d+ 个字符，超过上限 10000/,
+		);
+		expect(await readFile(path, "utf8")).toBe(original);
+		expect(await readdir(dataDir)).toEqual(["TGA.md"]);
+	});
+
+	it("改完和原来一样时不写入，结果是没有变化；文件不存在时也不新建", async () => {
+		const dataDir = await tempDataDir();
+		const edit = editTool(dataDir);
+		expect(await edit([{ oldText: "", newText: " \n" }])).toEqual({
+			output: [{ type: "text", text: "TGA.md 没有变化" }],
+			details: { added: [], removed: [], chars: 0 },
+		});
+		expect(await readdir(dataDir)).toEqual([]);
+
+		const path = join(dataDir, "TGA.md");
+		await writeFile(path, "## 用户\n称呼：小林\n");
+		const before = await stat(path);
+		expect((await edit([{ oldText: "小林", newText: "小林" }])).output).toEqual([
+			{ type: "text", text: "TGA.md 没有变化" },
+		]);
+		// 写入是新建临时文件再改名替换，写过的话文件编号会变。
+		expect((await stat(path)).ino).toBe(before.ino);
+	});
+
+	it("读不了时出错，写明错误代号", async () => {
+		const dataDir = await tempDataDir();
+		await mkdir(join(dataDir, "TGA.md"));
+		await expect(editTool(dataDir)([{ oldText: "", newText: "称呼：小林" }])).rejects.toThrow(
+			/^读不了 TGA.md（EISDIR）$/,
+		);
+	});
+
+	it("已中止时不写入，出错是已中止", async () => {
+		const dataDir = await tempDataDir();
+		const controller = new AbortController();
+		controller.abort();
+		await expect(editTool(dataDir)([{ oldText: "", newText: "称呼：小林" }], controller.signal)).rejects.toThrow(
+			/^已中止$/,
+		);
+		expect(await readdir(dataDir)).toEqual([]);
+	});
+
+	it("同时发起的两次修改排队执行，两处都在", async () => {
+		const dataDir = await tempDataDir();
+		const path = join(dataDir, "TGA.md");
+		await writeFile(path, "## 用户\n称呼：小林\n");
+		const edit = editTool(dataDir);
+		// 不排队的话，两次都先读到原来的内容，后写的会把先写的覆盖掉。
+		await Promise.all([
+			edit([{ oldText: "## 用户\n", newText: "## 用户\n喜欢简短的回答\n" }]),
+			edit([{ oldText: "## 用户\n", newText: "## 用户\n习惯先看结论\n" }]),
+		]);
+		expect(await readFile(path, "utf8")).toBe("## 用户\n习惯先看结论\n喜欢简短的回答\n称呼：小林\n");
+	});
+
+	it("参数格式照 pi 的 edit 修正：edits 写成 JSON 字符串、单个对象，或者 oldText、newText 写在最外层", () => {
+		const tool = createEditTgaMdTool("data");
+		const edits = [{ oldText: "甲", newText: "乙" }];
+		expect(tool.prepareArguments?.({ edits: JSON.stringify(edits) })).toEqual({ edits });
+		expect(tool.prepareArguments?.({ edits: edits[0] })).toEqual({ edits });
+		expect(tool.prepareArguments?.({ oldText: "甲", newText: "乙" })).toEqual({ edits });
+	});
+});
+
+describe("经过后端", () => {
+	it("假模型调用 edit_tga_md：文件改好，结果和 details 记在对话里，同一次回答的下一轮请求就是新内容", async () => {
+		const { faux, connect, dataDir } = await startTestServer();
+		const path = join(dataDir, "TGA.md");
+		await writeFile(path, "## 用户\n称呼：小林\n");
+		const requests: (readonly Message[])[] = [];
+		faux.setResponses([
+			(context: { messages: readonly Message[] }) => {
+				requests.push(context.messages);
+				const edits = [{ oldText: "称呼：小林\n", newText: "称呼：小林\n喜欢简短的回答\n" }];
+				return fauxAssistantMessage([fauxToolCall("edit_tga_md", { edits })], { stopReason: "toolUse" });
+			},
+			(context: { messages: readonly Message[] }) => {
+				requests.push(context.messages);
+				return fauxAssistantMessage("记住了：你喜欢简短的回答。");
+			},
+		]);
+		const client = await connect();
+		await watch(client, 1);
+		await ask(client, 1, "记住，我喜欢简短的回答", 2);
+
+		expect(await readFile(path, "utf8")).toBe("## 用户\n称呼：小林\n喜欢简短的回答\n");
+		const results = entriesOf(client.views.get(1), "pi.tool-result").map(
+			(entry) => entry.model?.[0] as unknown as ResultMessage,
+		);
+		expect(results).toHaveLength(1);
+		expect(results[0]).toMatchObject({
+			toolName: "edit_tga_md",
+			isError: false,
+			content: [{ type: "text", text: updated(1, 20) }],
+			details: { added: ["喜欢简短的回答"], removed: [], chars: 20 },
+		});
+		expect(sectionsOf(requests[0]!).get("tga_md")).toBe(tagged("## 用户\n称呼：小林\n"));
+		expect(sectionsOf(requests[1]!).get("tga_md")).toBe(tagged("## 用户\n称呼：小林\n喜欢简短的回答\n"));
 	});
 });

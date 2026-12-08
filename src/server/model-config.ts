@@ -1,8 +1,7 @@
 // 运行中的模型配置：持有当前的 Models，按需重新读取 models.json，读到写错的文件时继续用上次读成功的那份；
 // 添加厂商时改写 models.json。所有读写排队依次进行。
-import { randomUUID } from "node:crypto";
-import { open, rename, rm } from "node:fs/promises";
 import type { Models } from "@earendil-works/pi-ai";
+import { writeAtomically } from "./atomic-write.ts";
 import { type ProviderEntry, parseModels, readModels, withProvider } from "./models.ts";
 
 /** 重新读取的结果：成功时没有 problems；失败时是问题列表，这时用的仍是上次读成功的配置。 */
@@ -72,25 +71,4 @@ export function fixedModelConfig(models: Models): ModelConfig {
 		current: () => models,
 		reload: async () => ({}),
 	};
-}
-
-/**
- * 先写到同一目录的临时文件并落盘，再改名替换原文件：任何时候断电，原文件都是完整的。
- * 临时文件只有自己能读写（0600，Windows 上不起作用）。失败时删掉临时文件，再把错误抛出去。
- */
-async function writeAtomically(path: string, text: string): Promise<void> {
-	const temp = `${path}.${randomUUID()}.tmp`;
-	try {
-		const handle = await open(temp, "wx", 0o600);
-		try {
-			await handle.writeFile(text);
-			await handle.sync();
-		} finally {
-			await handle.close();
-		}
-		await rename(temp, path);
-	} catch (error) {
-		await rm(temp, { force: true });
-		throw error;
-	}
 }

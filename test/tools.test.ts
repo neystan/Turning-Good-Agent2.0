@@ -192,9 +192,19 @@ describe("执行顺序", () => {
 		expect(results[1]!.text).toContain("hello");
 	}, 20_000);
 
-	it("写、编辑、bash 标成按顺序执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）；只有两个网页工具声明可以重跑", async () => {
+	it("写、编辑、bash、edit_tga_md 标成按顺序执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）；只有两个网页工具声明可以重跑", async () => {
 		const { server } = await startTestServer();
 		const agent = await server.root.agent(BACKGROUND_CONTEXT);
+		// edit_tga_md 排在最后：A-6 之前建的对话，pi-durable 只是加上这一个，已有的工具不动。
+		expect(agent.tools.map((tool) => tool.name)).toEqual([
+			"read",
+			"write",
+			"edit",
+			"bash",
+			"web_search",
+			"web_fetch",
+			"edit_tga_md",
+		]);
 		const modes = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.executionMode ?? "默认"]));
 		expect(modes).toEqual({
 			read: "默认",
@@ -203,8 +213,9 @@ describe("执行顺序", () => {
 			bash: "sequential",
 			web_search: "默认",
 			web_fetch: "默认",
+			edit_tga_md: "sequential",
 		});
-		// 可以重跑的工具，后端在调用中途退出后，重启时由 pi-durable 重新执行；其他四个用 pi 的默认，不重跑。
+		// 可以重跑的工具，后端在调用中途退出后，重启时由 pi-durable 重新执行；其他五个用 pi 的默认，不重跑。
 		const replays = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.replay ?? "默认"]));
 		expect(replays).toEqual({
 			read: "默认",
@@ -213,6 +224,7 @@ describe("执行顺序", () => {
 			bash: "默认",
 			web_search: "safe",
 			web_fetch: "safe",
+			edit_tga_md: "默认",
 		});
 	});
 });

@@ -1,5 +1,5 @@
 // TGA 自己的扩展 tga：系统提示里的 TGA.md 和运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash，
-// 网页工具，以及网页工具结果开头的外部内容提示。
+// 网页工具，网页工具结果开头的外部内容提示，以及修改 TGA.md 的工具。
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	defineExtension,
@@ -15,7 +15,7 @@ import {
 import { createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { workspaceDir } from "./execution-env.ts";
-import { readTgaMd, tgaMdSection } from "./tga-md.ts";
+import { createEditTgaMdTool, readTgaMd, tgaMdSection } from "./tga-md.ts";
 import { createWebFetchTool, type WebFetchOptions } from "./web/web-fetch.ts";
 import { createWebSearchTool, type ExaConnection } from "./web/web-search.ts";
 
@@ -185,14 +185,15 @@ export function environmentText(options: {
  *   wrapTool 只按名字找要改装的工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写），改装的是对话实际用的那个；
  *   读保持 pi 的默认，只有读的一轮照常同时执行；
  * - 网页工具 web_search（经 web.exa 调用 Exa）和 web_fetch，以及 afterTool 钩子 markExternal：
- *   网页工具成功的结果开头加上外部内容提示。
+ *   网页工具成功的结果开头加上外部内容提示；
+ * - 修改 TGA.md 的工具 edit_tga_md（createEditTgaMdTool），排在工具清单的最后，所以对已有的对话只是加上这一个。
  * 系统时区在建扩展时（后端启动时）读一次，片段和时间标记都用它，所以改了系统时区要重启后端才生效。
  */
 export function tgaExtension(dataDir: string, web: WebTools): Extension<ToolRegistration> {
 	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	return defineExtension<ToolRegistration>({
 		name: "tga",
-		tools: [createWebSearchTool(web.exa), createWebFetchTool(web.fetch)],
+		tools: [createWebSearchTool(web.exa), createWebFetchTool(web.fetch), createEditTgaMdTool(dataDir)],
 		sections: [
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
 			section("environment", ({ conversationId }) =>
