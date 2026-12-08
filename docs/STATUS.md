@@ -4,12 +4,12 @@
 
 ## 当前阶段
 
-阶段 A-1（最小闭环）、A-2（多对话）、A-3（模型管理）、A-4（本地工具）和 A-5（网页工具）已完成（A-1、A-2 在 2026-12-06，A-3、A-4 在 2026-12-07，A-5 在 2026-12-08）。
+阶段 A 的六个小阶段 A-1（最小闭环）、A-2（多对话）、A-3（模型管理）、A-4（本地工具）、A-5（网页工具）和 A-6（TGA.md）都已完成（A-1、A-2 在 2026-12-06，A-3、A-4 在 2026-12-07，A-5、A-6 在 2026-12-08）。
 - 当前行为见 [SPEC.md](./SPEC.md)，代码怎么组织见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
-- 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md)、[phases/done/phase-a-4.md](./phases/done/phase-a-4.md) 和 [phases/done/phase-a-5.md](./phases/done/phase-a-5.md)。
+- 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md)、[phases/done/phase-a-4.md](./phases/done/phase-a-4.md)、[phases/done/phase-a-5.md](./phases/done/phase-a-5.md) 和 [phases/done/phase-a-6.md](./phases/done/phase-a-6.md)。
 - 整体审查报告：A-1 见 [reviews/2026-12-06.md](./reviews/2026-12-06.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)，A-3 见 [reviews/2026-12-07-a-3.md](./reviews/2026-12-07-a-3.md)，A-4 见 [reviews/2026-12-07-a-4.md](./reviews/2026-12-07-a-4.md)，A-5 见 [reviews/2026-12-08-a-5.md](./reviews/2026-12-08-a-5.md)。
 
-A-5 整体审查发现的三个问题都已修好。正在进行 A-6（TGA.md）：第 1 至 3 步（后端读 TGA.md 并注入、`edit_tga_md` 工具、CLI 显示它的调用和结果）已完成，下一步是第 4 步（收尾），分步计划见阶段文档 [phases/phase-a-6.md](./phases/phase-a-6.md)。待定问题已和开发者讨论完（DECISIONS.md 2026-12-08"TGA.md（A-6）"）。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
+下一步是 A-6 的整体审查；之后开始阶段 B，先和开发者把它拆成小阶段（见待办）。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05）。
 
 ## 等待开发者决定
 
@@ -36,9 +36,10 @@ A-5 整体审查发现的三个问题都已修好。正在进行 A-6（TGA.md）
 
 ## 待办
 
-阶段 A 拆成 A-1 到 A-6 六个小阶段，按顺序进行，A-1 至 A-5 已完成。每个小阶段开始前，先和开发者讨论完它的待定问题（包括完成标准），再写阶段文档（`docs/phases/phase-a-N.md`）。
+阶段 A 的六个小阶段都已完成。
 
-1. A-6 TGA.md：用户画像、TGA 的人设和做事规范写在数据目录的一个文件里，所有对话共用，TGA 用 `edit_tga_md` 修改。阶段文档：[phases/phase-a-6.md](./phases/phase-a-6.md)。
+1. A-6 整体审查：按 [REVIEW.md](./REVIEW.md) 的"整体审查"做，报告放在 `docs/reviews/`。
+2. 阶段 B 的拆分：范围见 DECISIONS 2026-12-03"分阶段实现"。和阶段 A 一样，先和开发者拆成小阶段，每个小阶段完成后都能端到端运行；每个小阶段开始前，先讨论完它的待定问题（包括完成标准），再写阶段文档（`docs/phases/phase-b-N.md`）。
 
 A-2 整体审查（[报告](./reviews/2026-12-06-a-2.md)）发现、留到以后处理的问题（第 1 条已在 A-5 第 1 步处理，第 3 条已补上测试）：
 

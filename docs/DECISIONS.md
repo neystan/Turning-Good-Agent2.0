@@ -201,4 +201,4 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 上限：OpenClaw 单个文件默认最多 2 万字符、合计 6 万，其中 `USER.md` 4000；Claude Code 建议 CLAUDE.md 不超过 200 行。手工编辑由开发者自己负责，不截断。
 - 人设和规范谨慎改：Hermes 的记忆工具只能写画像和它自己的笔记；OpenClaw 的人设模板写着"This file is yours to evolve. If you change it, tell the user"；Claude Code 的 CLAUDE.md 由用户写，用户要求时才改。
 
-细节见 docs/phases/phase-a-6.md。
+细节见 docs/phases/done/phase-a-6.md。

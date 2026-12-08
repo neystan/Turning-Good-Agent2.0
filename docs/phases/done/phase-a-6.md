@@ -1,6 +1,6 @@
 # 阶段 A-6：TGA.md
 
-状态：进行中。本文是实施 A-6 的依据，只写相对 [SPEC.md](../SPEC.md) 和 [ARCHITECTURE.md](../ARCHITECTURE.md) 的改动。
+状态：已完成（2026-12-08），已归档。本文只作历史记录，不作为开发依据：当前行为以 [SPEC.md](../../SPEC.md) 为准，代码怎么组织以 [ARCHITECTURE.md](../../ARCHITECTURE.md) 为准。
 
 ## 1. 目标
 
@@ -52,7 +52,7 @@
 - 成熟产品的做法（官方文档）：
   - [Claude Code](https://code.claude.com/docs/en/memory)：用户级 `~/.claude/CLAUDE.md` 由用户写，用户要求时 Claude 才改；自动记忆由 Claude 写，`MEMORY.md` 只加载前 200 行或 25KB；建议每个 CLAUDE.md 不超过 200 行；都在会话开始时加载。
   - [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/tutorials/memory-management.md)：跨项目的个人偏好写在全局 `~/.gemini/GEMINI.md`。用户说"记住……"时，模型用写文件的工具改它；`/memory show` 显示合并后的内容。
-  - Codex：全局指令写在 `~/.codex/AGENTS.md`；记忆另由后台流水线整理（官方页面本机打不开，出自搜索摘要和 [已有调研](../research/agent-harness-survey.md)）。
+  - Codex：全局指令写在 `~/.codex/AGENTS.md`；记忆另由后台流水线整理（官方页面本机打不开，出自搜索摘要和 [已有调研](../../research/agent-harness-survey.md)）。
   - [pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md)：`<agent-dir>/AGENTS.md` 是跨目录的用户指令（main 分支的文档）。
   - [OpenClaw](https://docs.openclaw.ai/concepts/user-model)：
     - 工作区里分 `USER.md`（画像）、`SOUL.md`（人设）、`AGENTS.md`（做事规范）、`MEMORY.md`（长期记忆），每次会话加载。长会话里改了以后，之后几轮就用新内容。
