@@ -1,7 +1,12 @@
 // 整份替换文件的写法：先写临时文件并落盘，再改名替换原文件。models.json 和 TGA.md 共用。
+// 临时文件名是 <文件名>.<UUID>.tmp；进程在写入中途被强行结束时它会留下，启动时用 removeLeftoverTemps() 清理。
 import { randomUUID } from "node:crypto";
-import { open, rename, rm } from "node:fs/promises";
+import { open, readdir, rename, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+
+/** 临时文件的名字：<文件名>.<UUID>.tmp。第一组是文件名。 */
+const TEMP_NAME = /^(.+)\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
 
 /** Windows 上改名替换遇到这些错误时稍等再试：多半是别的进程（或后端自己读文件时）正好打开着源文件或目标文件。 */
 const RETRY_CODES: ReadonlySet<string> = new Set(["EPERM", "EACCES", "EBUSY"]);
@@ -45,5 +50,31 @@ export async function writeAtomically(path: string, text: string): Promise<void>
 	} catch (error) {
 		await rm(temp, { force: true });
 		throw error;
+	}
+}
+
+/**
+ * 删掉 path 上次没写完留下的临时文件：进程在 writeAtomically() 打开临时文件之后、改名之前被强行结束或断电时，
+ * 临时文件留在原地，models.json 的是带密钥的完整副本，换了密钥以后旧密钥还在里面。
+ * 只在拿到单实例锁以后调用，这时没有别的写入在进行。删掉的不记日志；删不掉的交给 log 记一行，不抛错，
+ * 残留的临时文件不该让后端起不来（PostgreSQL 启动时清理临时文件也是这样）。
+ */
+export async function removeLeftoverTemps(path: string, log: (line: string) => void): Promise<void> {
+	const dir = dirname(path);
+	const name = basename(path);
+	let entries: string[];
+	try {
+		entries = await readdir(dir);
+	} catch (error) {
+		log(`清理残留的临时文件时读不了 ${dir}（${(error as NodeJS.ErrnoException).code ?? "原因不明"}）`);
+		return;
+	}
+	for (const entry of entries) {
+		if (TEMP_NAME.exec(entry)?.[1] !== name) continue;
+		try {
+			await rm(join(dir, entry), { force: true });
+		} catch (error) {
+			log(`删不掉残留的临时文件 ${entry}（${(error as NodeJS.ErrnoException).code ?? "原因不明"}）`);
+		}
 	}
 }

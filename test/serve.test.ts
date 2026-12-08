@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -73,6 +73,28 @@ describe("startServer", () => {
 		const nested = join(dataDir, "a", "b", "server");
 		const server = await start({ dataDir: nested, port: 0, models: fauxModels() });
 		expect(await readFile(join(nested, "token"), "utf8")).toBe(server.token);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"新建的数据目录只有自己能进（0700），上层目录也是新建的话同样（Windows 上不起作用）",
+		async () => {
+			const nested = join(dataDir, "home", "server");
+			await start({ dataDir: nested, port: 0, models: fauxModels() });
+			expect((await stat(nested)).mode & 0o777).toBe(0o700);
+			expect((await stat(join(dataDir, "home"))).mode & 0o777).toBe(0o700);
+		},
+	);
+
+	it("启动时删掉上次没写完的 models.json 和 TGA.md 的临时文件，别的文件不动", async () => {
+		const leftovers = [
+			"models.json.0f8fad5b-d9cb-469f-a165-70867728950e.tmp",
+			"TGA.md.7c9e6679-7425-40de-944b-e07fc1f90ae7.tmp",
+		];
+		for (const name of [...leftovers, "notes.tmp"]) await writeFile(join(dataDir, name), "残留");
+		await start({ dataDir, port: 0, models: fauxModels() });
+		const names = await readdir(dataDir);
+		expect(names.filter((name) => leftovers.includes(name))).toEqual([]);
+		expect(names).toContain("notes.tmp");
 	});
 
 	it("不传模型时读取数据目录下的 models.json", async () => {

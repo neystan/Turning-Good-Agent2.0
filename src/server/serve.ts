@@ -5,12 +5,14 @@ import { join, resolve } from "node:path";
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, Harness, Report } from "@earendil-works/pi-durable";
+import { removeLeftoverTemps } from "./atomic-write.ts";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
 import { ensureRootConversation, openHarness } from "./harness.ts";
 import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
 import { StartupError } from "./startup-error.ts";
+import { tgaMdPath } from "./tga-md.ts";
 import type { WebFetchOptions } from "./web/web-fetch.ts";
 import { ExaConnection, type ExaOptions } from "./web/web-search.ts";
 
@@ -49,21 +51,25 @@ export type Server = {
 };
 
 /**
- * 按顺序启动后端：建数据目录、加单实例锁、准备令牌、读取 models.json、建 Exa 的连接（不联网）、
- * 打开 Harness 并接着做上次没做完的工作、确保根对话存在、开始监听。任何一步失败，都先释放已经拿到的 Harness、
- * Exa 的连接和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
+ * 按顺序启动后端：建数据目录（只有自己能进，0700）、加单实例锁、清理上次没写完的临时文件、准备令牌、读取 models.json、
+ * 建 Exa 的连接（不联网）、打开 Harness 并接着做上次没做完的工作、确保根对话存在、开始监听。任何一步失败，
+ * 都先释放已经拿到的 Harness、Exa 的连接和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
  */
 export async function startServer(options: ServerOptions): Promise<Server> {
 	const { dataDir } = options;
 	const log = options.log ?? (() => {});
-	await mkdir(dataDir, { recursive: true });
+	// 数据目录里有所有对话和密钥：新建时只让自己进（上层目录也是新建的话同样）。已有的目录不改，Windows 上不起作用。
+	await mkdir(dataDir, { recursive: true, mode: 0o700 });
 	const releaseLock = acquireLock(dataDir);
 	const failed = Promise.withResolvers<unknown>();
 	const exa = new ExaConnection(options.web?.exa);
 	let harness: Harness | undefined;
 	try {
-		const token = await loadOrCreateToken(dataDir);
 		const modelsPath = join(dataDir, "models.json");
+		// 拿到锁以后才清理：这时没有别的后端在写这些文件。
+		await removeLeftoverTemps(modelsPath, log);
+		await removeLeftoverTemps(tgaMdPath(dataDir), log);
+		const token = await loadOrCreateToken(dataDir);
 		const { models, defaultModel } = options.models ?? (await loadModels(modelsPath));
 		const modelConfig =
 			options.models === undefined ? fileModelConfig(modelsPath, models, log) : fixedModelConfig(models);

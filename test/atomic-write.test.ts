@@ -1,9 +1,9 @@
 // 单独一个文件：这里把 node:fs/promises 的 rename 换成可以控制失败的版本，不影响其他测试文件。
-import { mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { writeAtomically } from "../src/server/atomic-write.ts";
+import { removeLeftoverTemps, writeAtomically } from "../src/server/atomic-write.ts";
 
 /** 接下来 failures 次改名替换失败，错误代号是 code；calls 是一共调用了几次。 */
 const renames = vi.hoisted(() => ({ failures: 0, code: "EPERM", calls: 0 }));
@@ -97,3 +97,34 @@ it.runIf(PLATFORM === "win32")(
 		expect(await readdir(dir)).toEqual(["TGA.md"]);
 	},
 );
+
+it("清理残留的临时文件：只删 <文件名>.<UUID>.tmp，名字相近的别的文件不动，不记日志", async () => {
+	const leftovers = [
+		"TGA.md.0f8fad5b-d9cb-469f-a165-70867728950e.tmp",
+		"TGA.md.7c9e6679-7425-40de-944b-e07fc1f90ae7.tmp",
+	];
+	const kept = [
+		"TGA.md",
+		"TGA.md.tmp",
+		"TGA.md.0f8fad5b-d9cb-469f-a165-70867728950e.tmp.bak",
+		"XTGA.md.0f8fad5b-d9cb-469f-a165-70867728950e.tmp",
+		"models.json.0f8fad5b-d9cb-469f-a165-70867728950e.tmp",
+	];
+	for (const name of [...leftovers, ...kept]) await writeFile(join(dir, name), "残留");
+	const logs: string[] = [];
+	await removeLeftoverTemps(path, (line) => logs.push(line));
+	expect((await readdir(dir)).sort()).toEqual([...kept].sort());
+	expect(logs).toEqual([]);
+});
+
+it("清理残留的临时文件：删不掉、读不了目录时记一行日志，不抛错", async () => {
+	// 同名的文件夹 rm 删不掉（不带 recursive）。
+	const stuck = "TGA.md.0f8fad5b-d9cb-469f-a165-70867728950e.tmp";
+	await mkdir(join(dir, stuck));
+	const logs: string[] = [];
+	await removeLeftoverTemps(path, (line) => logs.push(line));
+	expect(logs).toEqual([`删不掉残留的临时文件 ${stuck}（ERR_FS_EISDIR）`]);
+
+	await removeLeftoverTemps(join(dir, "没有这个目录", "TGA.md"), (line) => logs.push(line));
+	expect(logs[1]).toMatch(/^清理残留的临时文件时读不了 .+（ENOENT）$/);
+});
