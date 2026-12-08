@@ -213,6 +213,14 @@ export async function startFakeSite(): Promise<FakeSite> {
 					"text/html; charset=utf-8",
 					`<!doctype html><html><head><title>${LONG_TITLE}</title></head><body><article><p>${"这一段是用来凑长度的正文内容。".repeat(12)}</p></article></body></html>`,
 				);
+			case "/deep":
+				// 模板漏写了 </div>：1000 个 <div> 都没闭合，linkedom 照原样解析成 1000 多层，Readability 处理它要十几秒。
+				return send(
+					res,
+					200,
+					"text/html; charset=utf-8",
+					`<!doctype html><html><head><title>很深的网页</title></head><body>${"<div>".repeat(1000)}<p>${"嵌套很深的网页里的正文。".repeat(12)}</p></body></html>`,
+				);
 			case "/doc.md":
 				return send(res, 200, "text/markdown; charset=utf-8", "# Markdown 文档\n\n**原样**返回。");
 			case "/notes.txt":

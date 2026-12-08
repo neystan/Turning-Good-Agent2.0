@@ -1,11 +1,12 @@
 // web_fetch 工具：读取一个网页，返回正文的 Markdown（阶段文档 A-5 的 5.4 到 5.8）。
-// 先按网址规则检查（address.ts），再自己下载（download.ts），按内容类型处理（HTML 经 extract.ts 提取正文）；
-// 下载失败、提取不到正文或是 PDF 时改用 Jina Reader；正文过长时只返回开头，全文存到工作文件夹的 web/ 里。
+// 先按网址规则检查（address.ts），再自己下载（download.ts），按内容类型处理（HTML 交给线程池，在单独的线程里经
+// extract.ts 提取正文）；下载失败、提取不到正文或是 PDF 时改用 Jina Reader；正文过长时只返回开头，全文存到工作文件夹的 web/ 里。
 import { inspect } from "node:util";
 import type { JsonValue } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
 import { defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
+import { Piscina } from "piscina";
 import { type AddressRule, checkUrl, isBlockedAddress } from "./address.ts";
 import { clip } from "./clip.ts";
 import {
@@ -16,19 +17,32 @@ import {
 	type Resolver,
 	systemResolver,
 } from "./download.ts";
-import { type Article, extractArticle } from "./extract.ts";
+import type { Article } from "./extract.ts";
+import type { ExtractTask } from "./extract-thread.ts";
 
-/** 只给测试用的参数：地址规则、DNS 解析、Jina Reader 的地址和下载超时。tga serve 不传，全用默认值；它们不是配置项。 */
+/**
+ * 只给测试用的参数：地址规则、DNS 解析、Jina Reader 的地址、下载超时、提取正文的超时，以及换掉线程里执行的文件
+ * （file: 网址）。tga serve 不传，全用默认值；它们不是配置项。
+ */
 export type WebFetchOptions = {
 	readonly isBlocked?: AddressRule;
 	readonly resolve?: Resolver;
 	/** 网址接在它后面就是 Jina Reader 的请求地址，默认 https://r.jina.ai/。 */
 	readonly jinaBase?: string;
 	readonly timeoutMs?: number;
+	readonly extractTimeoutMs?: number;
+	readonly extractThread?: string;
 };
 
 const JINA_BASE = "https://r.jina.ai/";
 const TIMEOUT_MS = 30_000;
+/**
+ * 提取正文最多等这么久（从交给线程池算起，包括排队），超过就结束线程、改用 Jina Reader。
+ * 实测最慢的真实网页（3 MB 的维基百科长条目）约 1.7 秒，留出慢机器的余量（DECISIONS 2026-12-08）。
+ */
+const EXTRACT_TIMEOUT_MS = 10_000;
+/** 线程里执行的文件。 */
+const EXTRACT_THREAD = new URL("./extract-thread.ts", import.meta.url).href;
 /** 正文的上限：超过任一项就只返回开头，全文存成文件。 */
 const BODY_MAX_BYTES = 50 * 1024;
 const BODY_MAX_LINES = 2000;
@@ -59,12 +73,32 @@ type Page = {
 /** 自己处理的结果：读到的网页；或者要改用 Jina 的原因，提取到的正文太短时一并带上它，Jina 也失败时返回它。 */
 type Handled = { readonly page: Page } | { readonly jina: string; readonly page?: Page };
 
+/** 正文提取的线程池，整个后端共用一个，第一次提取时才建（见 extractInThread()）。 */
+let pool: Piscina<ExtractTask, Article | undefined> | undefined;
+
 /**
- * 建 web_fetch 工具。下载器（自己的连接池）在这里建一次，所有对话共用。log 写后端日志：正文提取出错时记一行。
+ * 在单独的线程里提取正文（DECISIONS 2026-12-08）。线程池第一次用时才建：一开始没有线程，最多 2 个（两个对话同时读网页
+ * 互不等待），空闲 30 秒的线程退出；空闲的线程不拖住进程退出，所以后端关闭时不用专门关它。signal 触发时，正在执行这个
+ * 任务的线程被结束，排队中的任务移出队列，返回的 Promise 以 piscina 的 AbortError 拒绝。
+ * thread 只给测试用：换掉线程里执行的文件，没有时用 extract-thread.ts。
+ */
+function extractInThread(
+	html: string,
+	url: string,
+	signal: AbortSignal,
+	thread: string | undefined,
+): Promise<Article | undefined> {
+	pool ??= new Piscina({ filename: EXTRACT_THREAD, minThreads: 0, maxThreads: 2, idleTimeout: 30_000 });
+	return pool.run({ html, url }, { signal, filename: thread ?? null });
+}
+
+/**
+ * 建 web_fetch 工具。下载器（自己的连接池）在这里建一次，所有对话共用。log 写后端日志：正文提取超时或出错时记一行。
  */
 export function createWebFetchTool(options: WebFetchOptions = {}, log: (line: string) => void = () => {}) {
 	const isBlocked = options.isBlocked ?? isBlockedAddress;
 	const jinaBase = options.jinaBase ?? JINA_BASE;
+	const extractTimeoutMs = options.extractTimeoutMs ?? EXTRACT_TIMEOUT_MS;
 	const downloader = createDownloader({
 		isBlocked,
 		resolve: options.resolve ?? systemResolver,
@@ -72,19 +106,47 @@ export function createWebFetchTool(options: WebFetchOptions = {}, log: (line: st
 	});
 
 	/**
-	 * 读一个网页：先自己下载和处理；下载失败（可以改用 Jina 的那些）、提取不到正文（包括提取时出错）、提取到的正文太短
-	 * 或是 PDF 时，改用 Jina Reader。网址或地址被拒绝、网页不存在、太大、开发者中止时直接报错，不发给 Jina。
-	 * onExtractError 收到提取时抛出的异常，用来记日志。
+	 * 提取正文：交给线程池，最多等 extractTimeoutMs。开发者中止时结束线程，抛出"已中止"。超时（也结束线程）或提取时
+	 * 出错，都当作没有提取到正文：返回 undefined，由调用方改用 Jina Reader；网页本身下载到了，不该因为提取慢或解析库
+	 * 出错就让这次调用失败。这两种情况经 onProblem 记一行日志。
+	 */
+	async function extractOrNothing(
+		html: string,
+		url: string,
+		signal: AbortSignal | undefined,
+		onProblem: (problem: string) => void,
+	): Promise<Article | undefined> {
+		const timeout = AbortSignal.timeout(extractTimeoutMs);
+		try {
+			const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+			return await extractInThread(html, url, combined, options.extractThread);
+		} catch (error) {
+			if (signal?.aborted) throw new Error("已中止");
+			onProblem(
+				timeout.aborted
+					? `提取正文超过 ${extractTimeoutMs / 1000} 秒，改用 Jina Reader`
+					: `提取正文出错，改用 Jina Reader：${inspect(error)}`,
+			);
+			return undefined;
+		}
+	}
+
+	/**
+	 * 读一个网页：先自己下载和处理；下载失败（可以改用 Jina 的那些）、提取不到正文（包括提取超时和出错）、提取到的正文
+	 * 太短或是 PDF 时，改用 Jina Reader。网址或地址被拒绝、网页不存在、太大、开发者中止时直接报错，不发给 Jina。
+	 * onExtractProblem 收到提取超时或出错的说明，用来记日志。
 	 */
 	async function readPage(
 		url: URL,
 		signal: AbortSignal | undefined,
-		onExtractError: (error: unknown) => void,
+		onExtractProblem: (problem: string) => void,
 	): Promise<Page> {
 		let reason: string;
 		let own: Page | undefined;
 		try {
-			const handled = handle(await downloader.get(url, signal), onExtractError);
+			/** 这次读取的正文提取：带上开发者的中止信号和记日志的函数。 */
+			const extract = (html: string, pageUrl: string) => extractOrNothing(html, pageUrl, signal, onExtractProblem);
+			const handled = await handle(await downloader.get(url, signal), extract);
 			if (!("jina" in handled)) return handled.page;
 			reason = handled.jina;
 			own = handled.page;
@@ -118,23 +180,25 @@ export function createWebFetchTool(options: WebFetchOptions = {}, log: (line: st
 		// 比正文的上限大：加上开头几行和外部内容提示以后，Harness 不会再截一次。
 		outputLimits: { maxBytes: 64 * 1024, maxLines: 2100 },
 		execute: async ({ url }, api, context) => {
-			/** 提取正文出错时记一行日志：写任务编号和错误，不写网址（网址算对话内容，日志里不放）。 */
-			const onExtractError = (error: unknown) =>
-				log(`web_fetch（任务 ${api.taskId}）提取正文出错，改用 Jina Reader：${inspect(error)}`);
-			return finish(await readPage(checkUrl(url, isBlocked), context.abortSignal, onExtractError), api, context);
+			/** 提取正文超时或出错时记一行日志：写任务编号和说明，不写网址（网址算对话内容，日志里不放）。 */
+			const onExtractProblem = (problem: string) => log(`web_fetch（任务 ${api.taskId}）${problem}`);
+			return finish(await readPage(checkUrl(url, isBlocked), context.abortSignal, onExtractProblem), api, context);
 		},
 	});
 }
 
 /**
  * 按内容类型处理自己下载到的网页（类型见阶段文档 A-5 的 5.6）。图片、音频、视频和不支持的类型抛错。
- * onExtractError 收到提取正文时抛出的异常。
+ * extract 提取 HTML 的正文，提取不到时返回 undefined。
  */
-function handle(downloaded: Downloaded, onExtractError: (error: unknown) => void): Handled {
+async function handle(
+	downloaded: Downloaded,
+	extract: (html: string, url: string) => Promise<Article | undefined>,
+): Promise<Handled> {
 	const { type, body, charset } = downloaded;
 	const url = downloaded.url.href;
 	if (type === "" || type === "text/html" || type === "application/xhtml+xml") {
-		const article = extractOrNothing(decodeText(body, charset, true), url, onExtractError);
+		const article = await extract(decodeText(body, charset, true), url);
 		if (article === undefined) return { jina: "没有提取到正文" };
 		const page: Page = { title: article.title, body: article.markdown, url, via: "direct" };
 		return article.textLength < MIN_TEXT_LENGTH ? { jina: "提取到的正文太短", page } : { page };
@@ -145,19 +209,6 @@ function handle(downloaded: Downloaded, onExtractError: (error: unknown) => void
 	if (type === "application/pdf") return { jina: "PDF 要经 Jina Reader 读取" };
 	if (/^(image|audio|video)\//.test(type)) throw new Error(`不支持读取图片、音频和视频（${type}）`);
 	throw new Error(`不支持的内容类型（${type}）`);
-}
-
-/**
- * 提取正文。提取时抛出的任何异常（比如解析库的内部错误）都当作没有提取到正文：返回 undefined，
- * 由调用方改用 Jina Reader，异常交给 onError 记日志。网页本身下载到了，不该因为提取库出错就让这次调用失败。
- */
-function extractOrNothing(html: string, url: string, onError: (error: unknown) => void): Article | undefined {
-	try {
-		return extractArticle(html, url);
-	} catch (error) {
-		onError(error);
-		return undefined;
-	}
 }
 
 /** 解码后原样作为正文的类型：text/*（HTML 已在前面处理）、JSON、XML，以及 +json、+xml 结尾的类型。 */

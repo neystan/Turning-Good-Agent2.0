@@ -41,7 +41,7 @@ src/
 ├─ protocol/messages.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
 │            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  atomic-write.ts
-│            web/address.ts  web/download.ts  web/extract.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
+│            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
 ├─ *.test.ts
@@ -58,7 +58,7 @@ test/
 
 **后端（server/）**
 
-- `serve-command.ts`：`serveCommand()` 是 `tga serve`：解析参数，参数没问题时才用动态 import 加载 `serve.ts`，交给 `runServer()`。它只用 Node 自带的模块，所以 `tga serve --help` 和参数出错时不加载后端（pi-durable、linkedom 等），马上就有输出。
+- `serve-command.ts`：`serveCommand()` 是 `tga serve`：解析参数，参数没问题时才用动态 import 加载 `serve.ts`，交给 `runServer()`。它只用 Node 自带的模块，所以 `tga serve --help` 和参数出错时不加载后端（pi-durable、pi-mcp 等），马上就有输出。
 - `serve.ts`：
   - `startServer()` 按顺序启动后端，返回端口、Harness、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。数据目录用 0o700 建；拿到单实例锁以后先清理 models.json 和 TGA.md 残留的临时文件（`removeLeftoverTemps()`）。网关开始监听以后才调 `harness.resume()`；启动失败时按 `closer()` 的顺序释放已经拿到的网关、Harness、Exa 的连接和锁。
   - 模型配置：读 models.json 启动时用 `fileModelConfig()`；测试直接传入假模型时用 `fixedModelConfig()`，不读也不写文件。建好的配置交给 Harness（取当前的 Models）和网关（请求处理）。
@@ -124,11 +124,13 @@ test/
   - `createDownloader()` 建只给网页工具用的 http、https 连接池（不开 keep-alive）。池里每个连接建立时经过 `lookup`：用 `Resolver` 解析出全部地址，有一个被拦就拒绝这次连接。网址里直接写的 IP 不经过 `lookup`，已在 `checkUrl()` 里查过。
   - `get()` 跟随重定向（`redirectTarget()` 重新检查网址，出错说明只写目标的主机名，不带 `Location` 的原文），整体超时用 `AbortSignal.timeout()` 和开发者的中止信号合起来；`readBody()` 解压、限制 5 MB。失败一律抛 `DownloadError`，`fallback` 表示能不能改用 Jina。
   - `decodeText()` 按 BOM、响应头、`<meta>` 的顺序找字符集（BOM 最先，和浏览器一致），用 `TextDecoder` 解码。
-- `extract.ts`：`extractArticle()` 用 linkedom 解析 HTML，插入或补全 `<base>`，交给 Readability 找正文，再用 Turndown 转成 Markdown。`parseDocument()` 先看有没有根元素、再读 body：没有根元素（空页面、只有注释等，这时读 body 会抛错）或 body 是空的页面，包上 `<body>` 再解析一次。Turndown 的实例和规则在模块里建一次。
+- `extract.ts`：`extractArticle()` 用 linkedom 解析 HTML，插入或补全 `<base>`，交给 Readability 找正文，再用 Turndown 转成 Markdown。`parseDocument()` 先看有没有根元素、再读 body：没有根元素（空页面、只有注释等，这时读 body 会抛错）或 body 是空的页面，包上 `<body>` 再解析一次。Turndown 的实例和规则在模块里建一次。它在提取正文的线程里运行，主线程不加载它。
+- `extract-thread.ts`：提取正文的线程入口。`web-fetch.ts` 的线程池在单独的线程里加载它，默认导出的函数对每个任务调用一次 `extractArticle()`；结果和抛出的异常经结构化克隆传回主线程。`ExtractTask` 是交给线程的任务（解码后的 HTML 和最终网址）。
 - `web-fetch.ts`：`createWebFetchTool(options, log)` 建 web_fetch。下载器在这里建一次，所有对话共用。
   - `readPage()` 先自己下载、按内容类型处理（`handle()`），需要时改用 Jina（`readWithJina()`，走同一个下载器）；`finish()` 写结果开头几行（标题用 `clip()` 截到 200 个字符），用 `truncate()` 截断，全文经这次调用的执行环境（`api.env.writeFile()`）写进工作文件夹。
-  - 提取正文经过 `extractOrNothing()`：提取时抛出的任何异常都当作没有提取到正文、改用 Jina，异常交给 `log` 记一行（写任务编号，不写网址）。`log` 由 `startServer()` 经 `WebTools` 传进来。
-  - `WebFetchOptions` 是只给测试用的参数：地址规则、DNS 解析、Jina 的地址、超时。
+  - 正文提取的线程池（piscina）整个模块一个，`extractInThread()` 第一次调用时才建：一开始没有线程，最多 2 个，空闲 30 秒的线程退出。空闲的线程不拖住进程退出，所以后端关闭时不用专门关它；正在提取的线程，在 Harness 关闭、中止正在执行的工具时随之结束。
+  - 提取正文经过 `extractOrNothing()`：把开发者的中止信号和 10 秒的超时合起来交给 piscina，触发时 piscina 结束正在执行的线程（排队中的移出队列）。开发者中止时抛"已中止"；超时或出错都当作没有提取到正文、改用 Jina，交给 `log` 记一行（写任务编号，不写网址）。`log` 由 `startServer()` 经 `WebTools` 传进来。
+  - `WebFetchOptions` 是只给测试用的参数：地址规则、DNS 解析、Jina 的地址、下载超时、提取超时、换掉线程里执行的文件。
 - `web-search.ts`：
   - `ExaConnection` 管 Exa 的连接：第一次搜索时用 pi-mcp 的 `McpClient` 加 `StreamableHttpTransport` 连接，之后复用；同时到达的搜索共用一次连接过程。连接层面的失败（`isConnectionFailure()`）丢掉客户端，重连再试一次。等连接时用 chord 的 `awaitWithContext()`，中止只结束这一次等待。连接过程一建好就挂一个空的 `catch`：开始时中止信号已经触发的调用不等它，没有别的调用在等时，连接失败会成为未处理的拒绝，Node 会因此结束后端进程。`close()` 断开，之后不再连接。`ExaOptions` 是只给测试用的地址和超时。
   - `createWebSearchTool()` 建 web_search；`describeFailure()` 把 pi-mcp 的错误换成中文说明。出错说明里 Exa 给的文字经过 `firstLine()`：只取第一行，截到 200 个字符。
@@ -238,7 +240,10 @@ test/
 | `@mozilla/readability` | 0.6.0 | 找出网页的正文 |
 | `linkedom` | 0.18.15 | 解析 HTML，给 Readability 用 |
 | `turndown` | 7.2.5 | HTML 转 Markdown |
+| `piscina` | 5.4.0 | 线程池：web_fetch 的正文提取在单独的线程里执行 |
 | `ws` | 8.23.1 | WebSocket 服务端和客户端 |
+
+- piscina 的可选依赖 `@napi-rs/nice`（调线程优先级的原生模块，按平台装一个）会跟着装上；TGA 不设线程优先级，不会加载它。
 
 - 开发用：`typescript` 7.0.2、`vitest` 4.1.12、`@biomejs/biome` 2.3.5、`@types/node` 24.19.4、`@types/ws` 8.18.2、`@types/turndown` 5.0.6。所有依赖都写精确版本，`.npmrc` 设了 `save-exact=true`。
 - `package.json` 的 `overrides`：
@@ -303,7 +308,7 @@ test/
     - 匹配、上限和按行比较是不碰文件的纯函数，直接测；工具本身直接调用 `execute()`，用临时数据目录。没有变化时不写入：比较写入前后文件的编号（`ino`），改名替换会换成新文件。
     - 排队：同时发起两次修改，各加一行，两行都在。不排队时两次都先读到原来的内容，后写的覆盖先写的。
     - `edits` 为空：经过后端，由 pi-durable 按参数定义（`minItems: 1`）拦下，不交给工具执行。
-  - 网页工具：测试不连外网，网站、Jina、Exa 都换成上面的本机假服务。超时用测试参数改成 1 秒以内。提取正文时出错：`web-fetch-extract-failure.test.ts` 用 `vi.mock` 让提取函数一直抛错，单独一个文件。一个主机名的几个地址都连不上：测试用的 DNS 解析给出 127.0.0.2 和 127.0.0.3（假网站只在 127.0.0.1 上监听），这依赖整个 127.0.0.0/8 都是回环地址，Windows 和 Linux 是这样。pi-mcp 自带的测试工具只有内存里的传输，碰不到 HTTP 状态和会话，所以假 Exa 用真的 HTTP 服务。
+  - 网页工具：测试不连外网，网站、Jina、Exa 都换成上面的本机假服务。超时用测试参数改成 1 秒以内。提取正文在线程里，`vi.mock` 管不到：`web-fetch-thread.test.ts` 用测试参数把线程里执行的文件换成一定抛错的 `fixtures/throwing-extract-thread.ts`；提取卡住用假网站的 `/deep`（1000 个没闭合的 `<div>`，Readability 要十几秒），超时用测试参数改短。一个主机名的几个地址都连不上：测试用的 DNS 解析给出 127.0.0.2 和 127.0.0.3（假网站只在 127.0.0.1 上监听），这依赖整个 127.0.0.0/8 都是回环地址，Windows 和 Linux 是这样。pi-mcp 自带的测试工具只有内存里的传输，碰不到 HTTP 状态和会话，所以假 Exa 用真的 HTTP 服务。
   - 控制序列：用户消息、回答、标题、出错原因等里面放 OSC 0、OSC 52、`\r` 等，检查显示出来不含这些序列，换行还在。终端支持超链接时，用 `PI_HYPERLINKS=1` 装成支持的终端。
   - 源码文本：`source-text.test.ts` 按字节检查 `src/` 和 `test/` 的 .ts 文件里没有 U+FEFF 字符本身。它在编辑器和 diff 里看不见，要写成转义；AI 工具的参数里写的转义，有时会被转成字符本身。
   - 改错检查：阶段收尾时，把这个阶段的产品代码一处一处故意改错，看测试能不能发现。改错写成精确替换放在临时脚本里，每处只跑相关的测试，跑完立即恢复原文；先在没改过的代码上跑一遍对照。在 Windows 上，脚本里的路径盘符要大写，小写时 vitest 认不出测试文件，一个测试也不跑，退出码照样是 1，看上去像是"发现了"。
