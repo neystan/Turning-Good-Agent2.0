@@ -112,7 +112,7 @@ test/
   - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，严格按 UTF-8 解码（`TextDecoder` 的 `fatal`，不合法时抛错，不换成 U+FFFD），去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
-- `atomic-write.ts`：`writeAtomically()` 先写同一目录的临时文件（0o600）并落盘，再改名替换；失败时删掉临时文件，再把错误抛出去。models.json 和 TGA.md 共用。
+- `atomic-write.ts`：`writeAtomically()` 先写同一目录的临时文件（0o600）并落盘，再用 `renameWithRetry()` 改名替换：Windows 上遇到 EPERM、EACCES、EBUSY 时稍等再试，最多 10 次，按次数算、不按时间（后端被同步任务占住时计时器等不到）。失败时删掉临时文件，再把错误抛出去。models.json 和 TGA.md 共用。
 
 **网页工具（server/web/）**
 
@@ -271,7 +271,8 @@ test/
   - 命令菜单、列表和添加框：用假终端打字、按键。它们是异步出现的，等它们出现在输出里再按下一个键。pi-tui 只写出变了的行，画面和上一次一样时什么都不写，所以要等的是每一步的新画面。
   - 换模型以后的回答：假模型有 faux-1、faux-2 两个，换成 faux-2 后发消息，看回答记的模型；正在回答时换，正在进行的回答仍是 faux-1。
   - 重新读取和添加以后，发给厂商的请求用了哪个模型、哪个密钥：`model-requests.test.ts` 在 127.0.0.1 上起一个假厂商，models.json 里的自定义厂商指向它；它记下每个请求的密钥和模型，一律回 401。
-  - 改名替换 models.json 失败：`model-config-write-failure.test.ts` 用 `vi.mock` 换掉 `node:fs/promises` 的 `rename`，让它失败，检查临时文件已删掉、原文件没变。单独一个文件，不影响其他测试。TGA.md 的同一种情况在 `tga-md-write-failure.test.ts`，做法相同。
+  - 改名替换 models.json 失败：`model-config-write-failure.test.ts` 用 `vi.mock` 换掉 `node:fs/promises` 的 `rename`，让它失败，检查临时文件已删掉、原文件没变。单独一个文件，不影响其他测试。TGA.md 的同一种情况在 `tga-md-write-failure.test.ts`，做法相同。这两个测试让 `rename` 一直失败，Windows 上先重试完才出错。
+  - 改名时的重试：`atomic-write.test.ts` 也换掉 `rename`，测先失败几次再成功、一直失败、别的错误代号。重试只在 Windows 上做，测试里临时改 `process.platform`，在哪个平台上跑都测得到两种情况。另有一条只在 Windows 上跑：真的打开着目标文件，改名先失败，关掉以后重试成功。
   - 密钥：添加成功和各种失败时，收集后端日志和回应，检查都不含密钥。
   - 工具调用：假模型用 pi-ai 的 `fauxToolCall` 预设调用（回答的 `stopReason` 是 `toolUse`），工具真的在临时数据目录的工作文件夹里执行。
   - 环境变量：测试进程里临时设几个虚构的变量，bash 用内置的 `export -p` 列出变量。不用 `env`：PATH 里可能有同名的脚本挡住它（比如 uv 放在 `~/.local/bin` 里的 env）。
