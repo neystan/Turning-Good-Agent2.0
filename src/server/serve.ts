@@ -12,6 +12,7 @@ import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
 import { StartupError } from "./startup-error.ts";
 import type { WebFetchOptions } from "./web/web-fetch.ts";
+import { ExaConnection, type ExaOptions } from "./web/web-search.ts";
 
 const DEFAULT_PORT = 7420;
 
@@ -32,8 +33,11 @@ export type ServerOptions = {
 	models?: ModelSetup;
 	/** 写后端日志（连接建立和断开、错误、pi-durable 的后台报告）；不传就不写。 */
 	log?: (line: string) => void;
-	/** 测试用：网页工具的地址规则、DNS 解析、Jina 的地址和超时，让测试连本机的假网站。tga serve 不传。 */
-	web?: WebFetchOptions;
+	/**
+	 * 测试用：让网页工具连本机的假服务。fetch 是 web_fetch 的地址规则、DNS 解析、Jina 的地址和超时，
+	 * exa 是 Exa 的地址和请求超时。tga serve 不传。
+	 */
+	web?: { readonly fetch?: WebFetchOptions; readonly exa?: ExaOptions };
 };
 
 /** 一个已经启动的后端。 */
@@ -55,9 +59,9 @@ export type Server = {
 };
 
 /**
- * 按顺序启动后端：建数据目录、加单实例锁、准备令牌、读取 models.json、打开 Harness 并接着做上次没做完的工作、
- * 确保根对话存在、开始监听。任何一步失败，都先释放已经拿到的 Harness 和锁，再把错误抛给调用方。
- * 预料之中的失败是 StartupError。
+ * 按顺序启动后端：建数据目录、加单实例锁、准备令牌、读取 models.json、建 Exa 的连接（不联网）、
+ * 打开 Harness 并接着做上次没做完的工作、确保根对话存在、开始监听。任何一步失败，都先释放已经拿到的 Harness、
+ * Exa 的连接和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
  */
 export async function startServer(options: ServerOptions): Promise<Server> {
 	const { dataDir } = options;
@@ -65,6 +69,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 	await mkdir(dataDir, { recursive: true });
 	const releaseLock = acquireLock(dataDir);
 	const failed = Promise.withResolvers<unknown>();
+	const exa = new ExaConnection(options.web?.exa);
 	let harness: Harness | undefined;
 	try {
 		const token = await loadOrCreateToken(dataDir);
@@ -79,15 +84,16 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 				log(reportLine(report));
 				if (report.kind === "storage_failed") failed.resolve(report.error);
 			},
-			options.web,
+			{ exa, fetch: options.web?.fetch },
 		);
 		const root = await ensureRootConversation(harness, defaultModel);
 		const gateway = await startGateway({ harness, models: modelConfig, token, port: options.port, log });
-		const close = closer(harness, gateway, releaseLock);
+		const close = closer(harness, exa, gateway, releaseLock);
 		return { port: gateway.port, harness, root, token, failed: failed.promise, close };
 	} catch (error) {
 		// 要报告的是启动失败的原因；关闭 Harness 时再出的错不再抛出，免得盖住它。
 		await harness?.close(BACKGROUND_CONTEXT).catch(() => {});
+		await exa.close();
 		releaseLock();
 		throw error;
 	}
@@ -95,16 +101,17 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 
 /**
  * 生成后端的关闭函数，重复调用时返回同一个结果。顺序：停止接受新连接；关闭 Harness（所有 watch 以 ended 结束，
- * 正在进行的模型请求被停下，下次启动时重新发送）；等 watch.end 推送完，用 1001 关闭所有连接（最多等 5 秒，
- * 到时强行断开剩下的连接）；释放锁。
+ * 正在进行的模型请求被停下，下次启动时重新发送）；断开 Exa 的连接（没连过时什么都不做）；等 watch.end 推送完，
+ * 用 1001 关闭所有连接（最多等 5 秒，到时强行断开剩下的连接）；释放锁。
  */
-function closer(harness: Harness, gateway: Gateway, releaseLock: () => void): () => Promise<void> {
+function closer(harness: Harness, exa: ExaConnection, gateway: Gateway, releaseLock: () => void): () => Promise<void> {
 	let closing: Promise<void> | undefined;
 	const close = async () => {
 		gateway.stopAccepting();
 		try {
 			await harness.close(BACKGROUND_CONTEXT);
 		} finally {
+			await exa.close();
 			await gateway.closeConnections();
 			releaseLock();
 		}

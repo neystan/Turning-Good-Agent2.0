@@ -6,8 +6,7 @@ import { type Conversation, createRegistry, Harness, type ModelRef, type Report 
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { workspaceEnv } from "./execution-env.ts";
-import { tgaExtension } from "./extension.ts";
-import type { WebFetchOptions } from "./web/web-fetch.ts";
+import { tgaExtension, type WebTools } from "./extension.ts";
 
 /**
  * 打开数据目录下的 tga.db 和 Harness，然后调用 resume()：上次没做完的工作（比如没答完的回答）从这里接着做。
@@ -16,13 +15,13 @@ import type { WebFetchOptions } from "./web/web-fetch.ts";
  * 工具的执行环境由 workspaceEnv() 按对话建。其余设置用 pi-durable 的默认值。
  * models 是函数：Harness 每次用到模型时调用它取当前的 Models，换了模型配置不用重新打开 Harness。
  * onReport 收到 pi-durable 的后台报告：任务出错、存储出错等，这些问题不会出现在任何请求的回应里。
- * web 是只给测试用的网页工具参数，交给 TGA 扩展；tga serve 不传。
+ * web 是网页工具要用的东西（Exa 的连接和测试参数），交给 TGA 扩展。
  */
 export async function openHarness(
 	dataDir: string,
 	models: () => Models,
 	onReport: (report: Report) => void,
-	web?: WebFetchOptions,
+	web: WebTools,
 ): Promise<Harness> {
 	const registry = createRegistry();
 	registry.install(CodingTools);

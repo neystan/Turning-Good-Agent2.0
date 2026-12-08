@@ -12,6 +12,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import type { Result } from "../src/protocol/messages.ts";
 import { FilteredEnv } from "../src/server/execution-env.ts";
 import { tgaExtension } from "../src/server/extension.ts";
+import { ExaConnection } from "../src/server/web/web-search.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, isIdle, live, toolResults } from "./fixtures/view.ts";
@@ -191,7 +192,7 @@ describe("执行顺序", () => {
 		expect(results[1]!.text).toContain("hello");
 	}, 20_000);
 
-	it("写、编辑、bash 标成按顺序执行，读和 web_fetch 保持 pi 的默认（只有它们的一轮同时执行）", async () => {
+	it("写、编辑、bash 标成按顺序执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）", async () => {
 		const { server } = await startTestServer();
 		const agent = await server.root.agent(BACKGROUND_CONTEXT);
 		const modes = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.executionMode ?? "默认"]));
@@ -200,6 +201,7 @@ describe("执行顺序", () => {
 			write: "sequential",
 			edit: "sequential",
 			bash: "sequential",
+			web_search: "默认",
 			web_fetch: "默认",
 		});
 	});
@@ -207,8 +209,10 @@ describe("执行顺序", () => {
 
 describe("bash 的超时", () => {
 	it("改装后的 bash：没给超时按 120 秒，超过 600 秒按 600 秒；说明写明默认值和上限", async () => {
-		// 改装工具用不到数据目录，随便给一个。
-		const wrap = tgaExtension("data").wraps?.find((item) => "tool" in item && item.tool === "bash");
+		// 改装工具用不到数据目录和 Exa，随便给一个；Exa 的连接不搜索就不联网。
+		const wrap = tgaExtension("data", { exa: new ExaConnection() }).wraps?.find(
+			(item) => "tool" in item && item.tool === "bash",
+		);
 		if (wrap === undefined || !("tool" in wrap)) throw new Error("TGA 扩展没有改装 bash");
 		// 用一个只记下超时的 bash 代替 pi 的 bash，看改装后交给它的值。
 		const timeouts: unknown[] = [];

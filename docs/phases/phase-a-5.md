@@ -45,8 +45,14 @@
 - pi-mcp 1.5.0（`@earendil-works/pi-mcp`）。本机克隆是稀疏检出，没有展开这个包，源码用 `git show v1.5.0:packages/mcp/…` 读：
   - 独立的 MCP 客户端，不依赖官方 SDK。唯一的依赖是固定版本的 cross-spawn 7.0.6，只有本机进程连接（stdio）用它。
   - 用法：`new McpClient({ name, version })`，`connect(new StreamableHttpTransport({ url }))`，`callTool(name, args, { signal, timeoutMs })`，`close()`。一个客户端只能连接一次，关闭后要新建。请求默认 30 秒超时。`toLlmContent(result)` 把工具结果转成给模型的文字和图片。
-  - 错误类型：`McpSessionExpiredError`（会话过期，HTTP 404）、`McpConnectionClosedError`、`McpHttpError`（其他 HTTP 状态）、`McpTimeoutError`、`McpError`（服务返回的协议错误）。
+  - 连接失败时客户端自己关闭。`StreamableHttpTransport` 默认在连上以后另开一个 GET 流接收服务端推送，`openGetStream: false` 不开。关闭时有会话就发 DELETE 结束它。
+  - 中止或超时时，这次调用立刻出错结束，并通知服务端取消。
+  - 错误类型：`McpSessionExpiredError`（会话过期，HTTP 404）、`McpConnectionClosedError`、`McpHttpError`（其他 HTTP 状态）、`McpTimeoutError`、`McpAbortError`（中止）、`McpError`（服务返回的协议错误）。
+    - `McpSessionExpiredError` 是 `McpHttpError` 的一种。回应的格式不对时也报 `McpHttpError`，状态是 2xx。
+    - 网络错误是 fetch 的 `TypeError`，pi-mcp 自己判断能不能重试时也这样认。
   - 支持的协议版本到 2025-11-25，不支持去掉了会话的 2026-07-28 版。
+  - 自带的测试工具只有内存里的传输，碰不到 HTTP 状态和会话。
+- chord 1.5.0 的 `awaitWithContext(promise, context)`：context 中止时只让这一次等待出错，promise 本身照常进行。
 - Exa 的公开 MCP，2026-12-07 实测：
   - 地址 `https://mcp.exa.ai/mcp`，服务 exa-search-server 3.7.0，不带密钥能用，协商出的协议版本是 2025-11-25。pi-mcp 连接一次约 2 秒；有一次 TLS 握手被断开，再连就好了。
   - 工具 `web_search_exa`：`query`、`objective` 必填，`numResults` 默认 10。返回一段文字，每条结果有 Title、URL、Published、Author、Highlights（网页里摘出的段落），结果之间用 `---` 分开。OpenCode 的 Exa 插件也按 `---` 拆分。
@@ -61,7 +67,12 @@
   - `http.request` 的 `lookup` 选项在每次建立新连接时调用，参数里有 `all: true`；它返回错误时，请求失败。网址里直接写 IP 时不调用它；连接池里复用的连接也不再调用。
   - `net.BlockList` 能判断一个地址属不属于某个网段；`::ffff:127.0.0.1` 这种 IPv4 映射地址按 IPv4 的规则判断。
   - 开着代理软件的 fake-ip 模式时，公网域名都解析成 198.18.0.0/16 里的假地址，再由代理按域名去连真正的地址。
-- cross-spawn 的漏洞 GHSA-ghv9-86vm-4v8m，2026-12-01 公布，严重级：Windows 上经 cmd.exe 运行批处理文件时，构造的参数能跳出引号执行任意命令。影响 7.0.0 到 7.1.0 之前的版本，7.1.0 修复。pi 上游 2026-12-02 把 pi-mcp 的依赖升到 7.1.2（提交 21c0fea6e）。
+  - `fetch` 连不上时报 `TypeError: fetch failed`，原因在 `cause` 里。一个主机名对应几个地址、都连不上时（比如 localhost 对应 ::1 和 127.0.0.1），`cause` 是 message 为空的 `AggregateError`，每个地址的原因在它的 `errors` 里；`http.request` 报的也是这样的 `AggregateError`。
+- cross-spawn 7.0.6 有三个漏洞，都只影响 Windows，7.1.2 都不受影响（GitHub 安全公告）：
+  - GHSA-ghv9-86vm-4v8m，2026-12-01 公布，严重级：经 cmd.exe 运行批处理文件时，构造的参数能跳出引号执行任意命令。影响 7.0.0 到 7.1.0 之前的版本，7.1.0 修复。
+  - GHSA-m6qr-m48x-3xhh，2026-12-04 公布，高危：双引号前面的反斜杠能注入参数。影响 7.0.4 到 7.1.0 之前的版本，7.1.0 修复。
+  - GHSA-w3gc-668g-rf8f，2026-12-04 公布，高危：命令不是单纯的程序名或路径时能注入命令。影响 7.0.0 到 7.1.1 之前的版本，7.1.1 修复。
+  - pi 上游 2026-12-02 把 pi-mcp 的依赖升到 7.1.2（提交 21c0fea6e）。
 - 成熟产品的做法（官方文档或源码）：
   - Claude Code：WebFetch 由另一次模型调用读网页，主模型只拿到回答；拒绝 localhost 和不带点的主机名；跳转到别的主机时只返回新地址；同一网页缓存 15 分钟。bash 输出超过约 3 万字符时，全文存到它自己的会话目录。
   - Gemini CLI：web_fetch 检查网址和解析出的 IP，拒绝内网、回环和保留地址，并把连接固定在检查过的 IP 上；每次抓取前弹窗确认。
@@ -114,19 +125,22 @@
   - `details` 是 `{ results: N }`，N 是文字里以 `URL:` 开头的行数。
   - 长度用 Harness 的默认上限（50 KB、2000 行）。10 条中文结果可能超过，超过时 Harness 截掉后面的部分。
 - 出错时（中文）：
-  - 连不上：`连不上 Exa：<原因>`；
-  - HTTP 状态不是 2xx：`Exa 返回 HTTP <状态>`，状态是 429 时后面加"，可能是被限流了"；
+  - 连不上：`连不上 Exa：<原因>`。原因取自网络错误的 `cause`，连了几个地址都失败时列出每个地址的原因，用"；"隔开；
+  - HTTP 状态不是 2xx：`Exa 返回 HTTP <状态>`，状态是 429 时后面加"，可能是被限流了"。会话过期重连以后又过期，也是这一类（HTTP 404）；
   - Exa 报错（协议错误，或者工具结果标着出错）：`Exa 报错：<说明的第一行>`；
-  - 超时：`搜索超时（30 秒）`。
+  - 超时：`搜索超时（30 秒）`；
+  - 中止：`已中止`；
+  - 其他（比如回应的格式不对、协议版本不支持）：`搜索失败：<原因的第一行>`。
 
 ### 5.3 Exa 的连接
 
 - 后端启动时建一个连接对象，交给 TGA 扩展。建的时候不联网，后端启动不依赖 Exa。
-- 第一次搜索时才连接：`McpClient` 加 `StreamableHttpTransport`，客户端名 `tgagent`。同时到达的几次搜索共用这一次连接，连上以后一直复用。
-- 连接层面的失败（连接被关闭、会话过期、网络错误）：丢掉这个客户端，重新连接，再试一次；还失败就返回出错结果。
-- Exa 的回答本身是错误（HTTP 状态、协议错误、工具报错），或者超时：不重试。
-- 关闭后端时，在 Harness 关闭之后断开。
-- Exa 的地址默认是 `https://mcp.exa.ai/mcp`，测试时换成本机的假服务。
+- 第一次搜索时才连接：`McpClient` 加 `StreamableHttpTransport`，客户端名 `tgagent`，不开服务端推送用的 GET 流（搜索用不到）。同时到达的几次搜索共用这一次连接，连上以后一直复用。
+- 连接时被中止：只结束这一次调用，连接照常进行，留给下一次搜索（用 chord 的 `awaitWithContext`）。
+- 连接层面的失败（连接被关闭、会话过期、网络错误）：断开这个客户端（有会话时发 DELETE），重新连接，再试一次；还失败就返回出错结果。
+- Exa 的回答本身是错误（HTTP 状态、协议错误、工具报错），或者超时、中止：不重试。调用时出这类错误，连接留着下次用；连接时出这类错误，丢掉这个客户端，下次搜索重新连接。
+- 关闭后端时，在 Harness 关闭之后断开，正在连接的也立刻停下；之后不再连接。
+- Exa 的地址默认是 `https://mcp.exa.ai/mcp`，请求超时 30 秒（连接时的 initialize 也按这个）。测试时地址换成本机的假服务，超时也可以改短。
 
 ### 5.4 web_fetch
 
@@ -349,7 +363,7 @@
 沿用前几个阶段的做法（见 ARCHITECTURE.md 的测试一节），另外：
 
 - 测试不连外网。网页、Jina、Exa 都换成本机的假服务。
-  - web_fetch 的创建函数接受几个只给测试用的参数：地址规则、DNS 解析函数、Jina 的地址、超时。`startServer()` 也加一个只给测试用的参数，把这些和 Exa 的地址传进去。`tga serve` 不用它们，它们不是配置项。
+  - web_fetch 的创建函数接受几个只给测试用的参数：地址规则、DNS 解析函数、Jina 的地址、超时。`startServer()` 也加一个只给测试用的参数 `web`，分成 `fetch`（上面这些）和 `exa`（Exa 的地址和请求超时）两组传进去。`tga serve` 不用它们，它们不是配置项。
   - 测试用的地址规则在真实规则的基础上放行 127.0.0.1，所以 127.0.0.2 仍然被拦。DNS 解析函数把 `site.test` 解析到 127.0.0.1，把 `evil.test` 解析到 10.0.0.1。
   - 假网站是 `test/fixtures/` 下的本机 HTTP 服务，按路径返回各种情况：
     - 普通文章，带相对链接和内嵌图片；只有脚本的页面；
@@ -360,7 +374,7 @@
 
     假网站记下收到的每个请求，用来检查有没有请求到达。
   - 假 Jina 是假网站的一个路径，按收到的网址返回固定的 Markdown，也可以设成返回 429。
-  - 假 Exa 是本机的一个最小 MCP 服务（streamable HTTP），处理 initialize、initialized 通知和 `tools/call`，记下收到的参数。可以设成返回会话过期（404）、HTTP 429、协议错误、工具报错。
+  - 假 Exa 是本机的一个最小 MCP 服务（streamable HTTP），处理 initialize、通知、`tools/call` 和 DELETE，记下收到的每个请求。可以设成返回会话过期（404）、HTTP 429、协议错误、工具报错、空结果，或者直接断开连接、一直不回应；initialize 可以晚回应。pi-mcp 自带的测试工具只有内存里的传输，测不到 HTTP 状态和会话，所以不用它。
 - 地址规则单独测：
   - 表里每一类各取几个地址，包括 `::ffff:127.0.0.1` 和 169.254.169.254。
   - 198.18.0.1、8.8.8.8、`2606:4700::1` 放行。
@@ -377,9 +391,9 @@
   - 读和 bash 的结果不受影响。
 - web_search：
   - 发给假 Exa 的参数：`objective` 等于 `query`，`numResults` 默认是 5。
-  - 后端启动时没有连接 Exa，第一次搜索时才连。
-  - 会话过期时重连一次，再试成功；连续失败时出错。
-  - 429、协议错误、工具报错各有对应的出错说明。
+  - 后端启动时没有连接 Exa，第一次搜索时才连；同时到达的几次搜索共用一次连接。
+  - 会话过期或网络错误时重连一次，再试成功；连续失败时出错。
+  - 429、协议错误、工具报错、超时、连不上各有对应的出错说明；中止时很快结束，连接时中止也一样。
   - 关闭后端时断开连接。
 - CLI：
   - 显示规则用构造好的条目和状态测：用户消息、回答、思考、标题、出错原因里带 OSC 0、OSC 52、`\r`，显示出来不含这些序列，换行还在。

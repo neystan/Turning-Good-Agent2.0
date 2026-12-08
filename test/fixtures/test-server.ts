@@ -6,8 +6,7 @@ import { join } from "node:path";
 import type { FauxProviderHandle } from "@earendil-works/pi-ai";
 import { onTestFinished } from "vitest";
 import type { ClientOptions } from "ws";
-import { type Server, startServer } from "../../src/server/serve.ts";
-import type { WebFetchOptions } from "../../src/server/web/web-fetch.ts";
+import { type Server, type ServerOptions, startServer } from "../../src/server/serve.ts";
 import { type FauxOptions, fauxModels } from "./faux-models.ts";
 import { connect, type TestClient } from "./test-client.ts";
 
@@ -20,8 +19,11 @@ export type TestServer = {
 	connect(options?: ClientOptions): Promise<TestClient>;
 };
 
-/** 启动一个测试用的后端。web 是网页工具的测试参数（见 fake-site.ts 的 webOptions）。只能在测试函数里调用。 */
-export async function startTestServer(options: FauxOptions & { web?: WebFetchOptions } = {}): Promise<TestServer> {
+/**
+ * 启动一个测试用的后端。web 是网页工具的测试参数：fetch 见 fake-site.ts 的 webOptions，exa 见 fake-exa.ts。
+ * 只能在测试函数里调用。
+ */
+export async function startTestServer(options: FauxOptions & Pick<ServerOptions, "web"> = {}): Promise<TestServer> {
 	const dataDir = await mkdtemp(join(tmpdir(), "tga-gateway-"));
 	const setup = fauxModels(options);
 	const server = await startServer({ dataDir, port: 0, models: setup, web: options.web });

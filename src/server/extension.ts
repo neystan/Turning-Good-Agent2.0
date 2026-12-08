@@ -16,6 +16,13 @@ import { createBashTool, createEditTool, createWriteTool } from "@earendil-works
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { workspaceDir } from "./execution-env.ts";
 import { createWebFetchTool, type WebFetchOptions } from "./web/web-fetch.ts";
+import { createWebSearchTool, type ExaConnection } from "./web/web-search.ts";
+
+/** 网页工具要用的东西：Exa 的连接（后端启动时建好），以及只给测试用的 web_fetch 参数（tga serve 不传）。 */
+export type WebTools = {
+	readonly exa: ExaConnection;
+	readonly fetch?: WebFetchOptions;
+};
 
 /** bash 没给超时时按这么多秒执行。 */
 const DEFAULT_BASH_TIMEOUT = 120;
@@ -173,15 +180,15 @@ export function environmentText(options: {
  * - 用 wrapTool 改装 pi 的 CodingTools：写、编辑、bash 按顺序执行；bash 另外补上默认超时、限制上限，说明跟着改。
  *   wrapTool 只按名字找要改装的工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写），改装的是对话实际用的那个；
  *   读保持 pi 的默认，只有读的一轮照常同时执行；
- * - 网页工具 web_fetch，和 afterTool 钩子 markExternal：网页工具成功的结果开头加上外部内容提示。
- *   web 是只给测试用的参数（地址规则、DNS 解析、Jina 的地址、超时），tga serve 不传。
+ * - 网页工具 web_search（经 web.exa 调用 Exa）和 web_fetch，以及 afterTool 钩子 markExternal：
+ *   网页工具成功的结果开头加上外部内容提示。
  * 系统时区在建扩展时（后端启动时）读一次，片段和时间标记都用它，所以改了系统时区要重启后端才生效。
  */
-export function tgaExtension(dataDir: string, web: WebFetchOptions = {}): Extension<ToolRegistration> {
+export function tgaExtension(dataDir: string, web: WebTools): Extension<ToolRegistration> {
 	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	return defineExtension<ToolRegistration>({
 		name: "tga",
-		tools: [createWebFetchTool(web)],
+		tools: [createWebSearchTool(web.exa), createWebFetchTool(web.fetch)],
 		sections: [
 			section("environment", ({ conversationId }) =>
 				environmentText({

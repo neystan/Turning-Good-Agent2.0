@@ -365,7 +365,7 @@ function allText(message: ResultMessage): string {
 
 /** 启动接着假网站的后端，让假模型依次给出 responses，在根对话里发一条消息，等到回答 final。返回工具结果条目和数据目录。 */
 async function runWithModel(site: FakeSite, responses: ReturnType<typeof fauxAssistantMessage>[], final: string) {
-	const { faux, connect, dataDir } = await startTestServer({ web: webOptions(site) });
+	const { faux, connect, dataDir } = await startTestServer({ web: { fetch: webOptions(site) } });
 	faux.setResponses(responses);
 	const client = await connect();
 	okValue(await client.request({ type: "watch", conversationId: 1 }));
