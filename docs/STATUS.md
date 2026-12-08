@@ -9,7 +9,7 @@
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md)、[phases/done/phase-a-4.md](./phases/done/phase-a-4.md)、[phases/done/phase-a-5.md](./phases/done/phase-a-5.md) 和 [phases/done/phase-a-6.md](./phases/done/phase-a-6.md)。
 - 整体审查报告：A-1 见 [reviews/2026-12-06.md](./reviews/2026-12-06.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)，A-3 见 [reviews/2026-12-07-a-3.md](./reviews/2026-12-07-a-3.md)，A-4 见 [reviews/2026-12-07-a-4.md](./reviews/2026-12-07-a-4.md)，A-5 见 [reviews/2026-12-08-a-5.md](./reviews/2026-12-08-a-5.md)，A-6 见 [reviews/2026-12-08-a-6.md](./reviews/2026-12-08-a-6.md)；阶段 A 全仓审阅见 [reviews/2026-12-08-phase-a.md](./reviews/2026-12-08-phase-a.md)。
 
-A-6 整体审查发现的三个问题都已修好。阶段 A 全仓审阅已复核，要在阶段 B 之前修的一批算阶段 A 的收尾修复，12 个提交都已完成，还剩一次故意改错的检查（见待办第 1 条）；web_fetch 的正文提取已改到单独的线程里执行（DECISIONS 2026-12-08）。改错检查做完以后开始阶段 B：先和开发者把它拆成小阶段。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05）。
+A-6 整体审查发现的三个问题都已修好。阶段 A 全仓审阅已复核，要在阶段 B 之前修的一批算阶段 A 的收尾修复，已全部完成，包括最后对这批新测试的改错检查；web_fetch 的正文提取已改到单独的线程里执行（DECISIONS 2026-12-08）。下一步开始阶段 B：先和开发者把它拆成小阶段（待办第 1 条）。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05）。
 
 ## 等待开发者决定
 
@@ -36,10 +36,9 @@ A-6 整体审查发现的三个问题都已修好。阶段 A 全仓审阅已复�
 
 ## 待办
 
-阶段 A 的六个小阶段都已完成。
+阶段 A 的六个小阶段和收尾修复都已完成。
 
-1. 阶段 A 的收尾修复：[阶段 A 全仓审阅](./reviews/2026-12-08-phase-a.md)里要在阶段 B 之前修的问题，算阶段 A 的收尾，不写阶段文档（DECISIONS 2026-12-08"阶段 A 全仓审阅的处理"）。12 个提交都已完成，还剩一件：对这批新测试做一次故意改错的检查，包括正文提取改到线程时新增的 `web-fetch-thread.test.ts`。
-2. 阶段 B 的拆分：范围见 DECISIONS 2026-12-03"分阶段实现"。和阶段 A 一样，先和开发者拆成小阶段，每个小阶段完成后都能端到端运行；每个小阶段开始前，先讨论完它的待定问题（包括完成标准），再写阶段文档（`docs/phases/phase-b-N.md`）。
+1. 阶段 B 的拆分：范围见 DECISIONS 2026-12-03"分阶段实现"。和阶段 A 一样，先和开发者拆成小阶段，每个小阶段完成后都能端到端运行；每个小阶段开始前，先讨论完它的待定问题（包括完成标准），再写阶段文档（`docs/phases/phase-b-N.md`）。
 
 [阶段 A 全仓审阅](./reviews/2026-12-08-phase-a.md)留到以后处理的问题，"第 N 项"是报告里的编号：
 

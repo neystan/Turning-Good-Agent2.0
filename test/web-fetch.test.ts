@@ -10,6 +10,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Result } from "../src/protocol/messages.ts";
 import { EXTERNAL_CONTENT_NOTICE, markExternal } from "../src/server/extension.ts";
 import { checkUrl, isBlockedAddress } from "../src/server/web/address.ts";
+import { clip } from "../src/server/web/clip.ts";
 import { createWebFetchTool, type WebFetchOptions } from "../src/server/web/web-fetch.ts";
 import {
 	type FakeSite,
@@ -165,12 +166,15 @@ describe("web_fetch 的内容处理", () => {
 		expect(text).toContain(`[相对于 base 的链接](${site.base}/docs/intro)`);
 	});
 
-	it("标题超过 200 个字符时只留前 200 个（按码点算，emoji 不从中间截开），末尾加…，结果开头和 details 里都是", async () => {
+	it("标题超过 200 个字符时只留前 200 个（按码点算，emoji 不从中间截开），末尾加…，结果开头和 details 里都是；正好 200 个时原样保留", async () => {
 		const site = await startFakeSite();
 		const { result, text } = await webFetch(site, `${site.base}/long-title`);
 		const title = `${"很".repeat(199)}😀…`;
 		expect(text.split("\n")[0]).toBe(`标题：${title}`);
 		expect(result.details).toMatchObject({ title, via: "direct" });
+		// 截断的边界（和 Exa 的说明共用 clip()）：正好 200 个字符时原样保留，多一个才截断。
+		expect(clip("字".repeat(200), 200)).toBe("字".repeat(200));
+		expect(clip("字".repeat(201), 200)).toBe(`${"字".repeat(200)}…`);
 	});
 
 	it("标题里的换行合成一个空格，结果开头和 details 里都是", async () => {

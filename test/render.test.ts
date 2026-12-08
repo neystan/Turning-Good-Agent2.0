@@ -447,7 +447,7 @@ describe("排队和待发的消息", () => {
 		expect(queueOf(stateWith({ docs: {} }))).toEqual([]);
 	});
 
-	it("长消息折叠：每条最多显示 3 行，多了写还有几行；按屏幕上显示的行数算", () => {
+	it("长消息折叠：每条最多显示 3 行，多了写还有几行；按屏幕上显示的行数算；每行都是灰色", () => {
 		// 30 行的消息：每条单独折叠，后面的消息照常显示。
 		const log = Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 行`).join("\n");
 		const state = stateWith({
@@ -455,6 +455,10 @@ describe("排队和待发的消息", () => {
 			pending: [{ requestId: "r-1", text: "短的一条", status: "waiting" }],
 		});
 		expect(queueOf(state)).toEqual(["排队中：第 1 行", "第 2 行", "第 3 行", "……还有 27 行", "等待发送：短的一条"]);
+		// "……还有 N 行"也是灰色。
+		const view = new QueueView();
+		view.update(state);
+		for (const line of view.render(40)) expect(line).toContain("\x1b[38;5;8m");
 
 		// 没有换行的长文字按宽度折行以后算：20 列宽时 45 个汉字连同"等待发送："折成 5 行。
 		expect(queueOf(waiting("长".repeat(45)), 20)).toEqual([

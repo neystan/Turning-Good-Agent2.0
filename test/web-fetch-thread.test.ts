@@ -68,7 +68,8 @@ describe("web_fetch 的正文提取卡住", () => {
 		let ticks = 0;
 		const timer = setInterval(() => ticks++, 10);
 		const started = Date.now();
-		const result = await webFetch(site, "/deep", logs, { extractTimeoutMs: 300 });
+		// 带上一个没触发的中止信号，和经过 Harness 时一样：它和超时合起来以后，超时照样生效。
+		const result = await webFetch(site, "/deep", logs, { extractTimeoutMs: 300 }, new AbortController().signal);
 		clearInterval(timer);
 		const url = `${site.base}/deep`;
 		expect(result.details).toEqual({ url, title: "Jina 读到的标题", via: "jina", truncated: false });
