@@ -132,20 +132,25 @@ function oneLine(text: string): string {
 	return safeLines(text).join(" ");
 }
 
-/** 各工具在调用行上显示哪个参数；没列出的工具（读、写、编辑）显示 path。 */
-const CALL_ARGUMENTS: ReadonlyMap<string, string> = new Map([
+/**
+ * 各工具在调用行上显示哪个参数；null 表示不显示参数（edit_tga_md 的参数是修改的列表，就算模型多给了 path 也不显示）。
+ * 没列出的工具（读、写、编辑）显示 path。
+ */
+const CALL_ARGUMENTS: ReadonlyMap<string, string | null> = new Map([
 	["bash", "command"],
 	["web_search", "query"],
 	["web_fetch", "url"],
+	["edit_tga_md", null],
 ]);
 
 /**
  * 调用行：▸ 工具名  参数。参数是 bash 的命令、web_search 的查询、web_fetch 的网址，其他工具的 path；
- * 只取第一行，后面还有时加"…"。没有参数时只写工具名。
+ * 只取第一行，后面还有时加"…"。没有参数或不显示参数时只写工具名。
  */
 function callLine(name: string, args: CallArgs | undefined): string {
 	const tool = oneLine(name);
-	const value = args?.[CALL_ARGUMENTS.get(name) ?? "path"];
+	const key = CALL_ARGUMENTS.get(name);
+	const value = key === null ? undefined : args?.[key ?? "path"];
 	if (typeof value !== "string") return `▸ ${tool}`;
 	const [first = "", ...rest] = safeLines(value.trim());
 	return `▸ ${tool}  ${first}${rest.length > 0 ? "…" : ""}`;
@@ -173,7 +178,7 @@ class ToolCallView implements Component {
 	invalidate(): void {}
 }
 
-/** 工具结果的消息里要用的部分。details 是工具给界面的数据，网页工具的结果行从这里取。 */
+/** 工具结果的消息里要用的部分。details 是工具给界面的数据，网页工具和 edit_tga_md 的结果行从这里取。 */
 type ResultMessage = {
 	readonly toolCallId: string;
 	readonly toolName: string;
@@ -182,14 +187,37 @@ type ResultMessage = {
 	readonly isError: boolean;
 };
 
+/** edit_tga_md 的结果最多列出这么多行删掉和加上的行，多了另起一行写总数。 */
+const TGA_MD_CHANGE_LINES = 10;
+
 /**
- * 读、写、编辑和网页工具成功时的结果行（阶段文档 A-5 的 7.2），网页工具的内容取自 details：
- * web_search 写结果条数；web_fetch 写标题，没有标题时写网址，经 Jina 时注明，截断时第二行写全文文件，没存成时写"全文没能保存"。
- * 拿不到要用的字段时，和读、写、编辑一样写"完成"。标题来自网页，和其他来自后端的文字一样去掉控制序列。
- * 结果开头的外部内容提示在 output 里，不显示。
+ * edit_tga_md 成功时的结果行（阶段文档 A-6 的第 7 节），取自 details 里的 removed 和 added：先列删掉的行（"- 原文"），
+ * 再列加上的行（"+ 原文"），最多 TGA_MD_CHANGE_LINES 行，多了再加一行"……共 N 行"。两种行都没有时为空数组。
+ * 行的内容来自 TGA.md，和其他来自后端的文字一样去掉控制序列。
+ */
+function tgaMdChangeLines(fields: Record<string, unknown>): string[] {
+	const texts = (value: unknown) =>
+		Array.isArray(value) ? value.filter((line): line is string => typeof line === "string") : [];
+	const changes = [
+		...texts(fields.removed).map((line) => `- ${oneLine(line)}`),
+		...texts(fields.added).map((line) => `+ ${oneLine(line)}`),
+	];
+	if (changes.length <= TGA_MD_CHANGE_LINES) return changes;
+	return [...changes.slice(0, TGA_MD_CHANGE_LINES), `……共 ${changes.length} 行`];
+}
+
+/**
+ * 读、写、编辑、网页工具和 edit_tga_md 成功时的结果行（阶段文档 A-5 的 7.2、A-6 的第 7 节），网页工具和 edit_tga_md 的内容
+ * 取自 details：web_search 写结果条数；web_fetch 写标题，没有标题时写网址，经 Jina 时注明，截断时第二行写全文文件，
+ * 没存成时写"全文没能保存"；edit_tga_md 见 tgaMdChangeLines()。拿不到要用的字段（edit_tga_md 是两种行都没有）时，
+ * 和读、写、编辑一样写"完成"。标题来自网页，和其他来自后端的文字一样去掉控制序列。结果开头的外部内容提示在 output 里，不显示。
  */
 function doneLines(name: string, details: unknown): string[] {
 	const fields = (typeof details === "object" && details !== null ? details : {}) as Record<string, unknown>;
+	if (name === "edit_tga_md") {
+		const changes = tgaMdChangeLines(fields);
+		if (changes.length > 0) return changes;
+	}
 	if (name === "web_search" && typeof fields.results === "number") return [`${fields.results} 条结果`];
 	const heading = typeof fields.title === "string" ? fields.title : fields.url;
 	if (name === "web_fetch" && typeof heading === "string") {

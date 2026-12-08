@@ -265,6 +265,68 @@ describe("工具调用的显示", () => {
 		expect(textOf(hostile)).toEqual([call, "  标题红 第二行"]);
 	});
 
+	it("edit_tga_md：调用行不写参数；成功时先列删掉的行（-），再列加上的行（+），灰色，最多 10 行，多了写总数；都没有或拿不到时写完成", () => {
+		// 模型多给了 path 也不显示。
+		const args = argsAre({ path: "TGA.md", edits: [{ oldText: "甲", newText: "乙" }] });
+		const edited = (details?: unknown) =>
+			textOf(entryView(resultEntry({ name: "edit_tga_md", output: ["TGA.md 已更新：……"], details }), args));
+		expect(edited({ added: ["喜欢简短的回答"], removed: [], chars: 20 })).toEqual([
+			"▸ edit_tga_md",
+			"  + 喜欢简短的回答",
+		]);
+		expect(edited({ added: ["先说结论，再讲理由。"], removed: ["先说结论。"], chars: 40 })).toEqual([
+			"▸ edit_tga_md",
+			"  - 先说结论。",
+			"  + 先说结论，再讲理由。",
+		]);
+
+		const numbered = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix} ${i + 1}`);
+		expect(edited({ added: numbered("加", 6), removed: numbered("删", 4), chars: 100 })).toEqual([
+			"▸ edit_tga_md",
+			...numbered("  - 删", 4),
+			...numbered("  + 加", 6),
+		]);
+		expect(edited({ added: numbered("加", 8), removed: numbered("删", 4), chars: 100 })).toEqual([
+			"▸ edit_tga_md",
+			...numbered("  - 删", 4),
+			...numbered("  + 加", 6),
+			"  ……共 12 行",
+		]);
+
+		// 没有变化，或者只改了空行；拿不到 details，或者格式不对。
+		expect(edited({ added: [], removed: [], chars: 0 })).toEqual(["▸ edit_tga_md", "  完成"]);
+		expect(edited()).toEqual(["▸ edit_tga_md", "  完成"]);
+		expect(edited({ added: "一行", removed: [3] })).toEqual(["▸ edit_tga_md", "  完成"]);
+
+		// 行的内容来自 TGA.md：去掉终端控制序列，结果是灰色。
+		const hostile = entryView(
+			resultEntry({
+				name: "edit_tga_md",
+				details: { added: ["\x1b]0;改标题\x07\x1b[31m红色\x1b[0m的一行\r"], removed: [], chars: 6 },
+			}),
+			args,
+		);
+		const lines = hostile.render(40);
+		for (const line of lines) expect(line).not.toMatch(/\x1b\]0;|\x1b\[31m|[\r\x07]/);
+		expect(lines[1]).toContain("\x1b[38;5;8m");
+		expect(textOf(hostile)).toEqual(["▸ edit_tga_md", "  + 红色的一行"]);
+	});
+
+	it("edit_tga_md 出错和正在运行：和其他工具一样，红色的原因，灰色的运行中，调用行都不写参数", () => {
+		const reason = "第 1 处修改的 oldText 在 TGA.md 里找不到";
+		const failed = entryView(
+			resultEntry({ name: "edit_tga_md", isError: true, diagnostics: [{ severity: "error", message: reason }] }),
+			argsAre({ path: "TGA.md", edits: [] }),
+		);
+		expect(textOf(failed, 80)).toEqual(["▸ edit_tga_md", `  出错：${reason}`]);
+		expect(failed.render(80)[1]).toContain("\x1b[38;5;1m");
+
+		const view = new LiveToolsView();
+		const running = [{ callId: "c1", name: "edit_tga_md", status: "running" }];
+		view.update(stateWith({ docs: { "pi.live": { tools: running } } }), () => ({ path: "TGA.md", edits: [] }));
+		expect(textOf(view)).toEqual(["▸ edit_tga_md", "  运行中"]);
+	});
+
 	it("回答里的工具调用块不显示，调用之前的文字照常显示", () => {
 		const view = entryView(
 			answerEntry([

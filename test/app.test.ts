@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ConversationRecord, EntryRecord, TranscriptView } from "@earendil-works/pi-durable";
 import { CURSOR_MARKER, resetCapabilitiesCache, stripTerminalSequences } from "@earendil-works/pi-tui";
@@ -438,6 +439,34 @@ describe("工具调用", () => {
 		expect(text).toMatch(new RegExp(`  ${site.base}/long\\s+全文在 web/\\d+-site\\.test\\.md`));
 		expect(text).toContain("  出错：不允许访问本机");
 		expect(text).not.toContain("[外部内容]");
+	}, 20_000);
+
+	it("接上真实的后端：模型调用 edit_tga_md，界面显示删掉和加上的行；对不上原文时显示红色的原因", async () => {
+		const { server, faux, dataDir } = await startTestServer();
+		await writeFile(join(dataDir, "TGA.md"), "## 用户\n称呼：小林\n\n## 做事规范\n先说结论。\n");
+		const terminal = await openConnected(server.port, server.token, "已连接 · #1 · 空闲 · faux/faux-1");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("edit_tga_md", {
+						edits: [
+							{ oldText: "称呼：小林\n", newText: "称呼：小林\n喜欢简短的回答\n" },
+							{ oldText: "先说结论。", newText: "先说结论，再讲理由。" },
+						],
+					}),
+					fauxToolCall("edit_tga_md", { edits: [{ oldText: "称呼：老林", newText: "称呼：小林" }] }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("TGA.md 改好了"),
+		]);
+		terminal.type("记住我喜欢简短的回答");
+		terminal.type("\r");
+		await vi.waitFor(() => expect(screen(terminal)).toContain("TGA.md 改好了"), { timeout: 15_000 });
+		const text = screen(terminal);
+		expect(text).toContain("▸ edit_tga_md");
+		expect(text).toMatch(/ {2}- 先说结论。\s+\+ 喜欢简短的回答\s+\+ 先说结论，再讲理由。/);
+		expect(text).toContain("  出错：第 1 处修改的 oldText 在 TGA.md 里找不到");
 	}, 20_000);
 });
 
