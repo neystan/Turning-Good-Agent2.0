@@ -105,7 +105,7 @@ describe("loadModels：合法的 models.json", () => {
 	});
 
 	it("接受开头带 BOM 的文件", async () => {
-		await writeFile(path, `﻿${JSON.stringify({ providers: { deepseek: { apiKey: KEY } } })}`);
+		await writeFile(path, `\uFEFF${JSON.stringify({ providers: { deepseek: { apiKey: KEY } } })}`);
 		expect((await loadModels(path)).defaultModel.provider).toBe("deepseek");
 	});
 });

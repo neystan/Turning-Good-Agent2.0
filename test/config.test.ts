@@ -72,7 +72,7 @@ describe("loadCliConfig", () => {
 	it("接受开头带 BOM 的文件", async () => {
 		await mkdir(cliDir);
 		const existing = { server: "ws://127.0.0.1:7420", token: CONFIG_TOKEN, currentConversation: 1 };
-		await writeFile(configPath, `﻿${JSON.stringify(existing)}`);
+		await writeFile(configPath, `\uFEFF${JSON.stringify(existing)}`);
 		expect(await loadCliConfig(cliDir, serverTokenPath)).toEqual(existing);
 	});
 

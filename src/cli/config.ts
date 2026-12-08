@@ -83,7 +83,7 @@ async function readConfig(path: string): Promise<CliConfig | undefined> {
 	let value: unknown;
 	try {
 		// Windows 上有些编辑器保存的 UTF-8 文件开头带 BOM，JSON.parse 不接受，先去掉。
-		value = JSON.parse(text.replace(/^﻿/, ""));
+		value = JSON.parse(text.replace(/^\uFEFF/, ""));
 	} catch (error) {
 		// 只取报错里的行号和列号：报错原文可能带着出错位置附近的令牌。
 		const position = /\(line (\d+) column (\d+)\)/.exec((error as Error).message);

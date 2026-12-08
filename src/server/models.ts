@@ -235,7 +235,7 @@ async function readJson(path: string): Promise<Checked<unknown>> {
 	}
 	try {
 		// Windows 上有些编辑器保存的 UTF-8 文件开头带 BOM，JSON.parse 不接受，先去掉。
-		return { ok: true, value: JSON.parse(text.replace(/^﻿/, "")) };
+		return { ok: true, value: JSON.parse(text.replace(/^\uFEFF/, "")) };
 	} catch (error) {
 		// 只取报错里的行号和列号。
 		const position = /\(line (\d+) column (\d+)\)/.exec((error as Error).message);

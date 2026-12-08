@@ -131,7 +131,7 @@ describe("读 TGA.md", () => {
 		const dataDir = await tempDataDir();
 		expect(tgaMdPath(dataDir)).toBe(join(dataDir, "TGA.md"));
 		expect(await readTgaMd(dataDir)).toBe("");
-		await writeFile(join(dataDir, "TGA.md"), "﻿## 用户\r\n称呼：小林\r单独的回车也算换行\n");
+		await writeFile(join(dataDir, "TGA.md"), "\uFEFF## 用户\r\n称呼：小林\r单独的回车也算换行\n");
 		expect(await readTgaMd(dataDir)).toBe("## 用户\n称呼：小林\n单独的回车也算换行\n");
 	});
 
@@ -166,7 +166,7 @@ describe("注入", () => {
 		const { faux, connect, dataDir } = await startTestServer();
 		const path = join(dataDir, "TGA.md");
 		// 手工写的文件：带 BOM，Windows 的换行。
-		await writeFile(path, "﻿## 用户\r\n称呼：小林\r\n");
+		await writeFile(path, "\uFEFF## 用户\r\n称呼：小林\r\n");
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses(recordAll(requests, 4));
 		const client = await connect();
@@ -184,7 +184,7 @@ describe("注入", () => {
 		expect(systemCount(client, other)).toBe(1);
 
 		// 不重启后端，直接改文件。
-		await writeFile(path, "﻿## 用户\r\n称呼：小林\r\n喜欢简短的回答\r\n");
+		await writeFile(path, "\uFEFF## 用户\r\n称呼：小林\r\n喜欢简短的回答\r\n");
 		await ask(client, 1, "再问一个", 2);
 		await ask(client, other, "再问一个", 2);
 		for (const request of requests.slice(2)) {
@@ -390,7 +390,7 @@ describe("edit_tga_md", () => {
 	it("保留原来的 BOM 和 \\r\\n；模型给的 \\r\\n 也换成 \\n 再匹配；details 列出删掉和加上的行", async () => {
 		const dataDir = await tempDataDir();
 		const path = join(dataDir, "TGA.md");
-		await writeFile(path, "﻿## 用户\r\n称呼：小林\r\n\r\n## 做事规范\r\n先说结论。\r\n");
+		await writeFile(path, "\uFEFF## 用户\r\n称呼：小林\r\n\r\n## 做事规范\r\n先说结论。\r\n");
 		expect(
 			await editTool(dataDir)([
 				{ oldText: "称呼：小林\r\n", newText: "称呼：小林\r\n喜欢简短的回答\r\n" },
@@ -401,7 +401,7 @@ describe("edit_tga_md", () => {
 			details: { added: ["喜欢简短的回答", "先说结论，再讲理由。"], removed: ["先说结论。"], chars: 40 },
 		});
 		expect(await readFile(path, "utf8")).toBe(
-			"﻿## 用户\r\n称呼：小林\r\n喜欢简短的回答\r\n\r\n## 做事规范\r\n先说结论，再讲理由。\r\n",
+			"\uFEFF## 用户\r\n称呼：小林\r\n喜欢简短的回答\r\n\r\n## 做事规范\r\n先说结论，再讲理由。\r\n",
 		);
 	});
 
