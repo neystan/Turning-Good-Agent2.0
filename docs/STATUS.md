@@ -9,7 +9,7 @@
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md)、[phases/done/phase-a-4.md](./phases/done/phase-a-4.md) 和 [phases/done/phase-a-5.md](./phases/done/phase-a-5.md)。
 - 整体审查报告：A-1 见 [reviews/2026-12-06.md](./reviews/2026-12-06.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)，A-3 见 [reviews/2026-12-07-a-3.md](./reviews/2026-12-07-a-3.md)，A-4 见 [reviews/2026-12-07-a-4.md](./reviews/2026-12-07-a-4.md)，A-5 见 [reviews/2026-12-08-a-5.md](./reviews/2026-12-08-a-5.md)。
 
-A-5 整体审查发现的三个问题都已修好。正在进行 A-6（TGA.md），阶段文档见 [phases/phase-a-6.md](./phases/phase-a-6.md)。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
+A-5 整体审查发现的三个问题都已修好。正在进行 A-6（TGA.md）：第 1 步（后端读 TGA.md，作为系统提示片段注入）已完成，下一步是第 2 步（`edit_tga_md` 工具），分步计划见阶段文档 [phases/phase-a-6.md](./phases/phase-a-6.md)。待定问题已和开发者讨论完（DECISIONS.md 2026-12-08"TGA.md（A-6）"）。产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05），阶段 A 已拆成小阶段（见待办）。
 
 ## 等待开发者决定
 

@@ -15,6 +15,8 @@ export type TestServer = {
 	/** 假模型的控制柄：用 faux.setResponses() 预设回答。 */
 	readonly faux: FauxProviderHandle;
 	readonly dataDir: string;
+	/** 后端写的日志，按顺序。 */
+	readonly logs: readonly string[];
 	/** 用正确的令牌连接这个后端。 */
 	connect(options?: ClientOptions): Promise<TestClient>;
 };
@@ -26,7 +28,14 @@ export type TestServer = {
 export async function startTestServer(options: FauxOptions & Pick<ServerOptions, "web"> = {}): Promise<TestServer> {
 	const dataDir = await mkdtemp(join(tmpdir(), "tga-gateway-"));
 	const setup = fauxModels(options);
-	const server = await startServer({ dataDir, port: 0, models: setup, web: options.web });
+	const logs: string[] = [];
+	const server = await startServer({
+		dataDir,
+		port: 0,
+		models: setup,
+		web: options.web,
+		log: (line) => logs.push(line),
+	});
 	onTestFinished(async () => {
 		await server.close();
 		await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
@@ -35,6 +44,7 @@ export async function startTestServer(options: FauxOptions & Pick<ServerOptions,
 		server,
 		faux: setup.faux,
 		dataDir,
+		logs,
 		connect: (clientOptions) => connect(server.port, server.token, clientOptions),
 	};
 }

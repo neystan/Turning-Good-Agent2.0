@@ -1,4 +1,4 @@
-// TGA 自己的扩展 tga：系统提示里的运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash，
+// TGA 自己的扩展 tga：系统提示里的 TGA.md 和运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash，
 // 网页工具，以及网页工具结果开头的外部内容提示。
 import type { Message } from "@earendil-works/pi-ai";
 import {
@@ -15,6 +15,7 @@ import {
 import { createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { workspaceDir } from "./execution-env.ts";
+import { readTgaMd, tgaMdSection } from "./tga-md.ts";
 import { createWebFetchTool, type WebFetchOptions } from "./web/web-fetch.ts";
 import { createWebSearchTool, type ExaConnection } from "./web/web-search.ts";
 
@@ -174,6 +175,9 @@ export function environmentText(options: {
 
 /**
  * TGA 扩展：
+ * - 系统提示片段 tga_md（tgaMdSection），排在 environment 前面。每次准备请求时读一次 TGA.md，所以手工改了以后，
+ *   各对话的下一次请求就用新内容；内容没变时 pi-durable 不写 pi.system。读不了时抛错，pi-durable 沿用这个对话
+ *   已经显示的内容（还没显示过就不放），并报告 extension_error；
  * - 系统提示片段 environment（environmentText）。每个对话的内容固定，数据目录或系统时区变了才变，变时 pi-durable
  *   写一条 pi.system，平时不打乱厂商的缓存；
  * - beforeRequest 钩子：发给模型的用户消息加上发送时间，只用于这一次请求，存储不变。旧消息每次加的标记都一样；
@@ -190,6 +194,7 @@ export function tgaExtension(dataDir: string, web: WebTools): Extension<ToolRegi
 		name: "tga",
 		tools: [createWebSearchTool(web.exa), createWebFetchTool(web.fetch)],
 		sections: [
+			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
 			section("environment", ({ conversationId }) =>
 				environmentText({
 					platform: process.platform,
