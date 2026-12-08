@@ -87,7 +87,7 @@ test/
   - `workspaceEnv()` 生成交给 Harness 的 `env` 函数：每次先递归建好文件夹，再新建一个 `FilteredEnv`。每次新建没有问题：写和编辑按执行环境的 `id` 和路径排队，所有本机执行环境的 `id` 都一样。
 - `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir)` 生成。建扩展时（后端启动时）读一次系统时区，片段和时间标记都用它。
   - 提示词片段 `environment`：内容由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出。
-  - `GenerationTask` 的 `beforeRequest` 钩子：`stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `Intl.DateTimeFormat` 的 `longOffset` 格式化。压缩摘要靠 pi-durable 固定的开头认出来（`SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。
+  - `GenerationTask` 的 `beforeRequest` 钩子：`stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `Intl.DateTimeFormat` 的 `longOffset` 格式化，格式化器按时区缓存（每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍）。压缩摘要靠 pi-durable 固定的开头认出来（`SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。
   - `wrapTool` 改装 CodingTools 的写、编辑、bash，标成 `executionMode: "sequential"`。bash 的执行函数先用 `bashTimeout()` 补上默认超时、限制上限，再交给 pi 的 bash；说明里讲超时的那句换掉，参数用 pi-schema 照原样重建，只改 `timeout` 的说明。`wrapTool` 只按名字找工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
   - 在 `upgrade` 事件里做握手检查。

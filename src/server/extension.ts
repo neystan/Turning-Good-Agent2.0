@@ -65,10 +65,17 @@ function sequential<Tool extends ToolRegistration>(tool: Tool): Tool {
 	return { ...tool, executionMode: "sequential" };
 }
 
-/** 时间标记：把毫秒时间戳按给定时区写成 [YYYY-MM-DD 周X HH:mm ±hh:mm]。时差按那一刻算，有夏令时的时区冬天和夏天不同。 */
-export function timeStamp(timestamp: number, timeZone: string): string {
-	const parts = Object.fromEntries(
-		new Intl.DateTimeFormat("en-US", {
+/**
+ * 各时区的日期格式化器。每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍，
+ * 所以每个时区只建一次。实际只有后端的系统时区一个，测试里另有几个。
+ */
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/** 取给定时区的格式化器，第一次用到时新建。时区名不对时 Intl 抛错，不放进缓存。 */
+function formatterFor(timeZone: string): Intl.DateTimeFormat {
+	let format = formatters.get(timeZone);
+	if (format === undefined) {
+		format = new Intl.DateTimeFormat("en-US", {
 			timeZone,
 			year: "numeric",
 			month: "2-digit",
@@ -78,7 +85,16 @@ export function timeStamp(timestamp: number, timeZone: string): string {
 			minute: "2-digit",
 			hourCycle: "h23",
 			timeZoneName: "longOffset",
-		})
+		});
+		formatters.set(timeZone, format);
+	}
+	return format;
+}
+
+/** 时间标记：把毫秒时间戳按给定时区写成 [YYYY-MM-DD 周X HH:mm ±hh:mm]。时差按那一刻算，有夏令时的时区冬天和夏天不同。 */
+export function timeStamp(timestamp: number, timeZone: string): string {
+	const parts = Object.fromEntries(
+		formatterFor(timeZone)
 			.formatToParts(timestamp)
 			.map((part) => [part.type, part.value]),
 	);
