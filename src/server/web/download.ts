@@ -224,11 +224,12 @@ function parseContentType(header: string | undefined): { type: string; charset: 
 }
 
 /**
- * 把正文解码成文字。字符集依次取：charset（响应头里的）、开头的 BOM、只对 HTML 取前 1024 个字节里 <meta> 写的字符集；
- * 都没有，或者 TextDecoder 不认识时按 UTF-8。解不了的字节换成替换字符，不报错。
+ * 把正文解码成文字。字符集依次取：开头的 BOM、charset（响应头里的）、只对 HTML 取前 1024 个字节里 <meta> 写的字符集；
+ * 都没有，或者 TextDecoder 不认识时按 UTF-8。BOM 最先看，和浏览器一致（WHATWG 编码标准的解码算法）：
+ * 响应头写错了字符集、正文带 BOM 时，按 BOM 才能正确解码。解不了的字节换成替换字符，不报错。
  */
 export function decodeText(body: Buffer, charset: string | undefined, html: boolean): string {
-	const label = charset ?? bomCharset(body) ?? (html ? metaCharset(body) : undefined) ?? "utf-8";
+	const label = bomCharset(body) ?? charset ?? (html ? metaCharset(body) : undefined) ?? "utf-8";
 	return decoderFor(label).decode(body);
 }
 

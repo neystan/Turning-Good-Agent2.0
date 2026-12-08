@@ -114,7 +114,7 @@ test/
 - `download.ts`：受检查的下载。只用 `node:http`、`node:https`：Node 自带的 fetch 不能指定 DNS 解析函数。
   - `createDownloader()` 建只给网页工具用的 http、https 连接池（不开 keep-alive）。池里每个连接建立时经过 `lookup`：用 `Resolver` 解析出全部地址，有一个被拦就拒绝这次连接。网址里直接写的 IP 不经过 `lookup`，已在 `checkUrl()` 里查过。
   - `get()` 跟随重定向（`redirectTarget()` 重新检查网址），整体超时用 `AbortSignal.timeout()` 和开发者的中止信号合起来；`readBody()` 解压、限制 5 MB。失败一律抛 `DownloadError`，`fallback` 表示能不能改用 Jina。
-  - `decodeText()` 按响应头、BOM、`<meta>` 的顺序找字符集，用 `TextDecoder` 解码。
+  - `decodeText()` 按 BOM、响应头、`<meta>` 的顺序找字符集（BOM 最先，和浏览器一致），用 `TextDecoder` 解码。
 - `extract.ts`：`extractArticle()` 用 linkedom 解析 HTML，插入或补全 `<base>`，交给 Readability 找正文，再用 Turndown 转成 Markdown。省略了 `<body>` 的页面由 `parseDocument()` 包上再解析一次。Turndown 的实例和规则在模块里建一次。
 - `web-fetch.ts`：`createWebFetchTool()` 建 web_fetch。下载器在这里建一次，所有对话共用。
   - `readPage()` 先自己下载、按内容类型处理（`handle()`），需要时改用 Jina（`readWithJina()`，走同一个下载器）；`finish()` 写结果开头几行，用 `truncate()` 截断，全文经这次调用的执行环境（`api.env.writeFile()`）写进工作文件夹。

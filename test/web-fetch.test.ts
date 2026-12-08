@@ -170,7 +170,7 @@ describe("web_fetch 的内容处理", () => {
 		expect(result.details).toMatchObject({ title: "这是第一行标题文字 这是第二行标题文字" });
 	});
 
-	it("Markdown、纯文本、JSON、+xml 类型解码后原样返回，换行统一成 \\n；有 BOM 时按 BOM 解码；gzip 压缩的照常解压", async () => {
+	it("Markdown、纯文本、JSON、+xml 类型解码后原样返回，换行统一成 \\n；有 BOM 时按 BOM 解码，响应头写了别的字符集也是；gzip 压缩的照常解压", async () => {
 		const site = await startFakeSite();
 		const markdown = await webFetch(site, `${site.base}/doc.md`);
 		expect(markdown.text).toBe(`网址：${site.base}/doc.md\n\n# Markdown 文档\n\n**原样**返回。`);
@@ -186,6 +186,9 @@ describe("web_fetch 的内容处理", () => {
 		);
 		expect((await webFetch(site, `${site.base}/utf16.txt`)).text).toBe(
 			`网址：${site.base}/utf16.txt\n\nUTF-16 写的文字`,
+		);
+		expect((await webFetch(site, `${site.base}/bom-latin1`)).text).toBe(
+			`网址：${site.base}/bom-latin1\n\n响应头写错了字符集的文字`,
 		);
 		expect((await webFetch(site, `${site.base}/gzip`)).text).toContain("解压以后的正文。");
 	});

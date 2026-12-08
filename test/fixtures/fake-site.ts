@@ -152,6 +152,14 @@ export async function startFakeSite(): Promise<FakeSite> {
 			case "/utf16.txt":
 				// 响应头没写字符集，开头有 UTF-16LE 的 BOM。
 				return send(res, 200, "text/plain", Buffer.from("\ufeffUTF-16 写的文字", "utf16le"));
+			case "/bom-latin1":
+				// 响应头写错了字符集，正文是开头带 BOM 的 UTF-8。
+				return send(
+					res,
+					200,
+					"text/plain; charset=iso-8859-1",
+					Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("响应头写错了字符集的文字")]),
+				);
 			case "/feed.atom":
 				return send(res, 200, "application/atom+xml", "<feed><title>订阅</title></feed>");
 			case "/relative-base":
