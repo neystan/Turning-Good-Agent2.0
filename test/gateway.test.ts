@@ -63,6 +63,21 @@ describe("协议", () => {
 		expect(await client.request({ type: "watch", conversationId: 1 })).toMatchObject({ ok: true, value: null });
 	});
 
+	it("编号超过 JavaScript 的最大安全整数（比如 watch 的 from 是 1e300）时回 bad_request，不当作内部错误", async () => {
+		const { connect, logs } = await startTestServer();
+		const client = await connect();
+		const tooLarge = { code: "bad_request", message: "/from：超出允许的范围" };
+		client.sendRaw('{"type":"watch","id":"w1","conversationId":1,"from":1e300}');
+		expect(errorOf(await resultOf(client, "w1"))).toEqual(tooLarge);
+		client.sendRaw(`{"type":"watch","id":"w2","conversationId":1,"from":${2 ** 53}}`);
+		expect(errorOf(await resultOf(client, "w2"))).toEqual(tooLarge);
+		expect(logs.filter((line) => line.includes("处理请求时出错"))).toEqual([]);
+		// 最大安全整数本身可以：没有这么大的条目，从它开始看是空的。
+		expect(await client.request({ type: "watch", conversationId: 1, from: Number.MAX_SAFE_INTEGER })).toMatchObject({
+			ok: true,
+		});
+	});
+
 	it("对话不存在时回 not_found", async () => {
 		const { connect } = await startTestServer();
 		const client = await connect();

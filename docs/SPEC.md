@@ -466,7 +466,7 @@ type ModelRef = { provider: string; modelId: string };
 ```
 
 - `id`：非空字符串，同一连接内不重复。CLI 用递增的数字转成字符串。
-- `conversationId`、`from`、`minEntryId`、`maxEntryId`、`modelFrom`：正整数。`from` 是条目编号，表示从这一条开始看。`modelFrom` 是对话编号，新对话沿用这个对话的模型，CLI 填当前对话。
+- `conversationId`、`from`、`minEntryId`、`maxEntryId`、`modelFrom`：正整数，最大是 JavaScript 的最大安全整数 2^53 − 1（9007199254740991）。更大的数不精确，回 `bad_request`；存储分配的编号不会这么大。`from` 是条目编号，表示从这一条开始看。`modelFrom` 是对话编号，新对话沿用这个对话的模型，CLI 填当前对话。
 - `requestId`：非空字符串，CLI 用 `crypto.randomUUID()` 生成；重发同一条消息时不变。
 - `text`：非空字符串。
 - `limit`：1 到 200 的整数。`order` 默认 `descending`。`cursor` 原样传回上一页回应里的 `next`。

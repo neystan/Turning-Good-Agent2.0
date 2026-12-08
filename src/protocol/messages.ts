@@ -22,8 +22,11 @@ import {
 /** 单条消息（一帧）最多多少字节。后端收到更大的消息时断开这个连接（关闭码 1009），CLI 发送前按它检查。 */
 export const MAX_MESSAGE_BYTES = 1024 * 1024;
 
-/** 对话编号和条目编号：正整数。 */
-const PositiveId = int({ minimum: 1 });
+/**
+ * 对话编号和条目编号：不超过 JavaScript 最大安全整数（2^53 − 1）的正整数。更大的数不精确，pi-durable 收到会抛 RangeError，
+ * 在这里就当作字段不对，回 bad_request。存储分配的编号不会这么大。
+ */
+const PositiveId = int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 /** 请求编号、requestId 和消息文字：非空字符串。 */
 const NonEmpty = str({ minLength: 1 });
 

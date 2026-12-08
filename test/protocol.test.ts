@@ -39,6 +39,8 @@ describe("parseRequest：合法的请求", () => {
 			apiKey: "test-key-2",
 			modelIds: ["model-a", "model-b"],
 		},
+		// 编号最大到 JavaScript 的最大安全整数。
+		{ type: "watch", id: "17", conversationId: Number.MAX_SAFE_INTEGER, from: Number.MAX_SAFE_INTEGER },
 	];
 
 	it.each(valid)("$type（请求编号 $id）通过校验", (request) => {
@@ -74,6 +76,11 @@ describe("parseRequest：被拒绝的请求", () => {
 		["类型不对", { type: "watch", id: "9", conversationId: "1" }, "/conversationId：类型不对"],
 		["对话编号为 0", { type: "abort", id: "9", conversationId: 0 }, "/conversationId：超出允许的范围"],
 		["条目编号为负数", { type: "watch", id: "9", conversationId: 1, from: -3 }, "/from：超出允许的范围"],
+		["条目编号超过安全整数", { type: "watch", id: "9", conversationId: 1, from: 2 ** 53 }, "/from：超出允许的范围"],
+		["条目编号是 1e300", { type: "watch", id: "9", conversationId: 1, from: 1e300 }, "/from：超出允许的范围"],
+		["对话编号超过安全整数", { type: "abort", id: "9", conversationId: 2 ** 53 }, "/conversationId：超出允许的范围"],
+		["minEntryId 超过安全整数", { ...entries, query: { minEntryId: 2 ** 53 } }, "/query/minEntryId：超出允许的范围"],
+		["modelFrom 超过安全整数", { type: "create", id: "9", modelFrom: 2 ** 53 }, "/modelFrom：超出允许的范围"],
 		["limit 为 0", { ...entries, limit: 0 }, "/limit：超出允许的范围"],
 		["limit 为 201", { ...entries, limit: 201 }, "/limit：超出允许的范围"],
 		["limit 是小数", { ...entries, limit: 1.5 }, "/limit：类型不对"],
