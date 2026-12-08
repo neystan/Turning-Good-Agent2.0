@@ -27,7 +27,7 @@ tga serve（后端进程，只监听 127.0.0.1）
 ```
 
 - 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、工具调用、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面，以及工具的执行环境、系统提示、时间标记、两个网页工具和 TGA.md。
-- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。执行环境由 `server/execution-env` 按对话建，上云后只替换执行环境。
+- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。执行环境由 `server/execution-env` 按对话建。上云时不能只替换执行环境：片段 `environment` 的平台和路径按后端主机算（`process.platform`、后端算出的工作文件夹和数据目录），工作文件夹也建在后端主机上，做执行环境隔离时一起改（STATUS 已登记）。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
 - CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
 - 模型配置由 `server/model-config` 持有：Harness 每次用到模型时向它取当前的 `Models`；列出模型、换模型前重新读取 models.json，读到写错的文件时保留上次读成功的那份；添加厂商时改写文件。每个对话用哪个模型记在它自己的 `pi.agent` 里，换模型就是改这个文档。
@@ -92,7 +92,7 @@ test/
   - `FilteredEnv` 是 `NodeExecutionEnv` 的子类，只覆写 `exec()`：不继承后端的全部环境变量，改传 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），再加上调用方传的变量，用 `inheritEnv: false` 交给父类；调用方本来就不继承时原样交给父类。`NodeExecutionEnv` 的 `shellEnv` 只能追加和覆盖变量，删不掉，所以在这里换。
   - `workspaceEnv()` 生成交给 Harness 的 `env` 函数：每次先递归建好文件夹，再新建一个 `FilteredEnv`。每次新建没有问题：写和编辑按执行环境的 `id` 和路径排队，所有本机执行环境的 `id` 都一样。
 - `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web)` 生成。建扩展时（后端启动时）读一次系统时区，片段和时间标记都用它。
-  - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch)` 和 `createEditTgaMdTool(dataDir)`，按这个顺序。CodingTools 先装，所以 `edit_tga_md` 排在整个工具清单的最后，pi-durable 对已有的对话只是加上它。
+  - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)` 和 `createEditTgaMdTool(dataDir)`，按这个顺序。CodingTools 先装，所以 `edit_tga_md` 排在整个工具清单的最后，pi-durable 对已有的对话只是加上它。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()`：`WEB_TOOLS` 里的工具（web_search、web_fetch）成功时，在 `output` 最前面单独加一段 `EXTERNAL_CONTENT_NOTICE`；出错的结果和其他工具的结果原样返回。
   - 提示词片段 `tga_md` 和 `environment`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`environment` 的内容由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出。
   - `GenerationTask` 的 `beforeRequest` 钩子：`stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `Intl.DateTimeFormat` 的 `longOffset` 格式化，格式化器按时区缓存（每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍）。压缩摘要靠 pi-durable 固定的开头认出来（`SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。
@@ -208,8 +208,8 @@ test/
 - 模型配置只在 `model-config.ts` 里换。重新读取和添加厂商排队进行，不能交错：添加要先读出文件再写回，中间插进别的读写会丢掉别人的改动，或者换上旧的那份。添加写好后直接换上写之前检查过的那份，不再重新读文件。
 - Harness 拿到的是取当前配置的函数，不要改成传一份固定的 `Models`：换了配置要对之后的请求马上生效。
 - 有副作用的工具（写文件、执行命令、改 TGA.md，以及以后发消息之类的工具）要在定义里声明 `executionMode: "sequential"`；只读的工具保持默认。这样同一次回答里有先后关系的调用按模型给出的顺序执行，只有读的一轮才同时执行。网页工具保持默认：web_search 只读；web_fetch 虽然写全文文件，但文件名每次调用都不同，模型事先也不知道，不存在先后问题。
-- 执行环境只由 `workspaceEnv()` 建：工具起的进程拿到的是过滤后的环境变量。换执行环境时（比如上云后换成容器）要保留这一条。
-- 系统提示片段只在内容真的变了时才变，不能放当前时间之类每次都变的内容：片段一变，pi-durable 就写一条 `pi.system`，厂商那边的缓存也跟着失效。`environment` 只随数据目录和时区变，`tga_md` 只随 TGA.md 的内容变。每条消息的时间放在 `beforeRequest` 加的标记里，标记只用于那一次请求，不进存储。
+- 执行环境只由 `workspaceEnv()` 建：工具起的进程拿到的是过滤后的环境变量。换执行环境时（比如上云后换成容器）要保留这一条。现在过滤的是后端进程自己的环境变量，片段 `environment` 和工作文件夹也按后端主机算（第 1 节），换成远程的执行环境时这几样都要跟着改。
+- 系统提示片段只在内容真的变了时才变，不能放当前时间之类每次都变的内容：片段一变，pi-durable 就写一条 `pi.system`，厂商那边的缓存也跟着失效（每次压缩以后 pi-durable 也会重写一条完整的，这和片段无关）。`environment` 只随数据目录和时区变，`tga_md` 只随 TGA.md 的内容变。每条消息的时间放在 `beforeRequest` 加的标记里，标记只用于那一次请求，不进存储。
 - 片段 `tga_md` 读不了文件时要抛错，不能返回 `undefined`：抛错时 pi-durable 沿用这个对话已经显示的内容；返回 `undefined` 会让每个对话都撤掉这个片段、各写一条 `pi.system`，一次暂时的读错误就会让模型看不到 TGA.md，还打乱缓存。
 - TGA.md 的工具写入都经过 `edit_tga_md`：一个后端只建一个这个工具（在 `tgaExtension()` 里），它的调用排队，改完先过 `applyTgaMdEdits()` 的上限检查，再由 `writeAtomically()` 写入。以后新增改 TGA.md 的途径（比如后台整理）时，也要走这个队和这个检查，否则同时改会丢掉别人的修改，长度也不受控。
 - CLI 显示来自后端的文字前，一律先去掉控制序列：工具的参数、输出和网页标题经过 `safeLines()`（或在它之上的 `oneLine()`），其他文字经过 `safeText()`。它们可能来自磁盘上的任意文件或网页，不能让其中的控制序列和控制字符控制终端。新增显示后端文字的地方也要这样做。
