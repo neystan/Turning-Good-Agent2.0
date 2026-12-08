@@ -192,7 +192,7 @@ describe("执行顺序", () => {
 		expect(results[1]!.text).toContain("hello");
 	}, 20_000);
 
-	it("写、编辑、bash 标成按顺序执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）", async () => {
+	it("写、编辑、bash 标成按顺序执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）；只有两个网页工具声明可以重跑", async () => {
 		const { server } = await startTestServer();
 		const agent = await server.root.agent(BACKGROUND_CONTEXT);
 		const modes = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.executionMode ?? "默认"]));
@@ -203,6 +203,16 @@ describe("执行顺序", () => {
 			bash: "sequential",
 			web_search: "默认",
 			web_fetch: "默认",
+		});
+		// 可以重跑的工具，后端在调用中途退出后，重启时由 pi-durable 重新执行；其他四个用 pi 的默认，不重跑。
+		const replays = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.replay ?? "默认"]));
+		expect(replays).toEqual({
+			read: "默认",
+			write: "默认",
+			edit: "默认",
+			bash: "默认",
+			web_search: "safe",
+			web_fetch: "safe",
 		});
 	});
 });
