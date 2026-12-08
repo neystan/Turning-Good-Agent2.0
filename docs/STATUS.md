@@ -56,4 +56,3 @@ A-5 讨论定下、留到以后处理的问题：
 A-5 实施中发现、留到以后处理的问题：
 
 - web_fetch 的正文提取（linkedom、Readability、Turndown）在后端进程里同步执行，这期间所有对话都停住，时间主要花在 Readability 上。实测：181 KB 到 440 KB 的真实网页约 0.1 到 0.25 秒，3 MB 的维基百科长条目约 1.7 秒。阶段 A 只有开发者一个人用，暂时接受。多个 worker 同时工作（阶段 C）之前要定：放到 worker 线程里执行，还是限制交给 Readability 的网页大小。
-- web_fetch 直接下载时，主机名对应几个地址、都连不上，出错说明里"连不上："后面是空的：Node 这时报的是 message 为空的 AggregateError，每个地址的原因在它的 errors 里。会改用 Jina，Jina 成功时看不到；Jina 也失败时，说明是"直接读取失败：连不上：；改用 Jina Reader 也失败：…"。web_search 已经按这种错误处理（列出每个地址的原因），web_fetch 还没改。

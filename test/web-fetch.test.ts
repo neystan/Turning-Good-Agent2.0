@@ -11,7 +11,16 @@ import type { Result } from "../src/protocol/messages.ts";
 import { EXTERNAL_CONTENT_NOTICE, markExternal } from "../src/server/extension.ts";
 import { checkUrl, isBlockedAddress } from "../src/server/web/address.ts";
 import { createWebFetchTool, type WebFetchOptions } from "../src/server/web/web-fetch.ts";
-import { type FakeSite, GBK_TEXT, LONG_TEXT, startFakeSite, WIDE_TEXT, webOptions } from "./fixtures/fake-site.ts";
+import {
+	type FakeSite,
+	GBK_TEXT,
+	LONG_TEXT,
+	startFakeSite,
+	TEST_RESOLVER,
+	TEST_RULE,
+	WIDE_TEXT,
+	webOptions,
+} from "./fixtures/fake-site.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, entriesOf, isIdle } from "./fixtures/view.ts";
 
@@ -230,6 +239,23 @@ describe("web_fetch 的网址检查和下载", () => {
 		});
 		expect(Date.now() - started).toBeLessThan(4_000);
 		expect(site.requests).toEqual(["/slow", `/jina/${site.base}/slow`]);
+	});
+
+	it("主机名对应几个地址、都连不上：出错说明列出每个地址的原因，改用 Jina", async () => {
+		const site = await startFakeSite();
+		site.jinaStatus = 500;
+		// multi.test 对应 127.0.0.2 和 127.0.0.3（这个测试放行它们）；假网站只在 127.0.0.1 上监听，两个都连不上。
+		const addresses = ["127.0.0.2", "127.0.0.3"];
+		const web: WebFetchOptions = {
+			resolve: async (hostname) =>
+				hostname === "multi.test" ? addresses.map((address) => ({ address, family: 4 })) : TEST_RESOLVER(hostname),
+			isBlocked: (address) => !addresses.includes(address) && TEST_RULE(address),
+		};
+		const reasons = addresses.map((address) => `connect ECONNREFUSED ${address}:${site.port}`).join("、");
+		await expect(webFetch(site, `http://multi.test:${site.port}/article`, { web })).rejects.toMatchObject({
+			message: `直接读取失败：连不上：${reasons}；改用 Jina Reader 也失败：HTTP 500`,
+		});
+		expect(site.requests).toEqual([`/jina/http://multi.test:${site.port}/article`]);
 	});
 
 	it("中止：下载随之停止，很快结束，不改用 Jina", async () => {

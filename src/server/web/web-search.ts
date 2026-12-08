@@ -15,6 +15,7 @@ import {
 	toLlmContent,
 } from "@earendil-works/pi-mcp";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { errorReason } from "./error-reason.ts";
 
 const EXA_URL = "https://mcp.exa.ai/mcp";
 /** 一次请求最多等多久，和 pi-mcp 的默认值一样。连接时的 initialize 也按这个。 */
@@ -136,19 +137,10 @@ export function describeFailure(error: unknown, timeoutSeconds: number): string 
 	}
 	if (error instanceof McpError) return `Exa 报错：${firstLine(error.message)}`;
 	if (error instanceof TypeError || error instanceof McpConnectionClosedError) {
-		return `连不上 Exa：${networkReason(error)}`;
+		// Node 的 fetch 只说 fetch failed，具体原因（比如 ECONNREFUSED）在 cause 里。
+		return `连不上 Exa：${errorReason(error.cause ?? error)}`;
 	}
-	return `搜索失败：${firstLine(error instanceof Error ? error.message : String(error))}`;
-}
-
-/**
- * 网络错误的原因。Node 的 fetch 只说 fetch failed，具体原因（比如 ECONNREFUSED）在 cause 里；
- * 连了几个地址都失败时，cause 是没有 message 的 AggregateError，原因在它的 errors 里。
- */
-function networkReason(error: Error): string {
-	const { cause } = error;
-	if (cause instanceof AggregateError) return cause.errors.map((item) => (item as Error).message).join("；");
-	return cause instanceof Error ? cause.message : error.message;
+	return `搜索失败：${firstLine(errorReason(error))}`;
 }
 
 /** 文字的第一行，去掉首尾空白。 */

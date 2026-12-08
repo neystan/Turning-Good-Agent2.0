@@ -158,7 +158,7 @@ describe("web_search", () => {
 			"",
 		);
 		expect(describeFailure(new TypeError("fetch failed", { cause: refused }), 30)).toBe(
-			"连不上 Exa：connect ECONNREFUSED ::1:443；connect ECONNREFUSED 127.0.0.1:443",
+			"连不上 Exa：connect ECONNREFUSED ::1:443、connect ECONNREFUSED 127.0.0.1:443",
 		);
 		const wrongType = new McpHttpError(200, "Unsupported MCP response content type: text/html");
 		expect(describeFailure(wrongType, 30)).toBe("搜索失败：Unsupported MCP response content type: text/html");

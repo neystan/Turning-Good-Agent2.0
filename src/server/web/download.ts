@@ -8,6 +8,7 @@ import type { LookupFunction } from "node:net";
 import { pipeline, type Readable } from "node:stream";
 import zlib from "node:zlib";
 import { type AddressRule, checkUrl } from "./address.ts";
+import { errorReason } from "./error-reason.ts";
 
 /** DNS 解析：把主机名解析成全部地址。真实的是系统的 dns.lookup；测试时换成固定的映射。 */
 export type Resolver = (hostname: string) => Promise<readonly LookupAddress[]>;
@@ -114,7 +115,7 @@ export function createDownloader(options: DownloaderOptions): Downloader {
 				if (error instanceof DownloadError) return error;
 				if (signal?.aborted) return new DownloadError("已中止", false);
 				if (timeout.aborted) return new DownloadError(`下载超时（${options.timeoutMs / 1000} 秒）`, true);
-				return new DownloadError(`${prefix}：${(error as Error).message}`, true);
+				return new DownloadError(`${prefix}：${errorReason(error)}`, true);
 			};
 			let url = start;
 			for (let redirects = 0; ; redirects++) {
