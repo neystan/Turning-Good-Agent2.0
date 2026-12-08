@@ -1,8 +1,8 @@
-// tga serve：解析参数，按顺序启动后端，收到退出信号或存储出错时关闭。
-// 启动和关闭都在 startServer() 里，tga serve 和测试共用。
+// 后端：按顺序启动，收到退出信号或存储出错时关闭。
+// 启动和关闭都在 startServer() 里，tga serve 和测试共用；tga serve 的参数在 serve-command.ts 里解析，之后才加载这个模块。
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { inspect, parseArgs } from "node:util";
+import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, Harness, Report } from "@earendil-works/pi-durable";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
@@ -13,16 +13,6 @@ import { loadModels, type ModelSetup } from "./models.ts";
 import { StartupError } from "./startup-error.ts";
 import type { WebFetchOptions } from "./web/web-fetch.ts";
 import { ExaConnection, type ExaOptions } from "./web/web-search.ts";
-
-const DEFAULT_PORT = 7420;
-
-const SERVE_HELP = `用法：tga serve [选项]
-
-选项：
-  --data <目录>   数据目录，默认 ~/.tgagent/server
-  --port <端口>   监听的端口，默认 ${DEFAULT_PORT}（只监听 127.0.0.1）
-  -h, --help      显示这段帮助
-`;
 
 export type ServerOptions = {
 	/** 数据目录，不存在就创建。 */
@@ -132,30 +122,11 @@ function reportLine(report: Report): string {
 }
 
 /**
- * tga serve 命令：解析参数，启动后端，打印启动信息，收到 Ctrl+C 或 SIGTERM 时关闭。
- * 存储出错时也关闭，退出码 1。返回进程的退出码。
+ * tga serve 解析完参数以后做的事：启动后端，打印启动信息，收到 Ctrl+C 或 SIGTERM 时关闭；存储出错时也关闭，退出码 1。
+ * data 是 --data 给的目录，没给时用默认的数据目录，相对路径按当前目录转成绝对路径。返回进程的退出码。
  */
-export async function serveCommand(args: readonly string[]): Promise<number> {
-	let values: { data?: string; port?: string; help?: boolean };
-	try {
-		({ values } = parseArgs({
-			args: [...args],
-			options: { data: { type: "string" }, port: { type: "string" }, help: { type: "boolean", short: "h" } },
-		}));
-	} catch (error) {
-		process.stderr.write(`参数有误：${(error as Error).message}\n\n${SERVE_HELP}`);
-		return 1;
-	}
-	if (values.help) {
-		process.stdout.write(SERVE_HELP);
-		return 0;
-	}
-	const port = values.port === undefined ? DEFAULT_PORT : parsePort(values.port);
-	if (port === undefined) {
-		process.stderr.write(`端口必须是 0 到 65535 之间的整数\n\n${SERVE_HELP}`);
-		return 1;
-	}
-	const dataDir = resolve(values.data ?? defaultDataDir());
+export async function runServer(data: string | undefined, port: number): Promise<number> {
+	const dataDir = resolve(data ?? defaultDataDir());
 
 	let server: Server;
 	try {
@@ -189,13 +160,6 @@ export async function serveCommand(args: readonly string[]): Promise<number> {
 	await server.close();
 	printLog("已关闭");
 	return 0;
-}
-
-/** 解析端口参数：0 到 65535 的整数，否则返回 undefined。 */
-function parsePort(text: string): number | undefined {
-	if (!/^\d+$/.test(text)) return undefined;
-	const port = Number(text);
-	return port <= 65535 ? port : undefined;
 }
 
 /** 打印一行后端日志，前面加上本地时间。 */

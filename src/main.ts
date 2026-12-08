@@ -11,7 +11,10 @@ const HELP = `用法：tga <命令>
   -h, --help   显示这段帮助
 `;
 
-/** 按命令行参数分发到子命令，返回进程的退出码。子命令的模块按需加载，tga --help 不会加载后端的依赖。 */
+/**
+ * 按命令行参数分发到子命令，返回进程的退出码。子命令的模块按需加载，tga --help 不会加载后端的依赖；
+ * tga serve 也是先解析参数、再加载后端（serve-command.ts）。
+ */
 async function main(args: readonly string[]): Promise<number> {
 	const [command, ...rest] = args;
 	if (command === undefined || command === "--help" || command === "-h") {
@@ -19,7 +22,7 @@ async function main(args: readonly string[]): Promise<number> {
 		return 0;
 	}
 	if (command === "serve") {
-		const { serveCommand } = await import("./server/serve.ts");
+		const { serveCommand } = await import("./server/serve-command.ts");
 		return serveCommand(rest);
 	}
 	if (command === "cli") {

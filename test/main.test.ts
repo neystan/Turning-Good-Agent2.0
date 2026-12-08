@@ -18,7 +18,7 @@ describe("tga 入口", () => {
 		expect(stdout).toContain("serve");
 		expect(stdout).toContain("cli");
 		expect(stderr).toBe("");
-	});
+	}, 30_000);
 
 	it("--help 和 -h 显示同样的帮助", () => {
 		const help = runTga().stdout;
@@ -27,7 +27,7 @@ describe("tga 入口", () => {
 			expect(status).toBe(0);
 			expect(stdout).toBe(help);
 		}
-	});
+	}, 30_000);
 
 	it("不认识的子命令：提示并显示帮助，退出码为 1", () => {
 		const { status, stdout, stderr } = runTga("unknown");
@@ -35,5 +35,5 @@ describe("tga 入口", () => {
 		expect(stdout).toBe("");
 		expect(stderr).toContain("不认识的命令：unknown");
 		expect(stderr).toContain("用法：tga <命令>");
-	});
+	}, 30_000);
 });

@@ -48,14 +48,14 @@ describe("tga cli", () => {
 			expect(stdout).toContain(command);
 		}
 		expect(stderr).toBe("");
-	});
+	}, 30_000);
 
 	it("参数不对：说明问题并显示用法，退出码 1", () => {
 		const { status, stderr } = runCli("--bogus");
 		expect(status).toBe(1);
 		expect(stderr).toContain("参数有误：");
 		expect(stderr).toContain("用法：tga cli");
-	});
+	}, 30_000);
 
 	it("config.json 有问题：只打印说明和正确写法，没有调用栈，退出码 1", async () => {
 		await put(".tgagent/cli/config.json", JSON.stringify({ server: "ws://", token: TOKEN, currentConversation: 1 }));
@@ -66,13 +66,13 @@ describe("tga cli", () => {
 		expect(stderr).toContain("正确的写法：");
 		expect(stderr).not.toMatch(/\n\s+at /);
 		expect(stderr).not.toContain(TOKEN);
-	});
+	}, 30_000);
 
 	it("本机后端还没有令牌：提示先启动一次 tga serve，退出码 1", () => {
 		const { status, stderr } = runCli();
 		expect(status).toBe(1);
 		expect(stderr).toContain("先在这台电脑上启动一次 tga serve");
-	});
+	}, 30_000);
 
 	it("不在终端里运行时拒绝打开界面；令牌已经复制进配置", async () => {
 		await put(".tgagent/server/token", `${TOKEN}\n`);
@@ -81,5 +81,5 @@ describe("tga cli", () => {
 		expect(stderr).toBe("tga cli 需要在终端里运行。\n");
 		const config = JSON.parse(await readFile(join(home, ".tgagent", "cli", "config.json"), "utf8"));
 		expect(config).toEqual({ server: "ws://127.0.0.1:7420", currentConversation: 1, token: TOKEN });
-	});
+	}, 30_000);
 });

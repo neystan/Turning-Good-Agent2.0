@@ -39,7 +39,7 @@ tga serve（后端进程，只监听 127.0.0.1）
 src/
 ├─ main.ts
 ├─ protocol/messages.ts
-├─ server/   serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
+├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
 │            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  atomic-write.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
@@ -50,7 +50,7 @@ test/
 
 **入口和协议**
 
-- `main.ts`：tga 的入口，按子命令分发；`serve` 和 `cli` 的模块按需加载，`tga --help` 不加载后端的依赖。第一行是 `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`，用来关掉 node:sqlite 的实验性警告：`npm link` 生成的包装脚本会带上这个参数，直接用 `node src/main.ts` 运行时不经过这一行。
+- `main.ts`：tga 的入口，按子命令分发；`serve` 和 `cli` 的模块按需加载，`tga --help` 不加载后端的依赖。`tga serve` 也是先解析参数、再加载后端（`serve-command.ts`）。第一行是 `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`，用来关掉 node:sqlite 的实验性警告：`npm link` 生成的包装脚本会带上这个参数，直接用 `node src/main.ts` 运行时不经过这一行。
 - `protocol/messages.ts`：前后端共用的消息格式。
   - 请求用 pi-schema 描述；`parseRequest()` 解析并校验一帧文字，失败时给出"字段位置：原因"。
   - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入。`ResultValue` 列出各种请求成功时的 `value`：`list` 回应里每个对话的摘要是 `ConversationSummary`，模型写成 `ModelRef`（厂商 ID 和模型 ID）。
@@ -58,12 +58,13 @@ test/
 
 **后端（server/）**
 
+- `serve-command.ts`：`serveCommand()` 是 `tga serve`：解析参数，参数没问题时才用动态 import 加载 `serve.ts`，交给 `runServer()`。它只用 Node 自带的模块，所以 `tga serve --help` 和参数出错时不加载后端（pi-durable、linkedom 等），马上就有输出。
 - `serve.ts`：
   - `startServer()` 按顺序启动后端，返回端口、Harness、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。
   - 模型配置：读 models.json 启动时用 `fileModelConfig()`；测试直接传入假模型时用 `fixedModelConfig()`，不读也不写文件。建好的配置交给 Harness（取当前的 Models）和网关（请求处理）。
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，关闭 Harness，断开 Exa 的连接，关闭所有连接，释放锁。
-  - `serveCommand()` 是 `tga serve`：解析参数，打印启动信息，等 Ctrl+C 或存储出错，然后关闭。
+  - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息，等 Ctrl+C 或存储出错，然后关闭。
   - `reportLine()` 把 pi-durable 的后台报告写成一行日志。
 - `startup-error.ts`：`StartupError`，表示预料之中的启动失败，只打印说明。
 - `data-dir.ts`：
@@ -259,13 +260,14 @@ test/
   - `child-server.ts`、`start-server.ts`：在子进程里启动后端，给需要强行结束进程的用例（单实例、崩溃重启）用。
   - `tcp-proxy.ts`：CLI 和后端之间的 TCP 代理。可以切断连接、拒绝新连接、丢掉一个方向的数据，或者暂停读取后端发来的数据（模拟客户端不读数据）。
   - `emit-sigint.ts`：在 Windows 上，Node 给子进程发 SIGINT 等于强行结束它。所以子进程用 `node --import` 预先加载这个文件：标准输入每收到一行 `SIGINT`，就触发一次 SIGINT 事件。
+  - `trace-imports.ts`：子进程用 `node --import` 预先加载，之后每加载一个模块就往标准错误写一行，用来检查 `tga serve --help` 不加载后端。
   - `fake-terminal.ts`：实现 pi-tui `Terminal` 接口的假终端，用来测试界面的按键和显示。
   - `view.ts`：把 `TranscriptView` 展开成完整的视图，再从中取出用户消息、回答等。
 - 几种不好测的情况：
   - 心跳：后端的心跳用 vitest 的假定时器，只替换 `setInterval`。CLI 的心跳超时只替换 `setTimeout`、`clearTimeout`，配合一个从不 ping 的简易后端。不为测试加配置项。
   - 压缩：用 pi-durable 的默认设置触发。把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
   - 存储出错：测试进程另开一个连接，拿住 tga.db 的写锁。后端提交时等 5 秒（pi-durable 的默认值）拿不到锁，就会报错。
-  - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录。
+  - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录。起子进程的用例都显式设 30 秒超时：全量并发跑时，子进程启动比单独跑慢 1 到 3 倍，vitest 默认的 5 秒不够。
   - 列出对话不写存储：先等回答的进度写入落定（最多推迟 1 秒），再在列出前后各用只读连接读一次 `durable_metadata` 的 `next_id`、`next_seq`，两者不变。
   - 切换对话时旧对话的推送：`connection.test.ts` 里有一个简易后端，可以扣住某个回应，等切换以后再放出旧对话的推送、`watch.end` 和补缺口结果，检查它们没有进入新视图。
   - 命令菜单、列表和添加框：用假终端打字、按键。它们是异步出现的，等它们出现在输出里再按下一个键。pi-tui 只写出变了的行，画面和上一次一样时什么都不写，所以要等的是每一步的新画面。

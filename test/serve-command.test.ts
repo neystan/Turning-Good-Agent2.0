@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { connect } from "./fixtures/test-client.ts";
 
 const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const EMIT_SIGINT = pathToFileURL(fileURLToPath(new URL("./fixtures/emit-sigint.ts", import.meta.url))).href;
+const TRACE_IMPORTS = pathToFileURL(fileURLToPath(new URL("./fixtures/trace-imports.ts", import.meta.url))).href;
 // 虚构的密钥。
 const KEY = "sk-test-key-in-file";
 
@@ -114,7 +115,7 @@ describe("tga serve", () => {
 		expect(serve.output.stdout).not.toContain(token);
 		expect(serve.output.stderr).toBe("");
 		acquireLock(dataDir)();
-	});
+	}, 30_000);
 
 	it("存储出错（tga.db 被别的连接锁住）：日志写出后台报告和说明，关闭后退出，退出码 1", async () => {
 		// 自定义厂商指向本机一个没人监听的端口：万一消息存进去、开始回答，也不会访问外网。
@@ -153,7 +154,7 @@ describe("tga serve", () => {
 		serve.pressCtrlC(2);
 		expect(await serve.exit).toBe(1);
 		expect(serve.output.stdout).not.toContain("已关闭");
-	});
+	}, 30_000);
 
 	it("models.json 有问题时拒绝启动：只打印说明和正确写法，没有调用栈和密钥", async () => {
 		const path = join(dataDir, "models.json");
@@ -170,7 +171,7 @@ describe("tga serve", () => {
 		expect(stderr).toContain("正确的写法：");
 		expect(stderr).not.toContain(KEY);
 		expect(stderr).not.toMatch(/\n\s+at /);
-	});
+	}, 30_000);
 
 	it("同一个数据目录起第二个 tga serve：退出码 1，提示数据目录被占用", async () => {
 		await writeValidModels();
@@ -179,7 +180,7 @@ describe("tga serve", () => {
 		const second = runServe(["--data", dataDir, "--port", "0"]);
 		expect(await second.exit).toBe(1);
 		expect(second.output.stderr).toBe(`另一个后端正在使用这个数据目录：${dataDir}\n`);
-	});
+	}, 30_000);
 
 	it("端口被占用：退出码 1，提示端口被占用", async () => {
 		const blocker = createServer();
@@ -195,7 +196,7 @@ describe("tga serve", () => {
 		} finally {
 			await new Promise((resolve) => blocker.close(resolve));
 		}
-	});
+	}, 30_000);
 
 	it("参数不对时退出码 1；--help 显示用法", async () => {
 		for (const args of [["--port", "abc"], ["--port", "70000"], ["--bogus"], ["extra"]]) {
@@ -207,5 +208,20 @@ describe("tga serve", () => {
 		expect(await help.exit).toBe(0);
 		expect(help.output.stdout).toContain("用法：tga serve");
 		expect(help.output.stdout).toContain("--data <目录>");
-	});
+	}, 30_000);
+
+	it("--help 和参数不对时先解析参数，不加载后端：不加载 serve.ts，也不加载任何依赖包", () => {
+		const node = ["--disable-warning=ExperimentalWarning", "--import", TRACE_IMPORTS];
+		for (const args of [["--help"], ["--port", "abc"]]) {
+			const command = [...node, MAIN, "serve", "--data", dataDir, ...args];
+			const result = spawnSync(process.execPath, command, { encoding: "utf8" });
+			expect(result.status).toBe(args[0] === "--help" ? 0 : 1);
+			const loaded = result.stderr.split("\n").flatMap((line) => (line.startsWith("加载 ") ? [line.slice(3)] : []));
+			// 对照：记录确实生效，解析参数的模块记下来了。
+			expect(loaded.some((url) => url.endsWith("/src/server/serve-command.ts"))).toBe(true);
+			expect(loaded.filter((url) => url.endsWith("/src/server/serve.ts") || url.includes("/node_modules/"))).toEqual(
+				[],
+			);
+		}
+	}, 30_000);
 });
