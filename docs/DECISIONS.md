@@ -202,3 +202,10 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 人设和规范谨慎改：Hermes 的记忆工具只能写画像和它自己的笔记；OpenClaw 的人设模板写着"This file is yours to evolve. If you change it, tell the user"；Claude Code 的 CLAUDE.md 由用户写，用户要求时才改。
 
 细节见 docs/phases/done/phase-a-6.md。
+
+## 2026-12-08 阶段 A 全仓审阅的处理
+
+- 阶段 A 全仓审阅（docs/reviews/2026-12-08-phase-a.md）里要在阶段 B 之前修的一批，算阶段 A 的收尾修复：不单开小阶段，不写阶段文档；按 STATUS 待办里的顺序，每项一个提交，每个提交照常验证，同时更新规格和 STATUS。
+- 要在 Linux 上才能确认的几项推测，并进 2026-12-05 定的"上云前在 Linux 上把测试完整跑一遍"一起验证，不单独安排。和上云、执行环境隔离、阶段 B 有关的几项，到时一起做。
+
+理由：这一批都是阶段 A 已有功能的缺陷，不加新功能；每项改动小，位置和修法已经写在审阅报告里，再写一份阶段文档只是重复报告。推测的几项依赖 Linux，本机没有装 WSL，并进上云前的那次完整验证，不用单独搭环境。
