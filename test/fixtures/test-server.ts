@@ -23,9 +23,11 @@ export type TestServer = {
 
 /**
  * 启动一个测试用的后端。web 是网页工具的测试参数：fetch 见 fake-site.ts 的 webOptions，exa 见 fake-exa.ts。
- * 只能在测试函数里调用。
+ * sandbox 是容器名，给了就是容器模式。只能在测试函数里调用。
  */
-export async function startTestServer(options: FauxOptions & Pick<ServerOptions, "web"> = {}): Promise<TestServer> {
+export async function startTestServer(
+	options: FauxOptions & Pick<ServerOptions, "web" | "sandbox"> = {},
+): Promise<TestServer> {
 	const dataDir = await mkdtemp(join(tmpdir(), "tga-gateway-"));
 	const setup = fauxModels(options);
 	const logs: string[] = [];
@@ -34,6 +36,7 @@ export async function startTestServer(options: FauxOptions & Pick<ServerOptions,
 		port: 0,
 		models: setup,
 		web: options.web,
+		sandbox: options.sandbox,
 		log: (line) => logs.push(line),
 	});
 	onTestFinished(async () => {

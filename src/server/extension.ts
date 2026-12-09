@@ -154,7 +154,7 @@ export function stampMessage(message: Message, timeZone: string): Message {
 }
 
 /**
- * 系统提示片段 environment 的内容：系统、工作文件夹、两条软约束、Windows 上读写工具的路径写法、时间标记的含义。
+ * 本机模式下系统提示片段 environment 的内容：系统、工作文件夹、两条软约束、Windows 上读写工具的路径写法、时间标记的含义。
  * Windows 上路径写成正斜杠，和"路径"那一句要求的写法一致；其他系统不写 Git Bash 和"路径"那一句，路径照原样写。
  */
 export function environmentText(options: {
@@ -174,8 +174,25 @@ export function environmentText(options: {
 					"路径：读、写、编辑文件的工具只认 Windows 路径，写成 C:/Users/... 的形式；bash 输出里的 /c/Users/... 要先改写成这种形式，再交给这些工具。",
 				]
 			: []),
-		`时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 ${options.timeZone} 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。`,
+		timeLine(options.timeZone),
 	].join("\n");
+}
+
+/**
+ * 容器模式下片段 environment 的内容：这台容器是 agent 自己的电脑、可以装软件，重建时保留什么；工作文件夹；
+ * 一条软约束（别的对话的工作文件夹）；时间标记的含义。容器里看不到后端的数据目录，不用写"不要读取"。
+ */
+export function sandboxEnvironmentText(options: { workspace: string; timeZone: string }): string {
+	return [
+		"系统：Linux。这是专门给你用的一台电脑（容器），你是 root，可以自己安装软件（apt、pip、npm 等）。这台电脑重建时，装过的软件和 /workspace 以外的文件都会清掉，/workspace 里的文件保留。",
+		`工作文件夹：${options.workspace}。bash 在这里执行，读写文件时的相对路径也从这里算起。/workspace 下的其他文件夹是别的对话的工作文件夹，改动或删除它们之前，先问用户。`,
+		timeLine(options.timeZone),
+	].join("\n");
+}
+
+/** 片段 environment 里讲时间标记的那一句，两种模式一样。容器的时区和后端一致，date 和标记对得上。 */
+function timeLine(timeZone: string): string {
+	return `时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 ${timeZone} 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。`;
 }
 
 /**
@@ -185,7 +202,9 @@ export function environmentText(options: {
  */
 function environmentSection(env: ExecutionEnv | undefined, timeZone: string): string {
 	if (!(env instanceof WorkspaceEnv)) throw new Error("这次请求没有执行环境，写不出片段 environment");
-	return environmentText({ platform: env.platform, workspace: env.cwd, dataDir: env.dataDir, timeZone });
+	const { place } = env;
+	if (place.kind === "sandbox") return sandboxEnvironmentText({ workspace: env.cwd, timeZone });
+	return environmentText({ platform: place.platform, workspace: env.cwd, dataDir: place.dataDir, timeZone });
 }
 
 /**

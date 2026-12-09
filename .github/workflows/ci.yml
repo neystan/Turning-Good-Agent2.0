@@ -23,6 +23,8 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
+      # 容器模式的测试（test/sandbox.test.ts）用这个镜像建容器；Podman 是运行器自带的。
+      - run: podman build -t tga-sandbox deploy/sandbox
       - run: npm run check
       - run: npm run lint
       - run: npm test

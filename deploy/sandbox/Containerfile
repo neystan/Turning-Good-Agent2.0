@@ -1,0 +1,20 @@
+# TGA 的执行环境镜像：agent 自己的电脑。读、写、编辑、bash 四个工具在从它建出来的容器里执行。
+# 构建：podman build -t tga-sandbox deploy/sandbox（怎么装、怎么重建见 deploy/README.md）。
+# 这里只预装常用的工具，其余的 agent 自己装（它在容器里是 root）；想让某个软件在重建容器以后还在，加到下面的清单里。
+# 执行工具的守护进程（pi-env）不在镜像里：创建容器时从 node_modules 只读挂进来，版本总和后端装的一致。
+
+# 和服务器、测试环境同一个版本。Ubuntu 的 Podman 没有配默认的镜像仓库，名字要写全。
+FROM docker.io/library/ubuntu:24.04
+
+# PIP_BREAK_SYSTEM_PACKAGES：Ubuntu 24.04 默认不让 pip 装到系统的 Python 里，这是 agent 自己的电脑，放开。
+# PIP_ROOT_USER_ACTION：不然 pip 每次都警告"不要用 root 运行"。
+ENV LANG=C.UTF-8 \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PIP_ROOT_USER_ACTION=ignore
+
+# 不装 ping：容器没有发原始数据包的权限，用不了。不装浏览器：留给 B-4。
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates curl wget git jq unzip zip xz-utils file less nano procps iproute2 dnsutils \
+      python3 python3-pip python3-venv nodejs npm ripgrep sqlite3 tzdata \
+ && rm -rf /var/lib/apt/lists/*

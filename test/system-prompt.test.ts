@@ -4,7 +4,13 @@ import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { describe, expect, it } from "vitest";
 import type { ConversationSummary, Result } from "../src/protocol/messages.ts";
-import { environmentText, stampMessage, tgaExtension, timeStamp } from "../src/server/extension.ts";
+import {
+	environmentText,
+	sandboxEnvironmentText,
+	stampMessage,
+	tgaExtension,
+	timeStamp,
+} from "../src/server/extension.ts";
 import { ExaConnection } from "../src/server/web/web-search.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
@@ -148,6 +154,16 @@ describe("系统提示片段的内容", () => {
 		expect(lines[1]).toContain("工作文件夹：/srv/tga/workspace/41。");
 		expect(lines[1]).toContain("不要读取 /srv/tga 里工作文件夹以外的文件");
 		expect(lines[2]).toContain("按 UTC 时区");
+	});
+
+	it("容器模式：写明这是 agent 自己的电脑、重建时保留什么，不写数据目录；工作文件夹是容器里的路径", () => {
+		expect(sandboxEnvironmentText({ workspace: "/workspace/41", timeZone: "Asia/Shanghai" })).toBe(
+			[
+				"系统：Linux。这是专门给你用的一台电脑（容器），你是 root，可以自己安装软件（apt、pip、npm 等）。这台电脑重建时，装过的软件和 /workspace 以外的文件都会清掉，/workspace 里的文件保留。",
+				"工作文件夹：/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。/workspace 下的其他文件夹是别的对话的工作文件夹，改动或删除它们之前，先问用户。",
+				"时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 Asia/Shanghai 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。",
+			].join("\n"),
+		);
 	});
 
 	it("片段拿不到 TGA 的执行环境时抛错，不返回空：这样 pi-durable 沿用已经显示的内容", () => {

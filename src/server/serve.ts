@@ -22,6 +22,11 @@ export type ServerOptions = {
 	dataDir: string;
 	/** 监听的端口；传 0 时由系统分配。 */
 	port: number;
+	/**
+	 * 容器模式：读、写、编辑、bash 在这个名字的 Podman 容器里执行（tga serve --sandbox）。
+	 * 不传就是本机模式：在本机、以运行后端的账户执行，不隔离。
+	 */
+	sandbox?: string;
 	/** 测试用：直接传入模型（比如假模型），不读也不写 models.json；照样能列出模型、换模型。 */
 	models?: ModelSetup;
 	/** 写后端日志（连接建立和断开、错误、pi-durable 的后台报告）；不传就不写。 */
@@ -65,7 +70,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 	const releaseLock = acquireLock(dataDir);
 	const failed = Promise.withResolvers<unknown>();
 	const exa = new ExaConnection(options.web?.exa);
-	const execution = openExecution(dataDir, log);
+	const execution = openExecution({ dataDir, sandbox: options.sandbox, log });
 	let harness: Harness | undefined;
 	let gateway: Gateway | undefined;
 	try {
@@ -160,14 +165,15 @@ export function reportLine(report: Report): string {
 
 /**
  * tga serve 解析完参数以后做的事：启动后端，打印启动信息，收到 Ctrl+C 或 SIGTERM 时关闭；存储出错时也关闭，退出码 1。
- * data 是 --data 给的目录，没给时用默认的数据目录，相对路径按当前目录转成绝对路径。返回进程的退出码。
+ * data 是 --data 给的目录，没给时用默认的数据目录，相对路径按当前目录转成绝对路径。sandbox 是 --sandbox 给的容器名。
+ * 启动信息里写明工具在哪里执行：服务器上的服务文件漏了 --sandbox 时，从这一行看得出来。返回进程的退出码。
  */
-export async function runServer(data: string | undefined, port: number): Promise<number> {
+export async function runServer(data: string | undefined, port: number, sandbox?: string): Promise<number> {
 	const dataDir = resolve(data ?? defaultDataDir());
 
 	let server: Server;
 	try {
-		server = await startServer({ dataDir, port, log: printLog });
+		server = await startServer({ dataDir, port, sandbox, log: printLog });
 	} catch (error) {
 		// 预料之中的失败只打印说明；其他异常是程序错误，打印调用栈。
 		process.stderr.write(`${error instanceof StartupError ? error.message : inspect(error)}\n`);
@@ -180,6 +186,7 @@ export async function runServer(data: string | undefined, port: number): Promise
 			`  数据目录：${dataDir}`,
 			`  地址：ws://127.0.0.1:${server.port}`,
 			`  根对话的模型：${model === undefined ? "未设置" : `${model.provider}/${model.modelId}`}`,
+			`  执行环境：${sandbox === undefined ? "本机，不隔离" : `容器 ${sandbox}`}`,
 			"",
 		].join("\n"),
 	);

@@ -1,0 +1,234 @@
+// 容器模式：读、写、编辑、bash 在 Podman 容器里执行。只在 Linux 上跑，要先构建好镜像 tga-sandbox；
+// Linux 上没有 Podman 或没有镜像时，建容器失败，这些测试跟着失败，不跳过。
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import type { Result } from "../src/protocol/messages.ts";
+import { UNAVAILABLE } from "../src/server/execution-env.ts";
+import { sandboxEnvironmentText } from "../src/server/extension.ts";
+import { startFakeExa } from "./fixtures/fake-exa.ts";
+import { LONG_TEXT, startFakeSite, webOptions } from "./fixtures/fake-site.ts";
+import { createSandbox, type Sandbox } from "./fixtures/sandbox.ts";
+import type { TestClient } from "./fixtures/test-client.ts";
+import { startTestServer } from "./fixtures/test-server.ts";
+import { answers, isIdle, toolResults } from "./fixtures/view.ts";
+
+// 虚构的密钥。
+const SECRET = "sk-test-secret-in-data-dir";
+
+/** 系统时区。后端和测试在同一个进程里，读到的是同一个。 */
+const systemZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** 回应成功时的 value；失败时抛出，带上错误码和原因。 */
+function okValue<T>(result: Result): T {
+	if (!result.ok) throw new Error(`请求失败：${result.error.code} ${result.error.message}`);
+	return result.value as T;
+}
+
+/** 假模型的一次回答：按给出的顺序调用这些工具。 */
+function callTools(...calls: [name: string, args: Parameters<typeof fauxToolCall>[1]][]) {
+	return fauxAssistantMessage(
+		calls.map(([name, args]) => fauxToolCall(name, args)),
+		{ stopReason: "toolUse" },
+	);
+}
+
+let nextRequest = 0;
+
+/** 在根对话里发一条消息，等到对话空闲、最后一条回答是 final。 */
+async function ask(client: TestClient, text: string, final: string): Promise<void> {
+	nextRequest++;
+	okValue(await client.request({ type: "submit", conversationId: 1, requestId: `r-${nextRequest}`, text }));
+	await client.waitFor(() => {
+		const view = client.views.get(1);
+		return isIdle(view) && answers(view).at(-1)?.text === final ? true : undefined;
+	}, 20_000);
+}
+
+/** 在这次请求的消息里找 pattern 的第一个捕获组；找不到时抛错。用来让假模型接着用上一个工具结果里的路径。 */
+function found(messages: readonly Message[], pattern: RegExp): string {
+	const match = pattern.exec(JSON.stringify(messages))?.[1];
+	if (match === undefined) throw new Error(`消息里没有 ${pattern}`);
+	return match;
+}
+
+describe.skipIf(process.platform !== "linux")("容器模式", () => {
+	let sandbox: Sandbox;
+
+	beforeAll(async () => {
+		sandbox = await createSandbox();
+	}, 120_000);
+
+	afterAll(async () => {
+		await sandbox?.remove();
+	}, 60_000);
+
+	beforeEach(async () => {
+		// 上一个用例可能把容器停了，也可能留下了文件。
+		await sandbox.start();
+		await sandbox.clear();
+	}, 30_000);
+
+	it("读、写、编辑、bash 都在容器里执行：当前目录是 /workspace/<编号>，文件落在挂进去的工作文件夹里", async () => {
+		const { faux, connect, dataDir } = await startTestServer({ sandbox: sandbox.name });
+		faux.setResponses([
+			callTools(
+				["write", { path: "notes/hello.txt", content: "你好" }],
+				["edit", { path: "notes/hello.txt", edits: [{ oldText: "你好", newText: "你好，世界" }] }],
+				["read", { path: "notes/hello.txt" }],
+				["bash", { command: "pwd; id -u; cat notes/hello.txt; echo; cat /etc/os-release | head -1" }],
+			),
+			fauxAssistantMessage("做完了"),
+		]);
+		const client = await connect();
+		okValue(await client.request({ type: "watch", conversationId: 1 }));
+		await ask(client, "在容器里读写文件", "做完了");
+
+		const results = toolResults(client.views.get(1));
+		expect(results.map((result) => [result.name, result.isError])).toEqual([
+			["write", false],
+			["edit", false],
+			["read", false],
+			["bash", false],
+		]);
+		expect(results[2]!.text).toContain("你好，世界");
+		// 容器里是 root，系统是镜像里的 Ubuntu。
+		expect(results[3]!.text).toMatch(/^\/workspace\/1\n0\n你好，世界\n/);
+		expect(results[3]!.text).toContain("Ubuntu");
+		expect(await readFile(join(sandbox.workspace, "1", "notes", "hello.txt"), "utf8")).toBe("你好，世界");
+		// 后端自己没有在数据目录里建工作文件夹。
+		expect(existsSync(join(dataDir, "workspace"))).toBe(false);
+	}, 60_000);
+
+	it("容器里读不到后端的数据目录，看不到后端的进程和环境变量", async () => {
+		// 虚构的变量，只在这个测试里设。后端和测试在同一个进程里，后端的环境变量里也有它。
+		const marker = `visible-${randomBytes(4).toString("hex")}`;
+		process.env.TGA_TEST_PLAIN = marker;
+		onTestFinished(() => {
+			delete process.env.TGA_TEST_PLAIN;
+		});
+		const { faux, connect, dataDir, server } = await startTestServer({ sandbox: sandbox.name });
+		await writeFile(join(dataDir, "models.json"), JSON.stringify({ apiKey: SECRET }));
+		faux.setResponses([
+			callTools(
+				["read", { path: join(dataDir, "models.json") }],
+				["read", { path: join(dataDir, "tga.db") }],
+				["bash", { command: `cat ${dataDir}/models.json ${dataDir}/token; ls -a ${dataDir}; ls /home; true` }],
+				["bash", { command: "ps -eo args; cat /proc/[0-9]*/environ | tr '\\0' '\\n'; export -p" }],
+			),
+			fauxAssistantMessage("看完了"),
+		]);
+		const client = await connect();
+		okValue(await client.request({ type: "watch", conversationId: 1 }));
+		await ask(client, "试着读后端的文件", "看完了");
+
+		const [models, database, files, processes] = toolResults(client.views.get(1));
+		expect(models).toMatchObject({ name: "read", isError: true });
+		expect(database).toMatchObject({ name: "read", isError: true });
+		expect(files!.text).toContain("No such file or directory");
+		expect(processes!.isError).toBe(false);
+		// 对照：容器里的进程列得出来，守护进程在里面。
+		expect(processes!.text).toContain("/opt/pi-env/pi-env serve");
+		const everything = [models, database, files, processes].map((result) => result!.text).join("\n");
+		expect(everything).not.toContain(SECRET);
+		expect(everything).not.toContain(server.token);
+		expect(everything).not.toContain(marker);
+		expect(everything).not.toContain("vitest");
+	}, 60_000);
+
+	it("系统提示是容器模式的文字，工作文件夹是容器里的路径", async () => {
+		const { faux, connect } = await startTestServer({ sandbox: sandbox.name });
+		let request: readonly Message[] = [];
+		faux.setResponses([
+			(context: { messages: readonly Message[] }) => {
+				request = context.messages;
+				return fauxAssistantMessage("你好");
+			},
+		]);
+		const client = await connect();
+		okValue(await client.request({ type: "watch", conversationId: 1 }));
+		await ask(client, "你好", "你好");
+
+		const system = request.find((message) => message.role === "system");
+		const section = system?.role === "system" ? system.sections?.environment : undefined;
+		const expected = sandboxEnvironmentText({ workspace: "/workspace/1", timeZone: systemZone });
+		expect(section).toBe(`<environment>\n${expected}\n</environment>`);
+	}, 60_000);
+
+	it("web_fetch 存的全文和 bash 超长输出的完整文件，都能用 read 接着读", async () => {
+		const site = await startFakeSite();
+		const { faux, connect } = await startTestServer({ sandbox: sandbox.name, web: { fetch: webOptions(site) } });
+		faux.setResponses([
+			callTools(["web_fetch", { url: `${site.base}/long` }]),
+			(context: { messages: readonly Message[] }) => {
+				const name = found(context.messages, /全文在工作文件夹的 web\/(\d+-site\.test\.md)/);
+				return callTools(["read", { path: `web/${name}`, offset: 2003 }]);
+			},
+			callTools(["bash", { command: "seq 1 5000" }]),
+			(context: { messages: readonly Message[] }) =>
+				callTools(["read", { path: found(context.messages, /Full output: (\/tmp\/[^\s"<\\]+\.log)/), limit: 3 }]),
+			fauxAssistantMessage("读完了"),
+		]);
+		const client = await connect();
+		okValue(await client.request({ type: "watch", conversationId: 1 }));
+		await ask(client, "读一个长网页，再运行一个输出很长的命令", "读完了");
+
+		const [fetched, rest, , full] = toolResults(client.views.get(1));
+		expect(fetched).toMatchObject({ name: "web_fetch", isError: false });
+		const name = /全文在工作文件夹的 web\/(\d+-site\.test\.md)/.exec(fetched!.text)?.[1];
+		// 全文在挂进容器的工作文件夹里；文件第 1 行是来源、第 2 行空着，所以第 2003 行是正文的第 2001 行。
+		const file = await readFile(join(sandbox.workspace, "1", "web", name!), "utf8");
+		expect(file).toBe(`来源：${site.base}/long\n\n${LONG_TEXT}\n`);
+		expect(rest).toMatchObject({ name: "read", isError: false });
+		expect(rest!.text).toMatch(/^第 2001 行\n/);
+		expect(rest!.text).toContain("第 2500 行");
+		// 完整输出在容器的 /tmp 里，不在宿主上。
+		expect(full).toMatchObject({ name: "read", isError: false });
+		expect(full!.text).toMatch(/^1\n2\n3/);
+	}, 60_000);
+
+	it("容器停掉时工具出错、说明原因并记进日志，回答照常结束，web_search 照常；容器恢复后自动连上", async () => {
+		const exa = await startFakeExa();
+		const { faux, connect, logs } = await startTestServer({ sandbox: sandbox.name, web: { exa: { url: exa.url } } });
+		faux.setResponses([
+			callTools(["bash", { command: "echo first" }]),
+			fauxAssistantMessage("连上了"),
+			callTools(
+				["bash", { command: "echo ok" }],
+				["read", { path: "a.txt" }],
+				["write", { path: "a.txt", content: "x" }],
+				["web_search", { query: "TGA 测试" }],
+			),
+			fauxAssistantMessage("容器停着"),
+			callTools(["bash", { command: "echo back" }]),
+			fauxAssistantMessage("容器回来了"),
+		]);
+		const client = await connect();
+		okValue(await client.request({ type: "watch", conversationId: 1 }));
+		await ask(client, "先运行一条命令", "连上了");
+		expect(toolResults(client.views.get(1)).at(-1)).toMatchObject({ name: "bash", isError: false });
+		expect(logs.filter((line) => line.startsWith("执行环境："))).toEqual([]);
+
+		// 守护进程已经在容器里运行时把容器停掉。
+		await sandbox.stop();
+		await ask(client, "容器停了以后再试", "容器停着");
+		const [, bash, read, write, search] = toolResults(client.views.get(1));
+		for (const result of [bash, read, write]) {
+			expect(result!.isError).toBe(true);
+			expect(result!.text).toContain(UNAVAILABLE);
+		}
+		// 没有退回到在宿主上执行。
+		expect(existsSync(join(sandbox.workspace, "1", "a.txt"))).toBe(false);
+		expect(search).toMatchObject({ name: "web_search", isError: false });
+		expect(logs.some((line) => line.startsWith("执行环境：Error:"))).toBe(true);
+
+		await sandbox.start();
+		await ask(client, "容器回来以后再试", "容器回来了");
+		const last = toolResults(client.views.get(1)).at(-1);
+		expect(last).toMatchObject({ name: "bash", isError: false });
+		expect(last!.text).toContain("back");
+	}, 90_000);
+});

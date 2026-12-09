@@ -1,5 +1,8 @@
 // 工具的执行环境：读、写、编辑、bash 都交给 pi-env 的守护进程执行，后端自己不替模型打开文件、不起命令。
-// 整个后端一条连接，所有对话共用。守护进程直接在本机启动，和后端同一个账户，不隔离。
+// 整个后端一条连接，所有对话共用。守护进程在哪里启动有两种：
+// - 本机模式：直接在本机启动，和后端同一个账户，不隔离。开发者的电脑上用；
+// - 容器模式（tga serve --sandbox <容器名>）：用 podman exec 在一个已经在运行的容器里启动。服务器上用。
+//   容器的创建、启动、资源上限和网络限制都不归后端管（deploy/sandbox/）。
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
@@ -17,6 +20,7 @@ import {
 	localDaemon,
 	RemoteError,
 	RemoteExecutionEnv,
+	type RemoteExecutionEnvOptions,
 	type RemoteInfo,
 	type Reply,
 	type RequestOptions,
@@ -34,6 +38,12 @@ const STDERR_MARK = "\nremote stderr:\n";
 
 /** 出错说明里的原因和日志里的每一行，最多留这么多个字符。 */
 const MAX_LINE = 200;
+
+/** 容器里守护进程的路径：创建容器时从 node_modules 只读挂进去的（deploy/sandbox/create.sh）。 */
+const SANDBOX_DAEMON = "/opt/pi-env/pi-env";
+
+/** 容器里放各个对话工作文件夹的目录：创建容器时挂进去的。 */
+const SANDBOX_WORKSPACE = "/workspace";
 
 /** 对话的工作文件夹：<数据目录>/workspace/<对话编号>。每次按编号算出来，不存进 tga.db。 */
 export function workspaceDir(dataDir: string, conversationId: ConversationId): string {
@@ -117,27 +127,31 @@ function logOutput(text: string, log: (line: string) => void): void {
 }
 
 /**
- * 一个对话的执行环境：pi-env 的 RemoteExecutionEnv，当前目录（cwd）是这个对话的工作文件夹。
- * 另外带着系统提示片段 environment 要写的东西，片段不用访问守护进程就能取到。
+ * 执行环境在哪里，系统提示片段 environment 按它写：
+ * - local：本机。platform 是所在的系统（process.platform 的写法）；工具读得到后端的数据目录 dataDir，片段里要写"不要读取"；
+ * - sandbox：容器。系统是 Linux，容器里看不到数据目录。
+ */
+export type Place =
+	| { readonly kind: "local"; readonly platform: NodeJS.Platform; readonly dataDir: string }
+	| { readonly kind: "sandbox" };
+
+/**
+ * 一个对话的执行环境：pi-env 的 RemoteExecutionEnv，当前目录（cwd）是这个对话的工作文件夹（执行环境里的路径）。
+ * 另外带着它在哪里（place），片段 environment 不用访问守护进程就能取到要写的东西。
  */
 export class WorkspaceEnv extends RemoteExecutionEnv {
-	/** 执行环境所在的系统，process.platform 的写法。 */
-	readonly platform: NodeJS.Platform;
-	/** 后端的数据目录。工具读得到它，所以片段里要写"不要读取"。 */
-	readonly dataDir: string;
+	readonly place: Place;
 
-	constructor(connection: Connection, dataDir: string, conversationId: ConversationId) {
-		// 写和编辑按执行环境的 id 加路径排队（pi-durable 自带），所有对话的 id 都一样。
-		super({ connection, id: "tga-local", cwd: workspaceDir(dataDir, conversationId) });
-		this.platform = process.platform;
-		this.dataDir = dataDir;
+	constructor(options: RemoteExecutionEnvOptions, place: Place) {
+		super(options);
+		this.place = place;
 	}
 
 	/**
 	 * 执行命令。和 pi-env 默认的做法有两处不同：
 	 * - 先确保工作文件夹存在：工作目录不存在时守护进程拒绝执行。连不上守护进程时，这一步就出错。
-	 * - 不继承守护进程的环境变量（和后端的一样），改传过滤后的副本，再加上调用方自己传的变量。
-	 *   调用方本来就不继承时原样交给父类。
+	 * - 本机模式下不继承守护进程的环境变量（和后端的一样），改传过滤后的副本，再加上调用方自己传的变量；
+	 *   调用方本来就不继承时原样交给父类。容器里的守护进程只有容器自己的环境变量，没有后端的，照常继承。
 	 */
 	override async exec(
 		command: string | readonly string[],
@@ -148,7 +162,7 @@ export class WorkspaceEnv extends RemoteExecutionEnv {
 		if (!made.ok) {
 			return err(new ExecutionError(made.error.code === "aborted" ? "aborted" : "unknown", made.error.message));
 		}
-		if (options?.inheritEnv === false) return super.exec(command, options, context);
+		if (this.place.kind === "sandbox" || options?.inheritEnv === false) return super.exec(command, options, context);
 		const env = { ...filterEnv(process.env), ...options?.env };
 		return super.exec(command, { ...options, env, inheritEnv: false }, context);
 	}
@@ -166,18 +180,43 @@ export type Execution = {
 	close(): void;
 };
 
+/** 建执行环境要的东西：数据目录；容器模式下的容器名（不给就是本机模式）；写后端日志的函数。 */
+export type ExecutionOptions = {
+	readonly dataDir: string;
+	readonly sandbox?: string;
+	readonly log: (line: string) => void;
+};
+
 /**
- * 建后端的执行环境，由 startServer() 调用一次。这里不启动守护进程：第一次用到工具时才启动；
- * 它退出了或者连接断了，下一次操作时重新启动（pi-env 自带）。log 是写后端日志的函数。
+ * 建后端的执行环境，由 startServer() 调用一次。这里不启动守护进程，也不检查容器在不在：第一次用到工具时才启动；
+ * 它退出了或者连接断了，下一次操作时重新启动（pi-env 自带）。所以容器不可用时后端照常启动、照常回复，
+ * 只是用到执行环境的工具出错；容器恢复以后下一次调用自动连上。出了错不退回到在本机执行。
+ * 写和编辑按执行环境的 id 加路径排队（pi-durable 自带），同一种模式下所有对话的 id 都一样。
  */
-export function openExecution(dataDir: string, log: (line: string) => void): Execution {
-	const connection = new EnvConnection({
+export function openExecution(options: ExecutionOptions): Execution {
+	const { dataDir, sandbox } = options;
+	const onLog = (text: string) => logOutput(text, options.log);
+	if (sandbox === undefined) {
 		// 写成函数：这个系统没有对应的守护进程时，是用到工具时出错，不是后端启动不了。
-		command: async () => [localDaemon()],
-		onLog: (text) => logOutput(text, log),
+		const connection = new EnvConnection({ command: async () => [localDaemon()], onLog });
+		const place: Place = { kind: "local", platform: process.platform, dataDir };
+		return {
+			env: ({ conversationId }) =>
+				new WorkspaceEnv({ connection, id: "tga-local", cwd: workspaceDir(dataDir, conversationId) }, place),
+			close: () => connection.close(),
+		};
+	}
+	// podman exec 不把后端的环境变量带进容器；--interactive 让标准输入通到容器里，pi-env 的协议就走在标准输入输出上。
+	const connection = new EnvConnection({
+		command: ["podman", "exec", "--interactive", sandbox, SANDBOX_DAEMON],
+		onLog,
 	});
 	return {
-		env: ({ conversationId }) => new WorkspaceEnv(connection, dataDir, conversationId),
+		env: ({ conversationId }) =>
+			new WorkspaceEnv(
+				{ connection, id: `tga-sandbox:${sandbox}`, cwd: `${SANDBOX_WORKSPACE}/${conversationId}` },
+				{ kind: "sandbox" },
+			),
 		close: () => connection.close(),
 	};
 }

@@ -141,7 +141,7 @@ describe("环境变量", () => {
 		});
 		// 直接用执行环境，不经过模型：pi 的 bash 默认不额外传变量，但别的调用方（比如 bash 的 prepare）可能会传。
 		const dataDir = await mkdtemp(join(tmpdir(), "tga-env-"));
-		const execution = openExecution(dataDir, () => {});
+		const execution = openExecution({ dataDir, log: () => {} });
 		onTestFinished(async () => {
 			execution.close();
 			await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });

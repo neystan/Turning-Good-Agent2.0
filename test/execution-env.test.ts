@@ -8,8 +8,10 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Connection, type RemoteInfo } from "@earendil-works/pi-env";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { type Execution, lostReason, openExecution } from "../src/server/execution-env.ts";
+import { type Execution, lostReason, openExecution, UNAVAILABLE } from "../src/server/execution-env.ts";
 import { killChild, spawnServer } from "./fixtures/child-server.ts";
+import { startFakeExa } from "./fixtures/fake-exa.ts";
+import { startFakeSite, webOptions } from "./fixtures/fake-site.ts";
 import { connect } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, isIdle, live, toolResults } from "./fixtures/view.ts";
@@ -18,7 +20,7 @@ import { answers, isIdle, live, toolResults } from "./fixtures/view.ts";
 async function openTestExecution(): Promise<{ execution: Execution; dataDir: string; logs: string[] }> {
 	const dataDir = await mkdtemp(join(tmpdir(), "tga-env-"));
 	const logs: string[] = [];
-	const execution = openExecution(dataDir, (line) => logs.push(line));
+	const execution = openExecution({ dataDir, log: (line) => logs.push(line) });
 	onTestFinished(async () => {
 		execution.close();
 		await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
@@ -92,14 +94,27 @@ describe("本机的执行环境", () => {
 		});
 		const { execution, dataDir } = await openTestExecution();
 		const env = execution.env({ conversationId: conversation(7) });
-		expect(env.platform).toBe(process.platform);
+		expect(env.place).toEqual({ kind: "local", platform: process.platform, dataDir });
 		expect(env.cwd).toBe(join(dataDir, "workspace", "7"));
-		expect(env.dataDir).toBe(dataDir);
 		// 每次都是新的对象，id 相同：写和编辑按 id 加路径排队。
 		const again = execution.env({ conversationId: conversation(7) });
 		expect(again).not.toBe(env);
 		expect(again.id).toBe(env.id);
 		for (const spy of requests) expect(spy).not.toHaveBeenCalled();
+		expect(existsSync(join(dataDir, "workspace"))).toBe(false);
+	});
+
+	it("容器模式的执行环境对象：工作文件夹是容器里的路径，id 带着容器名；建它时不访问容器", async () => {
+		const dataDir = await mkdtemp(join(tmpdir(), "tga-env-"));
+		const execution = openExecution({ dataDir, sandbox: "tga-test-box", log: () => {} });
+		onTestFinished(async () => {
+			execution.close();
+			await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
+		});
+		const env = execution.env({ conversationId: conversation(7) });
+		expect(env.place).toEqual({ kind: "sandbox" });
+		expect(env.cwd).toBe("/workspace/7");
+		expect(env.id).toBe("tga-sandbox:tga-test-box");
 		expect(existsSync(join(dataDir, "workspace"))).toBe(false);
 	});
 
@@ -163,6 +178,55 @@ describe("后端和执行环境", () => {
 		expect(alive(pid)).toBe(true);
 		await server.close();
 		await waitGone(pid);
+	}, 30_000);
+
+	it("容器不可用时：四个工具出错并说明原因，web_fetch 说明全文没能保存，web_search 和 edit_tga_md 照常，回答照常结束", async () => {
+		// 没有这个容器；没装 Podman 的系统上（比如 Windows）是 podman 启动不了。两种情况都算执行环境不可用。
+		const site = await startFakeSite();
+		const exa = await startFakeExa();
+		const { faux, connect, dataDir } = await startTestServer({
+			sandbox: "tga-test-no-such-container",
+			web: { fetch: webOptions(site), exa: { url: exa.url } },
+		});
+		const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) => fauxToolCall(name, args);
+		faux.setResponses([
+			fauxAssistantMessage(
+				[
+					call("bash", { command: "echo ok > made.txt" }),
+					call("read", { path: "a.txt" }),
+					call("write", { path: "a.txt", content: "x" }),
+					call("edit", { path: "a.txt", edits: [{ oldText: "x", newText: "y" }] }),
+					call("web_fetch", { url: `${site.base}/long` }),
+					call("web_search", { query: "TGA 测试" }),
+					call("edit_tga_md", { edits: [{ oldText: "", newText: "## 用户\n\n测试用户\n" }] }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("做完了"),
+		]);
+		const client = await connect();
+		await client.request({ type: "watch", conversationId: 1 });
+		await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "把工具都用一遍" });
+		await client.waitFor(() => {
+			const view = client.views.get(1);
+			return isIdle(view) && answers(view).at(-1)?.text === "做完了" ? true : undefined;
+		}, 20_000);
+
+		const results = toolResults(client.views.get(1));
+		expect(results.map((result) => [result.name, result.isError])).toEqual([
+			["bash", true],
+			["read", true],
+			["write", true],
+			["edit", true],
+			["web_fetch", false],
+			["web_search", false],
+			["edit_tga_md", false],
+		]);
+		for (const result of results.slice(0, 4)) expect(result.text).toContain(UNAVAILABLE);
+		expect(results[4]!.text).toContain(`全文没能保存：${UNAVAILABLE}`);
+		expect(await readFile(join(dataDir, "TGA.md"), "utf8")).toContain("测试用户");
+		// 没有退回到在本机执行：数据目录里没有建出工作文件夹。
+		expect(existsSync(join(dataDir, "workspace"))).toBe(false);
 	}, 30_000);
 
 	it("后端被强行结束后，正在执行的命令也被结束", async () => {

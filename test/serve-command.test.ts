@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { acquireLock } from "../src/server/data-dir.ts";
+import { sandboxProblem } from "../src/server/serve-command.ts";
 import { connect } from "./fixtures/test-client.ts";
 
 const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -208,7 +209,63 @@ describe("tga serve", () => {
 		expect(await help.exit).toBe(0);
 		expect(help.output.stdout).toContain("用法：tga serve");
 		expect(help.output.stdout).toContain("--data <目录>");
+		expect(help.output.stdout).toContain("--sandbox <容器名>");
 	}, 30_000);
+
+	it("启动信息写明工具在哪里执行：不带 --sandbox 是本机、不隔离", async () => {
+		await writeValidModels();
+		const serve = runServe(["--data", dataDir, "--port", "0"]);
+		await serve.waitForStdout(/根对话的模型：.*\n {2}执行环境：本机，不隔离\n/);
+	}, 30_000);
+
+	it.runIf(process.platform === "linux")(
+		"--sandbox：启动时不检查容器在不在，启动信息写明容器名",
+		async () => {
+			await writeValidModels();
+			const serve = runServe(["--data", dataDir, "--port", "0", "--sandbox", "tga-test-no-such-container"]);
+			await serve.waitForStdout(/根对话的模型：.*\n {2}执行环境：容器 tga-test-no-such-container\n/);
+			serve.pressCtrlC();
+			expect(await serve.exit).toBe(0);
+		},
+		30_000,
+	);
+
+	it.runIf(process.platform !== "linux")(
+		"--sandbox 在 Linux 以外的系统上：退出码 1，说明只支持 Linux",
+		async () => {
+			await writeValidModels();
+			const serve = runServe(["--data", dataDir, "--port", "0", "--sandbox", "tga-sandbox"]);
+			expect(await serve.exit).toBe(1);
+			expect(serve.output.stdout).toBe("");
+			expect(serve.output.stderr).toContain("--sandbox 只支持 Linux\n");
+			expect(serve.output.stderr).toContain("用法：tga serve");
+		},
+		30_000,
+	);
+
+	it.runIf(process.platform === "linux")(
+		"--sandbox 的容器名不合规：退出码 1，打印原因和用法",
+		async () => {
+			for (const name of ["-rm", "a b", "名字", ""]) {
+				const serve = runServe(["--data", dataDir, "--port", "0", `--sandbox=${name}`]);
+				expect(await serve.exit).toBe(1);
+				expect(serve.output.stderr).toContain("容器名只能由字母、数字、下划线、点和减号组成，开头是字母或数字\n");
+				expect(serve.output.stderr).toContain("用法：tga serve");
+			}
+		},
+		30_000,
+	);
+
+	it("--sandbox 能不能用：只认 Linux；容器名只能有字母、数字、下划线、点和减号，开头是字母或数字", () => {
+		for (const name of ["tga-sandbox", "a", "0box", "Tga_Sandbox.2"]) {
+			expect(sandboxProblem(name, "linux")).toBeUndefined();
+			expect(sandboxProblem(name, "win32")).toBe("--sandbox 只支持 Linux");
+			expect(sandboxProblem(name, "darwin")).toBe("--sandbox 只支持 Linux");
+		}
+		for (const name of ["", "-rm", ".hidden", "_x", "a b", "a/b", "a;b", "名字", "a\n"]) {
+			expect(sandboxProblem(name, "linux")).toMatch(/^容器名只能由/);
+		}
+	});
 
 	it("--help 和参数不对时先解析参数，不加载后端：不加载 serve.ts，也不加载任何依赖包", () => {
 		const node = ["--disable-warning=ExperimentalWarning", "--import", TRACE_IMPORTS];

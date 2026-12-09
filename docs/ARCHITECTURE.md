@@ -23,13 +23,15 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
       │  extension 里的 TGA.md：server/tga-md ⇄ <数据目录>/TGA.md（每次请求前读，edit_tga_md 改）
       ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env
       │     ⇅ 一条 pi-env 连接（守护进程的标准输入输出），所有对话共用
-      │  pi-env 的守护进程（和后端同一个账户）→ workspace/<编号>/、bash（Windows 上是 Git Bash）
+      │  pi-env 的守护进程 → 工作文件夹、bash（Windows 上是 Git Bash）
+      │     本机模式：直接在本机启动，和后端同一个账户，工作文件夹是 workspace/<编号>/
+      │     容器模式（--sandbox）：用 podman exec 在容器里启动，工作文件夹是容器里的 /workspace/<编号>/
       ↓
   tga.db（SQLite，所有对话）
 ```
 
 - 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、工具调用、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面，以及工具的执行环境、系统提示、时间标记、两个网页工具和 TGA.md。
-- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。执行环境由 `server/execution-env` 按对话建：读、写、编辑、bash 的文件读写和命令都交给 pi-env 的守护进程，后端自己不替模型打开文件、不起命令。片段 `environment` 的系统、工作文件夹和数据目录从执行环境对象上取，工作文件夹由守护进程建（B-2 第 2 步；现在守护进程在本机启动，换成容器在第 3 步）。
+- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。执行环境由 `server/execution-env` 按对话建：读、写、编辑、bash 的文件读写和命令都交给 pi-env 的守护进程，后端自己不替模型打开文件、不起命令。片段 `environment` 要写的东西从执行环境对象上取，工作文件夹由守护进程建。守护进程在本机启动（本机模式）还是在 Podman 容器里启动（容器模式，`tga serve --sandbox`），只在 `openExecution()` 里有分别；容器的创建、启动、资源上限和网络限制不归后端管（`deploy/sandbox/`）。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
 - CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
 - 模型配置由 `server/model-config` 持有：Harness 每次用到模型时向它取当前的 `Models`；列出模型、换模型前重新读取 models.json，读到写错的文件时保留上次读成功的那份；添加厂商时改写文件。每个对话用哪个模型记在它自己的 `pi.agent` 里，换模型就是改这个文档。
@@ -50,6 +52,7 @@ test/
 ├─ *.test.ts
 └─ fixtures/
 deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  README.md
+             sandbox/Containerfile  sandbox/create.sh
 .github/workflows/ci.yml
 ```
 
@@ -63,14 +66,14 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 **后端（server/）**
 
-- `serve-command.ts`：`serveCommand()` 是 `tga serve`：解析参数，参数没问题时才用动态 import 加载 `serve.ts`，交给 `runServer()`。它只用 Node 自带的模块，所以 `tga serve --help` 和参数出错时不加载后端（pi-durable、pi-mcp 等），马上就有输出。
+- `serve-command.ts`：`serveCommand()` 是 `tga serve`：解析参数，参数没问题时才用动态 import 加载 `serve.ts`，交给 `runServer()`。它只用 Node 自带的模块，所以 `tga serve --help` 和参数出错时不加载后端（pi-durable、pi-mcp 等），马上就有输出。`--sandbox` 由 `sandboxProblem()` 检查：不是 Linux、容器名不合规时给出原因。容器名会成为 `podman` 的一个参数，所以不能以减号开头；它导出给测试用，平台作为参数传入，哪个系统上都测得到两种情况。
 - `serve.ts`：
   - `startServer()` 按顺序启动后端，返回端口、Harness、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。数据目录用 0o700 建；拿到单实例锁以后先清理 models.json 和 TGA.md 残留的临时文件（`removeLeftoverTemps()`）。网关开始监听以后才调 `harness.resume()`；启动失败时按 `closer()` 的顺序释放已经拿到的网关、Harness、Exa 的连接、执行环境和锁。
   - 模型配置：读 models.json 启动时用 `fileModelConfig()`；测试直接传入假模型时用 `fixedModelConfig()`，不读也不写文件。建好的配置交给 Harness（取当前的 Models）和网关（请求处理）。
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
-  - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程），把它的 `env` 函数交给 `openHarness()`。
+  - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。`ServerOptions.sandbox` 是容器名，给了就是容器模式。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，关闭 Harness，断开 Exa 的连接，断开执行环境的连接，关闭所有连接，释放锁。
-  - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息，等 Ctrl+C 或存储出错，然后关闭。
+  - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息（最后一行写明工具在哪里执行），等 Ctrl+C 或存储出错，然后关闭。
   - `reportLine()` 把 pi-durable 的后台报告写成一行日志：种类，报告里有的任务、没有任务时的对话、扩展名、原因、重启次数、出错的宿主回调，最后是错误。导出给测试用。
 - `startup-error.ts`：`StartupError`，表示预料之中的启动失败，只打印说明。
 - `data-dir.ts`：
@@ -94,20 +97,27 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
   - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
 - `execution-env.ts`：工具的执行环境。
-  - `openExecution(dataDir, log)` 建后端的执行环境 `Execution`，`startServer()` 调用一次：
-    - 一条 pi-env 的连接，启动命令是 pi-env 包里本机平台的守护进程（`localDaemon()`）。命令写成函数，这个系统没有对应的守护进程时，是用到工具时出错，不是后端启动不了。pi-env 在第一次请求时才启动守护进程，断了以后下一次请求再启动。
+  - `openExecution({ dataDir, sandbox, log })` 建后端的执行环境 `Execution`，`startServer()` 调用一次。两种模式只在这里有分别：
+
+    | | 本机模式（不给 `sandbox`） | 容器模式（`sandbox` 是容器名） |
+    |---|---|---|
+    | 启动守护进程的命令 | pi-env 包里本机平台的守护进程（`localDaemon()`）。写成函数：这个系统没有对应的守护进程时，是用到工具时出错，不是后端启动不了 | `podman exec --interactive <容器名> /opt/pi-env/pi-env`。`podman exec` 不把后端的环境变量带进容器 |
+    | 执行环境的 `id` | `tga-local` | `tga-sandbox:<容器名>` |
+    | 工作文件夹（`cwd`） | `workspaceDir()`：`<数据目录>/workspace/<编号>` | `/workspace/<编号>`，容器里的路径 |
+    | `place` | `{ kind: "local", platform, dataDir }` | `{ kind: "sandbox" }` |
+
+    - pi-env 在第一次请求时才启动守护进程，断了以后下一次请求再启动。所以容器不可用时后端照常启动，容器恢复以后自动连上。
     - `env()` 是交给 Harness 的 `env` 函数：只新建一个 `WorkspaceEnv`，不做任何读写。
     - `close()` 断开连接。
-  - `workspaceDir()` 算出对话的工作文件夹 `<数据目录>/workspace/<编号>`。
-  - `WorkspaceEnv` 是 pi-env 的 `RemoteExecutionEnv` 的子类，当前目录是对话的工作文件夹，`id` 都是 `tga-local`。
-    - 带着 `platform`（`process.platform`）和 `dataDir`，给片段 `environment` 用。
-    - 只覆写 `exec()`：先让守护进程递归建好工作文件夹（工作目录不存在时守护进程拒绝执行）；再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上调用方传的变量，用 `inheritEnv: false` 交给父类；调用方本来就不继承时原样交给父类。守护进程自己的环境变量和后端的一样，所以不能让命令继承它。
+  - `WorkspaceEnv` 是 pi-env 的 `RemoteExecutionEnv` 的子类，当前目录是对话的工作文件夹。
+    - 带着 `place`（执行环境在哪里），片段 `environment` 按它写。
+    - 只覆写 `exec()`：先让守护进程递归建好工作文件夹（工作目录不存在时守护进程拒绝执行）。本机模式下再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上调用方传的变量，用 `inheritEnv: false` 交给父类；调用方本来就不继承时原样交给父类。本机的守护进程带着后端的全部环境变量，所以不能让命令继承它；容器里的守护进程只有容器自己的，照常继承。
   - `EnvConnection` 是 pi-env 的 `Connection` 的子类，只改出错说明：`info()`、`session()`、`request()` 抛出连接类的失败（`isConnectionLost()`）时，换成"执行环境不可用：<原因>"。执行环境的每个操作都经过这三个方法，所以读、写、编辑、bash 的说明一起变。`lostReason()` 从 pi-env 的说明里取出一行原因，导出给测试用；它认 pi-env 1.5.0 在启动命令的输出前面加的那一行 `remote stderr:`。
   - `logOutput()` 把 pi-env 交出的诊断输出逐行写进后端日志：去掉控制序列和控制字符，开头加"执行环境："，截到 200 个字符。
 - `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web)` 生成。建扩展时（后端启动时）读一次系统时区，片段和时间标记都用它。
   - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)` 和 `createEditTgaMdTool(dataDir)`，按这个顺序。CodingTools 先装，所以 `edit_tga_md` 排在整个工具清单的最后，pi-durable 对已有的对话只是加上它。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()`：`WEB_TOOLS` 里的工具（web_search、web_fetch）成功时，在 `output` 最前面单独加一段 `EXTERNAL_CONTENT_NOTICE`；出错的结果和其他工具的结果原样返回。
-  - 提示词片段 `tga_md` 和 `environment`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取系统、工作文件夹和数据目录，再由 `environmentText()` 加上时区拼出；拿不到 `WorkspaceEnv` 时抛错。
+  - 提示词片段 `tga_md` 和 `environment`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取工作文件夹和 `place`：本机模式由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出，容器模式由 `sandboxEnvironmentText()` 按工作文件夹和时区拼出；讲时间标记的那一句两种模式共用（`timeLine()`）。拿不到 `WorkspaceEnv` 时抛错。
   - `GenerationTask` 的 `beforeRequest` 钩子：`stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `Intl.DateTimeFormat` 的 `longOffset` 格式化，格式化器按时区缓存（每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍）。压缩摘要靠 pi-durable 固定的开头认出来（`SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。
   - `wrapTool` 改装 CodingTools 的写、编辑、bash，标成 `executionMode: "sequential"`。bash 的执行函数先用 `bashTimeout()` 补上默认超时、限制上限，再交给 pi 的 bash；说明里讲超时的那句换掉，参数用 pi-schema 照原样重建，只改 `timeout` 的说明。`wrapTool` 只按名字找工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
@@ -210,6 +220,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 这些文件不是 TypeScript，不在 npm 脚本的检查范围里。怎么装、怎么用见 `deploy/README.md`，行为见 SPEC 第 9 节。
 
+- `sandbox/Containerfile`：执行环境的镜像 `tga-sandbox`。Ubuntu 24.04，预装常用的命令行工具、Python 和 Node；守护进程不在镜像里。
+- `sandbox/create.sh <容器名> <工作文件夹>`：用这个镜像创建容器，只创建、不启动。部署和测试共用。工作文件夹挂成容器里的 `/workspace`；守护进程从脚本所在仓库的 `node_modules` 里按架构选出来，只读挂到 `/opt/pi-env`，版本总和后端装的 pi-env 一致；网络用 slirp4netns；容器的命令是 `sleep infinity`，等后端用 `podman exec` 来启动守护进程。不映射端口，不加权限，不传环境变量。
 - `tga.service`：后端的 systemd 服务。以 tga 账户运行 `/opt/tgagent/src/main.ts serve`，开机自启，出错退出时 5 秒后重启。没有加固选项，留给 B-2。
 - `backup.sh`：备份脚本，由 `tga-backup.service` 以 root 运行。读 `/etc/tga/backup.env`（要归 root、权限 600），以 tga 身份用 `VACUUM INTO` 生成 tga.db 的副本、打包，经管道用 age 加密，再用 gh 建一个 Release。配置里的变量不导出，令牌只交给 gh，以 tga 身份运行的命令继承不到。
 - `tga-backup.service`、`tga-backup.timer`：每周一 0 点备份一次，关机错过了开机补跑。服务设了 `PrivateTmp`，临时文件后端看不到；设了 `HOME=/root`：systemd 不给 root 的服务设 `HOME`，gh 要用它找配置目录。
@@ -290,8 +302,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 用 Node 24 直接运行 `.ts` 源码（擦除类型后执行），没有构建步骤。tsc 只做类型检查，打开了 `erasableSyntaxOnly`，导入时写 `.ts` 后缀。
 - Windows 上 bash 工具要用 Git Bash（Git for Windows）：pi-env 的守护进程照 pi-durable 的办法找（pi-env 的 README），先找 `Program Files\Git\bin\bash.exe`，再找 PATH 里的 bash。测试里的工具调用也用它。Git 不在 Program Files 时，装了 WSL 的电脑上 PATH 里先找到的可能是 `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`（WSL 的应用执行别名），命令就跑进了 WSL：`tools.test.ts` 里两个环境变量的用例会失败。在 Windows 设置的"应用执行别名"里关掉它。Linux 上用 `/bin/bash`。
 - Linux 上的检查：
-  - GitHub Actions（`.github/workflows/ci.yml`）：每次推送在 `ubuntu-24.04` 上 `npm ci`，再跑 check、lint、test；用到的 actions 按提交 SHA 固定版本。
-  - 本机用 WSL2 的 Ubuntu 24.04（和服务器同一个版本）排查 Linux 上才出现的问题：把工作区同步进去再跑，不在 `/mnt` 下直接跑。
+  - GitHub Actions（`.github/workflows/ci.yml`）：每次推送在 `ubuntu-24.04` 上 `npm ci`，用 Podman 构建镜像 `tga-sandbox`（容器模式的测试要用），再跑 check、lint、test；用到的 actions 按提交 SHA 固定版本。
+  - 本机用 WSL2 的 Ubuntu 24.04（和服务器同一个版本）排查 Linux 上才出现的问题：把工作区同步进去再跑，不在 `/mnt` 下直接跑。容器模式的测试要先装好 Podman（`apt install podman slirp4netns uidmap`），并以跑测试的账户构建一次镜像：`podman build -t tga-sandbox deploy/sandbox`；改了 Containerfile 要重新构建。
 - 脚本：
   - `npm run check`：tsc；
   - `npm run lint`：biome check；
@@ -309,7 +321,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 只用虚构数据，不读开发者的 models.json、密钥和 `~/.tgagent`。
 - 夹具（`test/fixtures/`）：
   - `faux-models.ts`：pi-ai 的假模型 `fauxProvider`，可以预设回答，设定吐字速度和上下文窗口。
-  - `test-server.ts`：在本进程里启动后端，测试结束时关闭后端、删除目录。`startTestServer()` 用假模型，可以传网页工具的测试参数（`web`），收集后端日志（`logs`）；`startFileServer()` 先在临时数据目录里写好 models.json，厂商用虚构的地址和密钥，不请求模型。
+  - `test-server.ts`：在本进程里启动后端，测试结束时关闭后端、删除目录。`startTestServer()` 用假模型，可以传网页工具的测试参数（`web`）和容器名（`sandbox`，给了就是容器模式），收集后端日志（`logs`）；`startFileServer()` 先在临时数据目录里写好 models.json，厂商用虚构的地址和密钥，不请求模型。
+  - `sandbox.ts`：建一个 Podman 容器给容器模式的测试用（见下面"容器模式"）。
   - `fake-site.ts`：本机的假网站，按路径返回各种情况（文章、只有脚本的页面、解析出来没有根元素的几种正文、很长的标题、各种字符集、Markdown、JSON、Atom、图片、PDF、404、410、403、重定向、超大、gzip 和不支持的压缩格式、很慢、很长），记下收到的每个请求；`/jina/` 开头的路径充当假 Jina，可以设成失败或晚回应。`webOptions()` 给出访问它的测试参数：地址规则只放行 127.0.0.1，DNS 解析把 `site.test` 解析到 127.0.0.1、`evil.test` 解析到 10.0.0.1。
   - `fake-exa.ts`：本机的最小 MCP 服务（streamable HTTP，回应用 JSON），处理 initialize、通知、`tools/call` 和 DELETE，记下每个请求；可以设成返回会话过期、429、协议错误、工具报错、空结果，断开连接，或者不回应；initialize 可以晚回应，也可以回一次指定的 HTTP 状态；之后的 initialized 通知可以一直不回应。
   - `test-client.ts`：协议测试用的 WebSocket 客户端，按请求编号配对回应，用 `applyImmutable` 维护本地视图。
@@ -325,6 +338,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 压缩：用 pi-durable 的默认设置触发。把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
   - 存储出错：测试进程另开一个连接，拿住 tga.db 的写锁。后端提交时等 5 秒（pi-durable 的默认值）拿不到锁，就会报错。
   - 启动失败时不接着做上次的工作：先在回答进行中正常关闭，留下没答完的回答，再在被占用的端口上启动。监听和 `resume()` 的先后只差几毫秒，看模型有没有被请求测不稳定，所以用 `vi.spyOn` 盯住 pi-durable 的 Harness 实现类原型上的 `resume()`（从 `server.harness` 取原型），启动失败时它没被调用。
+  - `--sandbox`：解析和报错在子进程里测，Linux 上测容器名不合规和启动信息里的容器名（启动时不检查容器，用一个不存在的名字就行），别的系统上测"只支持 Linux"；`sandboxProblem()` 另外直接测。
   - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录；`--config` 的相对路径用子进程的工作目录（`cwd`）测。起子进程的用例都显式设 30 秒超时：全量并发跑时，子进程启动比单独跑慢 1 到 3 倍，vitest 默认的 5 秒不够。
   - CLI 的配置文件：几次写回同时开始时，完成的顺序碰巧也对，分辨不出排没排队。所以 `config-saver-queue.test.ts` 用 `vi.mock` 换掉 `writeAtomically`，让第一次写入慢一些，检查后一次在前一次写完以后才开始；单独一个文件，不影响其他测试。`idle()` 用写回后立即读文件测。`runUi()` 退出前等写回（`await saver.idle()`）没有测：界面只能在真终端里运行，要测就得另加模拟终端的依赖（开发者 2026-12-09 同意不测）。
   - 连不上的原因：连一个没有监听的端口；简易 HTTP 服务对升级请求回 503，再改成接受连接后马上正常关闭，原因沿用 503 那次的；心跳超时沿用上面的做法；之后连上时原因被清除。
@@ -350,7 +364,14 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 守护进程被结束以后：进程没了，连接要过一小会儿才知道，这期间发出的操作会出错，所以反复执行命令直到成功，再看进程号换了。
     - 后端关闭以后守护进程不在了：经后端执行一条命令，从盯住的 `info()` 的返回值里取进程号。
     - 后端被强行结束：在子进程里启动后端（`child-server.ts` 的 `bash` 选项让假模型先执行一条命令），等命令有了输出再强行结束，之后标记文件没有出现。
-    - 出错说明里的原因（`lostReason()`）用构造好的说明测。真的启动不了时的说明，在容器模式的测试里测（第 3 步）。
+    - 出错说明里的原因（`lostReason()`）用构造好的说明测。
+    - 容器不可用：后端用一个不存在的容器名启动。有 Podman 的系统上是"没有这个容器"，没有 Podman 的系统上（比如 Windows）是 podman 启动不了，两种都算执行环境不可用，所以这一条在哪个系统上都跑。假模型在一轮里把七个工具都调用一遍，看哪些出错、哪些照常，本机没有建出工作文件夹。
+  - 容器模式（`sandbox.test.ts`）：只在 Linux 上跑；没有 Podman 或没有构建镜像时，建容器失败，测试跟着失败，不跳过。
+    - 夹具 `fixtures/sandbox.ts` 用 `deploy/sandbox/create.sh` 建一个名字随机的容器并启动，工作文件夹指向临时目录；整个测试文件共用这一个容器，每个用例开始前确保它在运行、清空工作文件夹，全部跑完后删掉。容器里的 root 对应跑测试的账户，所以里面建的文件测试进程读得到、删得掉。
+    - 每个用例各起一个后端（`startTestServer({ sandbox })`），数据目录和容器的工作文件夹是两个不同的临时目录。
+    - 隔离：往后端的数据目录里放一个带虚构密钥的 models.json，给后端进程设一个带随机值的环境变量，让假模型用 read 和 bash 去读它们、列进程、列环境变量，结果里都没有这些内容；对照是进程列表里有守护进程。
+    - 接着读：假模型的回答写成函数，从上一个工具结果里取出全文文件名、完整输出的路径，再用 read 去读。
+    - 容器停掉再启动：先执行一条命令让守护进程连上，再 `podman stop`，这时工具出错、web_search 照常、日志里有 Podman 的报错；`podman start` 以后下一条命令成功。
   - 环境变量：测试进程里临时设几个虚构的变量，bash 用内置的 `export -p` 列出变量。不用 `env`：PATH 里可能有同名的脚本挡住它（比如 uv 放在 `~/.local/bin` 里的 env）。
   - 执行顺序：同一轮里先让 bash 慢慢写文件（`sleep 1`）、再读它，同时执行的话读会找不到文件。先写再用 bash 读测不出来：写文件比启动 bash 快得多。另外检查装好以后各工具的顺序、`executionMode` 和 `replay`：后端重启后重新执行由 pi-durable 负责，测试只检查网页工具声明了可以重跑，不真的在调用中途重启后端。
   - 超时和中止：命令过 2 秒会写一个标记文件；超时（1 秒）或中止以后再等 2.5 秒，标记文件没有出现，说明命令被结束了，不只是回答停了。中止前先等输出里出现 started，确保命令真的在运行。
