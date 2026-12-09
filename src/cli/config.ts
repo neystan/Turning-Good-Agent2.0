@@ -68,7 +68,7 @@ export async function loadCliConfig(path: string): Promise<ReadyConfig> {
 
 /**
  * 把当前对话写回配置文件：先重新读一次文件，只换掉 currentConversation，其他字段用文件里现在的，
- * 所以 CLI 开着时手工改的 server、token 不会被改回去。文件不见了或写错了时不写，抛出一句简短的原因。
+ * 所以 CLI 开着时手工改的 server、token 不会被改回去。文件不见了、读不了或写错了时不写，抛出一句简短的原因。
  */
 export async function saveCurrentConversation(path: string, conversationId: number): Promise<void> {
 	let config: CliConfig | undefined;
@@ -103,14 +103,18 @@ export function conversationSaver(path: string): ConversationSaver {
 	};
 }
 
-/** 读取并校验配置文件；文件不存在时返回 undefined。 */
+/**
+ * 读取并校验配置文件；文件不存在时返回 undefined。其他原因读不了（比如路径是个文件夹）也是配置问题，
+ * 和 models.json 一样只给错误代号：--config 的路径是开发者自己给的，写错了不该打印调用栈。
+ */
 async function readConfig(path: string): Promise<CliConfig | undefined> {
 	let text: string;
 	try {
 		text = await readFile(path, "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		throw error;
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return undefined;
+		throw configError(path, [`读不了这个文件（${code ?? "原因不明"}）`]);
 	}
 	let value: unknown;
 	try {

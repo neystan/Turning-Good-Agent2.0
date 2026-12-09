@@ -79,6 +79,21 @@ describe("tga cli", () => {
 		expect(stderr).not.toContain(TOKEN);
 	}, 30_000);
 
+	it.each([
+		["--config 指向文件夹", ["--config", "."]],
+		["--config 是空路径，按当前目录算", ["--config", ""]],
+	])(
+		"配置文件读不了（%s）：只打印说明，没有调用栈，退出码 1",
+		(_name, args) => {
+			const { status, stderr } = runCli(args, home);
+			expect(status).toBe(1);
+			expect(stderr).toContain(`配置文件有问题：${home}`);
+			expect(stderr).toContain("读不了这个文件（EISDIR）");
+			expect(stderr).not.toMatch(/\n\s+at /);
+		},
+		30_000,
+	);
+
 	it("配置文件不存在：用默认值新建，说明令牌要自己填；本机后端的令牌不会被复制进来，退出码 1", async () => {
 		await put(".tgagent/server/token", `${TOKEN}\n`);
 		const { status, stderr } = runCli();

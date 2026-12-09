@@ -125,6 +125,14 @@ describe("loadCliConfig", () => {
 		expect(message).toContain("/server：类型不对");
 		expect(message).not.toContain(CONFIG_TOKEN);
 	});
+
+	it("读不了（比如路径是个文件夹）：只给错误代号，附上文件路径和正确写法", async () => {
+		await mkdir(configPath, { recursive: true });
+		const { message } = await loadError();
+		expect(message).toContain(`配置文件有问题：${configPath}`);
+		expect(message).toContain("  读不了这个文件（EISDIR）");
+		expect(message).toContain("正确的写法：");
+	});
 });
 
 describe("saveCurrentConversation", () => {
@@ -159,6 +167,12 @@ describe("saveCurrentConversation", () => {
 		await putConfig(broken);
 		await expect(saveCurrentConversation(configPath, 41)).rejects.toThrow(`${configPath} 有问题`);
 		expect(await readFile(configPath, "utf8")).toBe(broken);
+	});
+
+	it("读不了（比如路径是个文件夹）：不写，和写错了一样说有问题", async () => {
+		await mkdir(configPath, { recursive: true });
+		await expect(saveCurrentConversation(configPath, 41)).rejects.toThrow(`${configPath} 有问题`);
+		expect((await stat(configPath)).isDirectory()).toBe(true);
 	});
 
 	it("文件不见了：不写，说明找不到", async () => {
