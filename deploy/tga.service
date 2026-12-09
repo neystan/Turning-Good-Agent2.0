@@ -20,5 +20,30 @@ ExecStart=/bin/sh -c 'XDG_RUNTIME_DIR=/run/user/$$(id -u) exec /usr/bin/node --d
 Restart=on-failure
 RestartSec=5
 
+# 加固：防的是后端自己出问题的情况（比如处理网页内容的代码被利用）。工具本来就在容器里执行，不靠这些隔离。
+# 后端用 podman exec 在容器里起的进程，会继承这里靠系统调用过滤实现的限制，所以只加两类选项：不会被继承的，
+# 和继承了也只拦容器里本来就做不了的事的。会连带改变容器里行为的不加：RestrictSUIDSGID（容器里装不了带特权位的软件包）、
+# LockPersonality（用不了 linux32）、SystemCallArchitectures（跑不了 32 位程序）、OOMScoreAdjust（容器里的命令会和后端
+# 一样不容易被结束）。逐项试的结果见 docs/SPEC.md 9.1。
+
+# 后端和它起的进程不能靠带特权位的程序提权。容器里的进程也继承这一条：容器里的普通用户用不了 sudo，root 不受影响。
+# 有了它，后端也建不了 Podman 的命名空间：容器还没启动时后端先调用 Podman，只会出错，不会把 Podman 的状态弄乱。
+NoNewPrivileges=yes
+# 整个文件系统对后端只读，只有数据目录可写；/tmp 和 /dev 是它自己的。
+ProtectSystem=strict
+ReadWritePaths=/home/tga/.tgagent/server
+PrivateTmp=yes
+PrivateDevices=yes
+# 内核参数、内核模块、内核日志、cgroup、系统时钟、主机名：都不能改。
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+# 不留任何特权。
+CapabilityBoundingSet=
+
 [Install]
 WantedBy=multi-user.target

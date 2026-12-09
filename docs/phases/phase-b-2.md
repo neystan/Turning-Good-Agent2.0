@@ -245,7 +245,7 @@
   - 容器要挂的路径在映像里，映像没挂上时这个路径不存在，`podman start` 自己就失败；
   - `user@<编号>.service` 用 `RequiresMountsFor=` 等这两处挂载（写在 `user-limits.conf` 里）：带 `nofail` 的挂载开机时不保证排在别的服务前面，加了以后顺序是确定的；挂不上时 tga 的用户级 systemd 不启动；
   - 容器的服务启动前检查 `/home/tga/.tgagent/server/workspace` 是挂载点（`AssertPathIsMountPoint=`），不是就不启动：免得容器照常写，备份从那个入口读到的却是空的。
-- 映像挂不上时（WSL2 里把映像文件改名后重启试过）：系统照常开机，后端照常回复，工具的出错说明是"执行环境不可用：…permission denied"（Podman 建不了它的存储目录）；把映像挂回来，再 `systemctl start user@<编号>`，容器跟着起来。写进部署说明 9.5。
+- 映像挂不上时（WSL2 里把映像文件改名后重启试过）：系统照常开机，后端照常回复，工具的出错说明是"执行环境不可用：…mkdir /var/lib/tga-sandbox/storage: permission denied"（Podman 建不了它的存储目录；第 5 步加固以后末尾是 read-only file system）；把映像挂回来，再 `systemctl start user@<编号>`，容器跟着起来。写进部署说明 9.5。
 - 写满时（原型里用 2 GiB 的映像试过）：
   - 容器里写文件报"磁盘已满"，系统盘、tga.db 和后端不受影响。
   - 工具还能用，可以让 agent 删文件；重建容器也能腾出它的可写层。
@@ -360,6 +360,41 @@ AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 P
 
 加固防的是后端自己出问题的情况，是多一层保险；工具已经在容器里，不靠它隔离。
 
+### 9.1 第 5 步的结果
+
+2026-12-09。先在 WSL2 里逐项试，再装到服务器上。
+
+试的办法：每个选项单独加上，重启后端，让它经容器执行一段检查脚本，看三件事：后端起不起得来；工具（`podman exec`）能不能用；容器里的行为和不加时比有没有变。检查脚本打印进程的 `NoNewPrivs`、系统调用过滤规则的条数、权能上限和 `oom_score_adj`，再试设 suid 和 sgid 位、`linux32`、跑一个 32 位程序、新建用户命名空间、普通用户 sudo、root 换成别的用户。
+
+原来担心的没有发生：没有一项妨碍 `podman exec`，包括 `ProtectControlGroups` 和 `NoNewPrivileges`。原因是 rootless Podman 的每条命令一开始就进入它已有的那套命名空间（由一个常驻的小进程留着，Podman 叫它暂停进程），之后的读写都在那里面，后端这边的只读文件系统、私有 `/tmp` 管不到它；往容器的 cgroup 里放进程是 tga 的用户级 systemd 和 crun 做的。
+
+原来没想到的：后端经 `podman exec` 起的进程是后端的子孙进程，`NoNewPrivileges`、系统调用过滤和 `oom_score_adj` 会被容器里的命令继承。所以取舍的标准改成"会不会连带改变容器里的行为"。
+
+| 选项 | 后端和工具 | 容器里的变化 | 结论 |
+|---|---|---|---|
+| `NoNewPrivileges` | 正常 | 普通用户用不了 sudo；root 不受影响 | 加。对后端最有用的一项，容器里的代价小 |
+| `ProtectSystem=strict` 加 `ReadWritePaths` | 正常 | 没有 | 加。可写的只有数据目录 |
+| `PrivateTmp`、`ProtectControlGroups` | 正常 | 没有 | 加 |
+| `PrivateDevices`、`ProtectKernelTunables`、`ProtectKernelModules`、`ProtectKernelLogs`、`ProtectClock`、`ProtectHostname`、`RestrictRealtime` | 正常 | 多了几条继承来的过滤规则，拦的都是容器里本来就做不了的事，试过的行为都没变 | 加 |
+| 空的 `CapabilityBoundingSet` | 正常 | 没有：容器里的权能上限不变 | 加 |
+| `RestrictSUIDSGID` | 正常 | 设不了 suid、sgid 位 | 不加：带这种文件的软件包装不上 |
+| `LockPersonality` | 正常 | `linux32` 报 Operation not permitted | 不加 |
+| `SystemCallArchitectures=native` | 正常 | 32 位程序被内核结束（Bad system call） | 不加 |
+| `OOMScoreAdjust=-500` | 正常 | 容器里的命令也成了 -500 | 不加：和想要的正相反。不调时后端是 0，容器的 1 号进程是 200，容器里的命令是 0；容器有 2 GiB 的内存上限，轮不到靠它排先后 |
+
+加了的 12 项合在一起：
+
+- `systemd-analyze security tga`：9.2（UNSAFE）降到 4.7（OK），WSL2 和服务器一样。
+- 后端进程：`NoNewPrivs` 是 1，权能上限是空的，根文件系统只读，数据目录可写，`/tmp` 是自己的。写 TGA.md（`edit_tga_md`）正常（WSL2 里试的；服务器上没有动开发者的 TGA.md，同一个目录里的 tga.db 一直在写）。
+- 容器里：和加固前逐项比，只有"普通用户 sudo"从行变成不行；装带 suid 位的软件包（重装 passwd）、`linux32`、32 位程序、新建用户命名空间都照常。
+- 后端建不了 Podman 的命名空间了（`newuidmap` 带特权位），只能进已有的。实测了三种情况：
+  - 暂停进程不在、容器也停着：后端调用 Podman 出错，没有留下新的进程；随后启动容器的服务，工具恢复。不加固时这种情况下后端会自己建一套，没有害处，但不如现在干净。
+  - 暂停进程在、容器停着：出错说明是"can only create exec sessions on running containers"，和加固前一样。
+  - 容器运行着、单把暂停进程结束掉：后端新起的 `podman exec` 进不去，出错说明是 `newuidmap` 那一句；重启容器的服务后恢复。可见 Podman 是靠暂停进程进去的，不是从容器那边进。正常情况下暂停进程不会自己退出。
+- 表现上的变化：开机后暂停进程是容器的服务建的，和它在同一个 cgroup 里，服务一停它也被结束。所以加固以后，容器的服务停着时出错说明多半是 `newuidmap` 那一句。部署说明 9.6 列了各种出错说明对应的情况和处理办法。
+
+服务器上加固以后重新试过的（第 14 节第 10 条）：隔离（看不到数据目录的文件，read 报找不到）；写、编辑、读、bash；web_search 和 web_fetch；容器里耗内存时后端照常回复（峰值 2048 MB）；重启容器后装的软件还在；停掉容器时出错、启动后恢复；回答进行中强行结束后端，2 秒后容器里它起的命令没了，后端自己重启；AppArmor 没有拒绝记录。服务器只重启过第 4 步那一次，加固以后的开机先后是这样验证的：停掉后端和 tga 的用户级 systemd（运行目录随之消失），先启动后端，这时工具出错；再启动 tga 的用户级 systemd，容器跟着起来，没有重启过的后端看得到后来挂上的运行目录，工具恢复。WSL2 里加固以后真的重启过一次，结果相同。
+
 ## 10. 备份和恢复
 
 - 备份的内容和脚本不变：工作文件夹的路径没变。不备份容器的可写层，装的软件不进备份。
@@ -383,6 +418,7 @@ AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 P
 | 网络限制只看 IP | 只挡直接连到那些网段的连接。服务器上的代理按域名转发，解析到内网地址的域名挡不挡得住要看代理的规则；部署时试过的几种写法都没连上（7.6） |
 | 代理网卡的地址 | 198.18.0.0/15 不挡。服务器上代理的虚拟网卡在这一段，容器经它连得到服务器上监听所有地址的服务，现在是 sshd 和代理自己的两个端口（7.6） |
 | 容器里没有 ping | 发不了 ICMP，查网络用 curl（7.2） |
+| 容器里的普通用户用不了 sudo | `tga.service` 的 `NoNewPrivileges` 被容器里经后端执行的命令继承（9.1）。root 不受影响 |
 | 内存 | 容器最多 2 GiB，系统和后端剩约 1.4 GiB，没有交换分区。B-4 加浏览器时再评估 |
 | 本机模式不隔离 | 开发者的电脑上、不带 `--sandbox` 时，工具以运行后端的账户执行，和阶段 A 一样 |
 | 忘了带 `--sandbox` | 服务器上的服务文件漏了这个选项时，工具不隔离；启动信息和常用检查表里看得出来 |
@@ -421,7 +457,7 @@ AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 P
 | 2（已完成） | 后端改用 pi-env（本机模式）：加依赖，重写执行环境，片段改从执行环境取，关闭时断开连接 | 第 14 节第 1、2 条 | Windows、WSL2、GitHub Actions 上测试都通过；工具的行为和现在一样（工作文件夹什么时候建除外，见第 12 节）。另外实测到：后端被强行结束时，本机模式下正在执行的命令也被结束（Windows、Linux） |
 | 3（已完成） | 容器模式：`--sandbox`，容器里的路径和新的系统提示，Containerfile，`create.sh`，容器模式的测试，CI 里构建镜像 | 第 14 节第 3、4 条 | WSL2 和 GitHub Actions 上容器模式的测试通过 |
 | 4（已完成） | 部署：`tga-sandbox.service`、`user-limits.conf`、磁盘映像、`deploy/README.md`；先在 WSL2 里照着装一遍（包括恢复步骤），再在服务器上装 | 第 14 节第 5 至 9 条 | 服务器上工具在容器里执行，完成标准里服务器上的各条都符合。结果见 13.1 |
-| 5 | 加固：`tga.service` 的加固选项和内存不足时的先后 | 第 14 节第 10 条 | 服务器上加固以后功能都正常 |
+| 5（已完成） | 加固：`tga.service` 的加固选项和内存不足时的先后 | 第 14 节第 10 条 | 服务器上加固以后功能都正常。结果见 9.1：加了 12 项，3 项和内存不足时的先后没加 |
 | 6 | 收尾：规格、架构说明、STATUS；改错检查；本文和 `phase-b-2.html` 移到 `docs/phases/done/` | 第 14 节全部 | 第 14 节全部满足 |
 
 ### 13.1 第 4 步的结果

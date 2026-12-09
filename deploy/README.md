@@ -88,6 +88,8 @@
 
    服务开机自启。存储出错或进程被强行结束时，5 秒后自动重启；models.json 写坏了也会每 5 秒重启一次，日志里一直是同一条错误，改好就起来。
 
+   服务文件里带着一组加固选项：后端只能写数据目录，其余的文件系统对它只读，不能提权，碰不了内核参数和设备。数据目录要先建好（第 5 步），不然服务启动不了，日志里是 `Failed to set up mount namespacing`。
+
 ## 3. 更新
 
 ```bash
@@ -168,6 +170,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 | 容器的上限和网络限制 | `systemctl show user@$(id -u tga) -p MemoryMax -p TasksMax -p CPUQuotaPerSecUSec -p IPAddressDeny` | 2147483648、1024、1.5s 和七个网段 |
 | 工作文件夹在磁盘映像上 | `findmnt /home/tga/.tgagent/server/workspace` | 来源是 `/dev/loop…[/workspace]` |
 | 磁盘映像用了多少 | `df -h /var/lib/tga-sandbox` | 没满；快满了照 9.4 清理 |
+| 后端的加固 | `systemd-analyze security tga \| tail -1` | `4.7 OK` 上下；9 以上是服务文件里的加固选项没装上 |
 | 密码登录已关 | `sudo sshd -T \| grep -i passwordauthentication` | `passwordauthentication no` |
 | 后端只听本机 | `sudo ss -ltnp \| grep 7420` | `127.0.0.1:7420` |
 | 数据目录的权限 | `sudo stat -c '%a %U %n' /home/tga/.tgagent/server /home/tga/.tgagent/server/models.json` | `700 tga`、`600 tga` |
@@ -311,6 +314,7 @@ tar -xf tga-backup.tar
 读、写、编辑、bash 四个工具不在服务器上直接执行，在一个 Podman 容器里执行。这个容器是 agent 自己的电脑：
 
 - 它在里面是 root，可以装软件；看不到 models.json、tga.db、令牌和 TGA.md，也看不到后端进程。
+- 有一处和普通的电脑不一样：agent 在容器里另建的普通用户用不了 sudo（`tga.service` 的加固选项连带的，root 不受影响）。你自己照 9.2 进去时没有这个限制。
 - 容器里的 root 对应服务器上的 tga 账户，不是服务器的 root（rootless Podman）。
 - 各个对话的工作文件夹挂在容器的 `/workspace`，是唯一挂进去的可写目录。
 - 容器和工作文件夹都放在一个 20 GiB 的磁盘映像上，写满了也不影响系统盘和后端。
@@ -482,3 +486,19 @@ sudo journalctl -b -u 'var-lib-tga\x2dsandbox.mount'   # 挂不上的原因
 sudo mount /var/lib/tga-sandbox && sudo mount /home/tga/.tgagent/server/workspace
 sudo systemctl start user@$(id -u tga)
 ```
+
+### 9.6 工具报"执行环境不可用"时
+
+读、写、编辑、bash 的出错说明是"执行环境不可用：<原因>"，<原因>是 Podman 的原话，后端日志里也有一行 `执行环境：…`。常见的几种：
+
+| <原因>里有 | 情况 | 怎么办 |
+|---|---|---|
+| `cannot set up namespace using "/usr/bin/newuidmap"` | 容器的服务停着，或者 Podman 留着命名空间的那个进程没了。这句话前面建议运行 `podman system migrate`，不用照做 | `sudo systemctl --user -M tga@ status tga-sandbox` 看一眼，再 `sudo systemctl --user -M tga@ restart tga-sandbox` |
+| `can only create exec sessions on running containers` | 容器没在运行 | 同上 |
+| `default OCI runtime "crun" not found` | tga 的用户级 systemd 没在运行（刚开机的头几秒也会这样） | `systemctl status user@$(id -u tga)`；起不来多半是映像没挂上，见 9.5 |
+| `mkdir /var/lib/tga-sandbox/storage: read-only file system` | 磁盘映像没挂上 | 9.5 |
+| `no container with name or ID "tga-sandbox"` | 容器被删了 | 照 9.3 的后两条命令重新创建、启动 |
+| `database or disk is full` | 磁盘映像写满了 | 9.4 |
+| `/opt/pi-env/pi-env` not found in $PATH | 更新代码后只重启了后端，没有重启容器 | `sudo systemctl --user -M tga@ restart tga-sandbox` |
+
+容器恢复以后，下一次工具调用自动连上，不用重启后端。

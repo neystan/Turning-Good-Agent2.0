@@ -851,6 +851,7 @@ type Push =
 | 容器的磁盘 | 固定 20 GiB 的映像，从系统盘划走，用不完也占着，要扩大得手工操作。写满时系统盘和后端不受影响，工具还能用，agent 自己能删文件；写到一个字节都不剩时，容器一旦停下就启动不了，要开发者 SSH 上去删文件（deploy/README.md 9.4） |
 | 容器的网络限制 | 只按连接的目标地址挡（9.1）。服务器上的代理按域名转发：部署时实测，发往别的地址、`Host` 里写着某个域名的请求，被送到了那个域名。所以解析到内网地址的域名挡不挡得住，要看代理的规则：用解析到元数据服务的域名试了几种写法，都没连上；代理的规则变了，结果可能不同。另外，容器经代理虚拟网卡的地址（在 198.18.0.0/15 里，这一段不挡，和 web_fetch 一致）连得到服务器上监听所有地址的服务，现在是 sshd（本来就对公网开放，只认密钥）和代理自己的两个端口（试过，当不了跳板）。往外发数据不挡，留给 B-3 |
 | 容器里没有 ping | 容器没有发原始数据包的权限，查网络通不通用 curl |
+| 容器里的普通用户用不了 sudo | `tga.service` 的 `NoNewPrivileges` 被容器里经后端执行的命令继承：agent 另建的普通用户靠 sudo、su 变不回 root，报"no new privileges"。root 不受影响。个别不肯以 root 运行、又要 sudo 的安装脚本会受影响（9.1） |
 | 更新要重启容器 | 更新代码后容器也要重启（9.1），agent 在里面运行着的进程会被结束 |
 | 服务文件漏了 `--sandbox` | 工具就在服务器上直接执行，不隔离。后端的启动信息和常用检查表里看得出来（deploy/README.md 第 6 节） |
 | 服务器在中国内地 | Claude、GPT、Gemini 的 API 用不了；访问境外网站靠开发者在系统层面配的网络，网络出问题时 Exa、Jina、部分网站和备份上传都会失败，国内的模型不受影响。容器里的 apt、pip、curl 走的也是这套网络；构建容器的镜像要访问 docker.io |
@@ -941,6 +942,11 @@ type Push =
   - 上限：加在 `user@<tga 的用户编号>.service`（tga 的用户级 systemd 这个服务）上，容器、容器的网络进程、后端用 `podman exec` 启动的守护进程和它起的命令都在它名下。内存 2 GiB、不用交换分区、CPU 1.5 核、进程 1024 个。这个服务归 root 的 systemd 管，tga 和容器里的 root 都改不了。后端自己不在这个范围里。
   - 网络：容器用 slirp4netns 联网，有自己的回环地址，连不到服务器的 127.0.0.1。同一个服务上另加地址限制：发往 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、100.64.0.0/10（阿里云的元数据服务 100.100.100.200 在这一段）、169.254.0.0/16、fc00::/7、fe80::/10 的连接一律挡住，只放行容器域名解析用的 10.0.2.3；其余放行，不做域名白名单。限度见第 8 节"容器的网络限制"。
   - 后端和容器谁先启动不固定：后端第一次用到工具时才连容器，连不上时工具出错，下一次再连（3.10）。
+- `tga.service` 的加固：防的是后端自己出问题的情况（比如处理网页内容的代码被利用），是多一层保险；工具已经在容器里，不靠它隔离。
+  - 加了的：`NoNewPrivileges`（不能靠带特权位的程序提权）、`ProtectSystem=strict` 加 `ReadWritePaths=/home/tga/.tgagent/server`（整个文件系统只读，只有数据目录可写）、`PrivateTmp`、`PrivateDevices`、`ProtectKernelTunables`、`ProtectKernelModules`、`ProtectKernelLogs`、`ProtectControlGroups`、`ProtectClock`、`ProtectHostname`、`RestrictRealtime`、空的 `CapabilityBoundingSet`。`systemd-analyze security tga` 的评分从 9.2 降到 4.7。
+  - 这些选项里，`NoNewPrivileges` 和靠系统调用过滤实现的限制，会被后端经 `podman exec` 在容器里起的进程继承（容器里经后端执行的每条命令都带着）。逐项实测，加了的这些只拦容器里本来就做不了的事（改主机名、改时钟、读内核日志、实时调度等），容器里的行为和不加时只差一处：容器里的普通用户用不了 sudo（root 不受影响，root 换成别的用户也照常）。
+  - 没加的和原因（都是实测到会连带改变容器里的行为）：`RestrictSUIDSGID`（容器里设不了 suid、sgid 位，带这种文件的软件包装不上）、`LockPersonality`（容器里用不了 `linux32`）、`SystemCallArchitectures=native`（容器里跑不了 32 位程序）、`OOMScoreAdjust`（容器里的命令会继承它，变得和后端一样不容易被结束；容器有 2 GiB 的内存上限，不靠它排先后）。`RestrictNamespaces`、`MemoryDenyWriteExecute` 本来就不打算加：前者妨碍 `podman exec` 和以后的浏览器，后者妨碍 Node 的即时编译。
+  - rootless Podman 的每条命令都要先进入它自己的一套命名空间，这套命名空间由一个常驻的小进程（暂停进程）留着；它不在时，下一条 Podman 命令会新建一套，要用带特权位的 `newuidmap`。加固以后后端建不了，只能进已有的。所以容器的服务停着（暂停进程通常随它一起结束）、或者刚开机容器还没起来时，后端调用 Podman 只是出错，不会把 Podman 的状态弄乱；出错说明是 Podman 关于 `newuidmap` 的那一句，重启容器的服务就恢复。各种出错说明对应什么情况见 deploy/README.md 9.6。
 - 更新：服务器上 `git pull`、`npm ci --omit=dev`，再重启容器的服务和后端的服务；开发者电脑上的代码要是同一个提交。容器要重启，是因为守护进程从 `node_modules` 挂进容器，`npm ci` 换掉 `node_modules` 以后重启才挂得上新的。重启后端会打断正在进行的回答，重启后重新生成（第 7 节）。
 - models.json 由开发者自己复制到服务器。之后查看和修改 models.json、TGA.md 的办法见第 8 节"TGA.md 的位置"。
 
