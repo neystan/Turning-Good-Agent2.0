@@ -1,0 +1,15 @@
+# TGA 的备份（deploy/README.md 第 7 节）：以 root 运行 deploy/backup.sh，把数据目录加密后上传到 GitHub 私有仓库。
+# 由 tga-backup.timer 每周触发一次；手动备份一次：sudo systemctl start tga-backup。
+# 看结果：systemctl status tga-backup；日志：sudo journalctl -u tga-backup。
+[Unit]
+Description=TGA 备份
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /opt/tgagent/deploy/backup.sh
+# systemd 不给 root 的服务设 HOME，gh 要靠它找自己的配置目录。
+Environment=HOME=/root
+# 临时文件（tga.db 的副本、加密后的包）放在这个服务单独的 /tmp 里，后端看不到。
+PrivateTmp=yes

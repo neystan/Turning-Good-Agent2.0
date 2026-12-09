@@ -8,7 +8,7 @@
 
 - 后端在阿里云的 Ubuntu 24.04 服务器上由 systemd 常驻，以专门的 tga 账户运行，开机自启，出错退出后自动重启；
 - 开发者在 Windows 上经 SSH 隧道用 `tga cli` 连上去，阶段 A 的功能照常能用；换一份配置（`--config`）就能连本机的后端试新代码；
-- 每天一份加密备份传到 GitHub 私有仓库的 Release，保留 7 天，实际恢复过一次；
+- 每周一份加密备份传到 GitHub 私有仓库的 Release，旧的不删，实际恢复过一次；
 - 测试在 Linux（WSL2 和 GitHub Actions）上全部通过，阶段 A 全仓审阅里要在 Linux 上核实的几项有了结论。
 
 ## 2. 范围
@@ -37,6 +37,7 @@
   - 2026-12-08"阶段 A 全仓审阅的处理"：要在 Linux 上确认的推测并进上云前的完整验证。
   - 2026-12-09"阶段 B 的拆分和顺序"：B-1 以后、B-2 以前，服务器上的工具不隔离，接受这期间的风险。
   - 2026-12-09"上云（B-1）"：这一阶段讨论定下的决定。
+  - 2026-12-09"备份改为每周一次，旧备份不删"：第 5 步开始前改定的备份周期和保留。
 - 2026-12-09 查到和实测的事实：
   - Claude、GPT、Gemini 的 API 都不支持中国内地、香港和澳门（[Anthropic](https://www.anthropic.com/supported-countries)、[OpenAI](https://help.openai.com/en/articles/5347006-openai-api-supported-countries-and-territories)、[Google](https://aistudio.google.com/docs/available-regions.md.txt) 的支持地区列表）。
   - 域名解析到阿里云内地服务器、备案没接入阿里云时，访问会被阻断（[阿里云备案说明](https://help.aliyun.com/document_detail/36922.html)）。
@@ -250,37 +251,36 @@ WantedBy=multi-user.target
 
 ### 9.2 怎么备份
 
-`deploy/tga-backup.timer` 每天触发一次 `deploy/tga-backup.service`（`Type=oneshot`，以 root 运行 `deploy/backup.sh`）。定时器设 `Persistent=true`：服务器关机错过了，开机后补跑。
+`deploy/tga-backup.timer` 每周一服务器时间 0 点（`OnCalendar=weekly`）触发一次 `deploy/tga-backup.service`（`Type=oneshot`，以 root 运行 `deploy/backup.sh`）。定时器设 `Persistent=true`：服务器关机错过了，开机后补跑。手动备份一次：`sudo systemctl start tga-backup`。
 
 `backup.sh` 的步骤：
 
-1. 从 `/etc/tga/backup.env`（root，0o600）读 `BACKUP_REPO`（私有仓库）、`GH_TOKEN`、`AGE_RECIPIENT`（age 公钥）、`KEEP_DAYS`（保留天数，默认 7）。缺了就失败。这个文件和私有仓库的名字不进公开仓库。
+1. 从 `/etc/tga/backup.env`（root，0o600）读 `BACKUP_REPO`（私有仓库）、`GH_TOKEN`、`AGE_RECIPIENT`（age 公钥）。缺了就失败。这个文件和私有仓库的名字不进公开仓库。
 2. 以 tga 身份（`runuser -u tga`）建一个临时目录，用 `sqlite3` 执行 `VACUUM INTO` 把 tga.db 的副本写进去。用 tga 身份是因为 root 打开 WAL 模式的库时，可能建出归 root 的 `-wal`、`-shm`，之后后端就打不开了。
 3. 用 GNU tar 打包数据目录（排除 9.1 那几个文件），加上这份副本；直接经管道交给 `age -r` 加密，磁盘上不留没加密的压缩包。打包时文件正好被改动（tar 退出码 1）不算失败。
 4. `gh release create` 在私有仓库建一个 Release，标签是 `backup-<UTC 时间>`，附件是加密后的文件。
-5. 用 `gh release list` 找出建于 `KEEP_DAYS` 天以前的 Release，`gh release delete --cleanup-tag` 删掉；刚建的那个永远不删。
-6. 删掉临时文件。任何一步失败，退出码不是 0，`systemctl status tga-backup` 显示失败，原因在 `journalctl -u tga-backup`。
+5. 删掉临时文件。旧的 Release 不删（9.5）。任何一步失败，退出码不是 0，`systemctl status tga-backup` 显示失败，原因在 `journalctl -u tga-backup`。
 
 脚本用 `set -euo pipefail`，不打印令牌。失败时不提醒：开发者偶尔看一眼私有仓库 Releases 页面上最新一个的日期，B-7 做任务状态时再考虑在 CLI 上显示。
 
 ### 9.3 密钥和令牌
 
 - age：开发者在自己电脑上用 `age-keygen` 生成一对密钥。公钥写进服务器的 `backup.env`；私钥只在开发者电脑上，另外在密码管理器里存一份。私钥丢了，备份就解不开了。
-- GitHub：开发者建一个私有仓库，再建一个 fine-grained 令牌，只能访问这个仓库，权限是 Contents 读写（建和删 Release 要用）。令牌写进 `backup.env`，只有 root 读得到，模型用的 tga 账户读不到。令牌有到期时间，到期前要换新的，否则备份会失败。
+- GitHub：开发者建一个私有仓库，再建一个 fine-grained 令牌，只能访问这个仓库，权限是 Contents 读写（建 Release 要用）。令牌写进 `backup.env`，只有 root 读得到，模型用的 tga 账户读不到。令牌有到期时间，到期前要换新的，否则备份会失败。
 
 ### 9.4 怎么恢复
 
 写进 `deploy/README.md`：
 
-1. 开发者电脑上：`gh release download` 下载最新的附件，`age -d -i <私钥文件>` 解密，`scp` 传到服务器。
+1. 开发者电脑上：在私有仓库的 Releases 页面下载附件，`age -d -i <私钥文件>` 解密，`scp` 传到服务器。
 2. 服务器上：`sudo systemctl stop tga`；把现在的 `server/` 改名留着；把压缩包解到 `/home/tga/.tgagent/`；`chown -R tga:tga`，数据目录 0o700；`sudo systemctl start tga`。
 3. 重开 CLI：开着的 CLI 会继续显示恢复前的内容，新条目显示不出来（第 15 项），写进规格。
 4. 确认没问题以后，删掉改名留着的旧目录和传上去的压缩包。
 
-### 9.5 保留期和删除
+### 9.5 保留和删除
 
-- 每天一份，保留 7 天，最新的一份始终留着。
-- 以后删除数据时（B-4），已有的备份不去改，到期自然删除：删掉的数据最多 7 天后从备份里消失。备份停了的话，最新的那份会一直留着，这时就超过 7 天。GitHub 删掉 Release 以后，自己的存储里留多久没有公开；附件是加密的，私钥只在开发者手里。这几点写进规格。
+- 每周一份，旧的全部留着，脚本不删（DECISIONS 2026-12-09"备份改为每周一次，旧备份不删"）。要删只能开发者自己在 GitHub 上删。
+- 删除会话（以及 B-4 以后删除其他数据）的逻辑不管备份：删掉的数据仍留在已有的备份里。附件是加密的，私钥只在开发者手里。这几点写进规格。
 
 ## 10. Linux 上的测试
 
@@ -315,8 +315,8 @@ WantedBy=multi-user.target
 | 隧道 | 用 CLI 时隧道要开着，断了要手动重开 |
 | 同一个提交 | 协议不做版本协商，CLI 和后端要出自同一个提交 |
 | 启动失败 | 配置写坏时 systemd 每 5 秒重启一次，日志一直报同一条错，改好就起来 |
-| 备份的间隔 | 每天一份，最多丢一天的数据；备份失败不提醒；GitHub 令牌到期前要换新的；age 私钥丢了备份就解不开 |
-| 删除后的副本 | 最多 7 天后从备份里消失；备份停了时最新的一份一直留着 |
+| 备份的间隔 | 每周一份，最多丢 7 天的数据（做大改动前可以手动备份一次）；备份失败不提醒；GitHub 令牌到期前要换新的；age 私钥丢了备份就解不开 |
+| 删除后的副本 | 删掉的数据一直留在已有的备份里；私钥泄露时全部历史备份都能被解开 |
 | 恢复以后 | 要重开 CLI（第 15 项） |
 | 令牌 | 明文存在服务器的令牌文件和 CLI 的配置文件里，靠文件权限保护 |
 | 时区 | 改了服务器的时区要重启服务 |
@@ -345,7 +345,7 @@ WantedBy=multi-user.target
 | 2 | 部署：`deploy/tga.service` 和 `deploy/README.md` 的安装、更新、隧道部分；照着在服务器上装好，开发者手工填好配置连上；第 10 项测量；5.6 的安全检查 | 第 14 节第 5 至 8 条 | 阶段 A 的功能在云端逐项能用，服务器重启后自动起来 |
 | 3 | CLI：`--config`、不再自动复制令牌、新的提示、连不上的原因、写回 config.json；`atomic-write.ts` 挪到 `shared/` | 第 14 节第 1、2 条 | 测试通过；开发者用两份配置分别连上本机和云端 |
 | 4 | 后端：第 20、26、28 项；部署到服务器（也验证一遍更新的步骤） | 第 14 节第 3 条 | 测试通过；服务器上跑的是新代码 |
-| 5 | 备份：`deploy/backup.sh`、两个 systemd 文件、`deploy/README.md` 的备份和恢复部分；开发者准备私有仓库、令牌和 age 密钥；装好以后手动跑一次，再实际恢复一次 | 第 14 节第 9、10 条 | 私有仓库里有加密的备份，旧的会被删掉，恢复以后数据都在 |
+| 5 | 备份：`deploy/backup.sh`、两个 systemd 文件、`deploy/README.md` 的备份和恢复部分；开发者准备私有仓库、令牌和 age 密钥；装好以后手动跑一次，再实际恢复一次 | 第 14 节第 9、10 条 | 私有仓库里有加密的备份，恢复以后数据都在 |
 | 6 | 收尾：SPEC（连接、CLI 配置、备份、已接受的风险、第 9 至 11 项的结论）、ARCHITECTURE（`shared/`、`deploy/`、CI、依赖方向）、STATUS、DECISIONS；对第 3、4 步的产品代码做一次改错检查；本文和本机的 `phase-b-1.html` 移到 `docs/phases/done/` | 第 14 节全部 | 第 14 节全部满足 |
 
 ## 14. 完成标准
@@ -369,7 +369,7 @@ WantedBy=multi-user.target
    - 让它记住一条偏好（`edit_tga_md`），切到别的对话问它。
 7. 断线：关掉隧道，CLI 显示连不上的原因；重开隧道，自动连回，内容不丢。
 8. 安全：5.6 的检查全部符合。
-9. 备份：私有仓库里有当天的加密备份；把 `KEEP_DAYS` 临时改成 0 跑一次，旧的被删掉、新的留着，再改回 7。
+9. 备份：手动跑一次（`sudo systemctl start tga-backup`），私有仓库里多了一份加密备份；`systemctl list-timers tga-backup` 显示下一次在周一 0 点。
 10. 恢复：先备份一次，再新建一个对话，然后照 9.4 恢复：新建的对话不在了，之前的对话、TGA.md 和工作文件夹都在；重开 CLI 能接着用。
 
 质量检查：

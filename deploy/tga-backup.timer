@@ -1,0 +1,10 @@
+# 每周一服务器时间 0 点触发一次 tga-backup.service；服务器关机错过了，开机后补跑（deploy/README.md 第 7 节）。
+[Unit]
+Description=每周触发一次 TGA 备份
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
