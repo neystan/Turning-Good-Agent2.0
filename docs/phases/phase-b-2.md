@@ -70,8 +70,9 @@
 | `src/server/extension.ts` | 片段 `environment` 从执行环境取系统和工作文件夹；容器模式的新文字 |
 | `deploy/sandbox/Containerfile`（新） | 容器的镜像 |
 | `deploy/sandbox/create.sh`（新） | 创建容器，部署和测试共用 |
-| `deploy/tga-sandbox.service`（新） | 容器的 systemd 服务：资源上限、网络限制 |
-| `deploy/tga.service` | 加 `--sandbox tga-sandbox`、和容器服务的先后；最后一步加加固选项 |
+| `deploy/sandbox/tga-sandbox.service`（新） | 容器的服务，装在 tga 的用户级 systemd 里 |
+| `deploy/sandbox/user-limits.conf`（新） | 加在 `user@<tga 的用户编号>.service` 上的资源上限和网络限制 |
+| `deploy/tga.service` | 加 `--sandbox tga-sandbox` 和 Podman 要的运行目录；最后一步加加固选项 |
 | `deploy/README.md` | 安装 Podman、磁盘映像、镜像、容器、更新、重建、检查、恢复 |
 | `.github/workflows/ci.yml` | 跑测试前构建镜像 |
 | `test/` | 现有的工具测试改走 pi-env；新增容器模式的测试（只在 Linux 上跑） |
@@ -81,25 +82,27 @@
 
 ```
 服务器（Ubuntu 24.04）
-├─ tga.service（tga 账户）：tga serve --sandbox tga-sandbox
+├─ tga.service（系统服务，tga 账户）：tga serve --sandbox tga-sandbox
 │    agent 循环、各个对话、web_search、web_fetch 的联网、edit_tga_md
 │    数据目录：tga.db、models.json、令牌、TGA.md
 │        │
 │        │ podman exec --interactive tga-sandbox /opt/pi-env/pi-env
 │        │ （标准输入输出上跑 pi-env 的协议，整个后端一条连接）
 │        ▼
-└─ tga-sandbox.service（tga 账户，rootless Podman 的容器 tga-sandbox）
-     pi-env 守护进程：读、写、编辑、bash 都在这里执行
-     /workspace    ← 挂载 <数据目录>/workspace（在磁盘映像上）
-     /opt/pi-env   ← 只读挂载 node_modules 里的守护进程
-     其余是容器自己的系统：镜像加可写层
-     上限：内存 2 GiB、CPU 1.5 核、进程 1024；磁盘映像 20 GiB
-     网络：能上外网；连不到元数据服务、内网和服务器本机
+└─ user@<tga 的用户编号>.service（tga 的用户级 systemd，开机自启）
+     上限和网络限制加在这个服务上，由 root 的 systemd 管：
+       内存 2 GiB、CPU 1.5 核、进程 1024；连不到元数据服务、内网和服务器本机
+     └─ tga-sandbox.service（用户级服务）：rootless Podman 的容器 tga-sandbox
+          pi-env 守护进程：读、写、编辑、bash 都在这里执行
+          /workspace    ← 挂载 <数据目录>/workspace（在磁盘映像上）
+          /opt/pi-env   ← 只读挂载 node_modules 里的守护进程
+          其余是容器自己的系统：镜像加可写层；磁盘映像 20 GiB
 ```
 
 - 容器里的 root 对应服务器上的 tga 账户（用户命名空间），不是服务器的 root。
 - 后端只做一件和容器有关的事：用 `podman exec` 在容器里启动守护进程。容器的创建、启动、上限都不归后端管。
-- 守护进程由后端启动、随后端结束；容器由 systemd 管，一直开着。
+- 守护进程由后端启动、随后端结束；容器由 tga 的用户级 systemd 管，一直开着。
+- 用户级 systemd 是每个账户自己的一个 systemd，管这个账户名下的服务。给 tga 开了 linger（账户没人登录时它也开着）以后，它随服务器开机启动。容器和 `podman exec` 起的进程都在它名下，所以上限和网络限制加在它上面就全管住了。为什么不把容器直接做成系统服务，见 8.1。
 
 ## 6. 后端的改动
 
@@ -161,15 +164,18 @@
 容器没启动、被删了、Podman 出错，都算不可用。
 
 - 后端照常启动、照常回复。
-- 读、写、编辑、bash 的调用以出错结束，模型和 CLI 都看得到原因，能看出是执行环境连不上。web_fetch 要存全文时，结果里写"全文没能保存：<原因>"（现有的行为）。web_search、不用存全文的 web_fetch 和 `edit_tga_md` 不受影响。
+- 读、写、编辑、bash 的调用以出错结束，出错说明是"执行环境不可用：<原因>"，模型和 CLI 都看得到。web_fetch 要存全文时，结果里写"全文没能保存：执行环境不可用：<原因>"（现有的行为加上新的说明）。web_search、不用存全文的 web_fetch 和 `edit_tga_md` 不受影响。
+  - 原型里 pi-env 原样给出的是"pi-env exited with code 255 before it was ready"加几行 Podman 的输出，看不出是执行环境的问题（8.2 第 10 项），所以改写。
+  - 改写放在连接这一层：守护进程启动不了、连接中途断了，都算"不可用"，所有操作的出错说明一起变。<原因>取 Podman 输出里最后一个 `Error:` 开头的行；没有时取最后一行；再没有就取 pi-env 自己那句的第一行。截到 200 个字符。
+  - 本机模式下守护进程启动不了时也是这句话。
 - 不退回到在服务器上直接执行。
-- 后端日志记一行原因（Podman 或守护进程给的第一行，截到 200 个字符），不记工具的参数和输出。
+- 后端日志：pi-env 交出的诊断输出（守护进程和 Podman 写到标准错误的内容）每行记一条，开头写"执行环境："，截到 200 个字符。平时没有输出；容器不可用时是 Podman 的报错。不记工具的参数和输出。
 - 容器恢复以后，下一次工具调用自动连上，不用重启后端。
 
 ### 6.6 关闭
 
 - 正常关闭：关闭 Harness（中止正在执行的工具）之后，断开 pi-env 的连接，守护进程结束它起的所有命令再退出。启动失败时也断开。顺序和 Exa 的连接一样。
-- 后端被强行结束：systemd 结束 tga.service 里的所有进程，`podman exec` 跟着结束，守护进程发现连接断了就退出，并结束它起的命令。第 1 步原型里确认；确认以后，规格第 8 节"后端被强行结束时，正在执行的命令可能留在后台继续运行"在容器模式下不再成立。
+- 后端被强行结束：`podman exec` 的标准输入随之关闭，它跟着结束，守护进程发现连接断了就退出，并结束它起的命令。原型里 `kill -9`、`systemctl stop`、正常断开三种情况都试过：2 秒内容器里的守护进程和它起的命令（包括放到后台的）都没了（8.2 第 7 项）。所以规格第 8 节"后端被强行结束时，正在执行的命令可能留在后台继续运行"在容器模式下不再成立。
 
 ## 7. 容器
 
@@ -177,9 +183,13 @@
 
 `deploy/sandbox/Containerfile`，在服务器上用 `podman build` 构建，镜像名 `tga-sandbox`。
 
-- 基础镜像 `ubuntu:24.04`：和服务器、WSL2、GitHub Actions 同一个版本。
-- 预装：ca-certificates、curl、wget、git、jq、unzip、zip、xz-utils、file、less、nano、procps、iproute2、iputils-ping、dnsutils、python3、python3-pip、python3-venv、nodejs、npm、ripgrep、sqlite3、tzdata。其余的 agent 自己装。
-- 环境变量：`LANG=C.UTF-8`；`PIP_BREAK_SYSTEM_PACKAGES=1`（Ubuntu 24.04 默认不让 pip 装到系统的 Python 里，这是 agent 自己的电脑，放开）。
+- 基础镜像 `docker.io/library/ubuntu:24.04`：和服务器、WSL2、GitHub Actions 同一个版本。Ubuntu 的 Podman 没有配默认的镜像仓库，名字要写全。
+- 预装：ca-certificates、curl、wget、git、jq、unzip、zip、xz-utils、file、less、nano、procps、iproute2、dnsutils、python3、python3-pip、python3-venv、nodejs、npm、ripgrep、sqlite3、tzdata。其余的 agent 自己装。apt 只装必需的依赖（`--no-install-recommends`）。原型里构建出来是 459 MB，用了 3 分半钟。
+- 不装 ping：容器里用不了（见 7.2）。
+- 环境变量：
+  - `LANG=C.UTF-8`；
+  - `PIP_BREAK_SYSTEM_PACKAGES=1`：Ubuntu 24.04 默认不让 pip 装到系统的 Python 里，这是 agent 自己的电脑，放开；
+  - `PIP_ROOT_USER_ACTION=ignore`：不然 pip 每次都警告"不要用 root 运行"。
 - 不装浏览器。Ubuntu 的 chromium 软件包是 snap，容器里用不了；B-4 用 Playwright 自带的 Chromium，它支持 Ubuntu 24.04。
 - 守护进程不放进镜像，创建容器时从 `node_modules` 只读挂进来，版本总和后端装的 pi-env 一致。
 
@@ -200,11 +210,18 @@
 
 不做的：不映射端口；不加 `--privileged` 和额外的权限；不挂 Podman 的套接字；不传后端的环境变量。
 
+原型里看到的：
+
+- 容器里的环境变量只有 `HOME=/root`、`LANG`、`PATH`、镜像里设的两个 pip 变量和 Podman 加的 `container=podman`。
+- 容器里的 root 有 Podman 默认给的那些权限（改文件归属、绑定低端口等 11 项），没有挂载文件系统、改网络配置、发原始数据包的权限；`/sys/fs/cgroup` 是只读的，改不了自己的上限。
+- ping 用不了：ping 要发原始数据包的权限（`NET_RAW`），Podman 默认不给；原型里（WSL2）内核的 `ping_group_range` 设置也不让 slirp4netns 代发 ICMP。不为它加权限、改内核设置，查网络通不通用 curl。
+- Podman 第一次运行时，把当时的运行目录记进它的存储里，以后换目录就不认。所以 tga 的 Podman 从第一条命令起，都要带着 `XDG_RUNTIME_DIR=/run/user/<tga 的用户编号>`（7.5）。
+
 ### 7.3 保留与重建
 
 | 操作 | 装的软件、家目录、`/tmp` | `/workspace` | 正在运行的进程 |
 |---|---|---|---|
-| 容器停止再启动（`systemctl restart tga-sandbox`、服务器重启） | 还在 | 还在 | 没了 |
+| 容器停止再启动（重启容器服务、服务器重启） | 还在 | 还在 | 没了 |
 | 重建（删掉容器，再运行 `create.sh`） | 清掉，回到镜像的样子 | 还在 | 没了 |
 | 改了 Containerfile | 重新构建镜像，再重建 | 还在 | 没了 |
 
@@ -215,21 +232,39 @@
 ### 7.4 磁盘映像
 
 - 在系统盘上建一个 20 GiB 的文件 `/var/lib/tga-sandbox.img`（预先占满），格式化成 ext4，开机时自动挂到 `/var/lib/tga-sandbox`（`/etc/fstab`）。
+  - 格式化时加 `-E nodiscard`，挂载选项加 `X-fstrim.notrim`：不加的话，格式化和每周的 fstrim 会把没用到的部分还给系统盘，文件就不是"预先占满"了（原型里看到的）。
+  - 格式化时加 `-m 0`：ext4 默认留 5% 只给服务器的 root 用，这里用不上。
+  - 挂载选项加 `nofail`：映像挂不上时服务器照常开机，不进救援模式。
 - 里面两个目录，都归 tga：
   - `storage/`：Podman 的存储（镜像、容器的可写层）。在 tga 的 `~/.config/containers/storage.conf` 里把存储位置指到这里。
-  - `workspace/`：工作文件夹。再用一条绑定挂载把它挂到 `/home/tga/.tgagent/server/workspace`（也写进 `/etc/fstab`），所以工作文件夹的路径不变，备份脚本不用改。
+  - `workspace/`：工作文件夹。再用一条绑定挂载把它挂到 `/home/tga/.tgagent/server/workspace`（也写进 `/etc/fstab`，同样带 `nofail`），所以工作文件夹的路径不变，备份脚本不用改。
 - 安装时，把服务器上现有的工作文件夹搬进去。
-- 容器服务启动前检查 `/home/tga/.tgagent/server/workspace` 确实是挂载点，不是就不启动：免得映像没挂上时，文件写到系统盘上。
-- 写满时：容器里写文件报"磁盘已满"，系统盘、tga.db 和后端不受影响。清理办法：让 agent 删文件，或者重建容器。
+- 容器服务启动前检查 `/home/tga/.tgagent/server/workspace` 确实是挂载点（`AssertPathIsMountPoint=`），不是就不启动，服务的状态里写着这一条没满足：免得映像没挂上时，文件写到系统盘上。
+- 写满时（原型里用 2 GiB 的映像试过）：
+  - 容器里写文件报"磁盘已满"，系统盘、tga.db 和后端不受影响。
+  - 工具还能用，可以让 agent 删文件；重建容器也能腾出它的可写层。
+  - 例外：写到一个字节都不剩的时候，容器一旦停下就启动不了（Podman 启动容器要写几个小文件）。这时在服务器上以 root 删掉工作文件夹里的大文件，再启动容器服务。写进部署说明。
 
 ### 7.5 systemd 服务和资源上限
 
-首选的做法（第 1 步原型确认，备选见第 8 节）：`deploy/tga-sandbox.service` 是系统服务，以 tga 账户运行。
+原型以后改成的做法（原来的首选不成立，见 8.1）：
 
-- 启动：`podman start --attach tga-sandbox`；停止：`podman stop tga-sandbox`。出错退出时重启，开机自启。
-- 上限写在这个服务上，由 systemd 管，容器里的 root 改不了：`MemoryMax=2G`、`CPUQuota=150%`、`TasksMax=1024`。
-- 超过内存上限时，内核结束容器里占内存最多的进程，后端不受影响。
-- `tga.service`：`ExecStart` 加上 `--sandbox tga-sandbox`；排在容器服务之后启动，但不依赖它（容器起不来，后端也要起来）。
+- tga 的用户级 systemd：`loginctl enable-linger tga`。之后服务器一开机就启动 `user@<tga 的用户编号>.service`，它的运行目录是 `/run/user/<tga 的用户编号>`。tga 仍然不能登录、不能 sudo。
+- 容器的服务 `deploy/sandbox/tga-sandbox.service` 是用户级服务，装在 `/etc/systemd/user/`（归 root，tga 改不了），只给 tga 启用。
+  - 启动：`podman start --attach tga-sandbox`；停止：`podman stop tga-sandbox`。
+  - 容器不管怎么退出的都重启（`Restart=always`）：原型里在容器里结束 1 号进程，几秒后容器自己回来了。
+  - 启动前检查工作文件夹是挂载点（7.4）。
+- 上限和网络限制 `deploy/sandbox/user-limits.conf` 是加在 `user@<tga 的用户编号>.service` 上的一份补充配置，装在 `/etc/systemd/system/user@<编号>.service.d/`。这个服务归 root 的 systemd 管，容器里的 root 和 tga 账户都改不了。
+  - 内容：`MemoryMax=2G`、`MemorySwapMax=0`、`CPUQuota=150%`、`TasksMax=1024`，以及 7.6 的网络限制。
+  - 管得住的范围：tga 的用户级 systemd 名下的所有进程，包括容器、容器的网络进程（slirp4netns）、后端经 `podman exec` 起的守护进程和它起的命令。后端自己在 `tga.service` 里，不在这个范围。
+  - 原型里实测：不停申请内存的进程到 2 GiB 时被内核结束，容器和别的进程不受影响；一次开 2000 个进程，停在 1024 个；8 个死循环一共用掉 147% 的 CPU。
+  - tga 的用户级 systemd 自己占大约 10 MB 内存、几个进程，也算在这个上限里。
+- `tga.service`（仍是系统服务）：
+  - `ExecStart` 加上 `--sandbox tga-sandbox`。
+  - 启动前把 `XDG_RUNTIME_DIR` 设成 `/run/user/<自己的用户编号>`：rootless Podman 靠它找到运行状态和用户级 systemd，而 systemd 不给系统服务设这个变量。用户编号每台机器不同，所以 `ExecStart` 用一层 `sh -c` 现算。
+  - 不写它和容器谁先启动：系统服务没法排在某个用户级服务之后。后端第一次用到工具时才连容器，连不上就是"执行环境不可用"，下一次再连（6.5）。
+- root 怎么操作容器的服务：`systemctl --user -M tga@ <命令> tga-sandbox`；直接用 Podman 时，先 `cd /`，再 `sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman …`（原型里都试过）。
+- 日志：tga 是系统账户，它的用户级服务的日志进系统日志，root 用 `journalctl _UID=$(id -u tga) _SYSTEMD_USER_UNIT=tga-sandbox.service` 看。
 
 ### 7.6 网络
 
@@ -241,39 +276,64 @@
 | 运营商级 NAT 网段（阿里云的元数据服务 100.100.100.200 和内部服务在这里） | 100.64.0.0/10 | |
 | 链路本地 | 169.254.0.0/16 | fe80::/10 |
 
-- 服务器本机：容器有自己的回环地址，和服务器的不相通；slirp4netns 默认不让容器连服务器的回环地址，所以连不到 127.0.0.1:7420。
-- 容器的域名解析走 slirp4netns 自带的转发（10.0.2.3），它用到的那一小段地址要单独放行。
+- 做法：`user-limits.conf` 里的 `IPAddressDeny=`（上表的网段）和 `IPAddressAllow=10.0.2.3`。systemd 把规则挂在 `user@<编号>.service` 的 cgroup 上，名下所有进程收发的数据包都要过一遍，改了以后 `systemctl daemon-reload` 就生效，不用重启容器。
+- 服务器本机：容器有自己的回环地址，和服务器的不相通；Podman 启动 slirp4netns 时带着 `--disable-host-loopback`，容器连不到服务器的 127.0.0.1:7420。
+- 容器的域名解析走 slirp4netns 自带的转发（10.0.2.3），它在要挡的 10.0.0.0/8 里，所以单独放行这一个地址。slirp4netns 再把查询转给服务器自己的解析服务（127.0.0.53）。
 - 不做域名白名单。
-- 首选的做法：`tga-sandbox.service` 上的 `IPAddressDeny=`、`IPAddressAllow=`。备选见第 8 节。
+- 原型里实测（WSL2）：
+  - 不加限制时，容器连得到宿主的内网地址上的服务，也连得到模拟的元数据服务（给宿主加了一个 100.100.100.200 的地址）。这说明只靠 slirp4netns 不够。
+  - 加上限制后，这两个都连不上；外网（按域名、按 IP）和域名解析照常。
+  - 服务器的回环地址（经 10.0.2.2）加不加限制都连不上。
+- 限制只看连接的目标 IP。服务器上系统层面的代理如果按域名转发（容器拿到的是代理给的假地址，真正的连接由代理去建），一个解析到内网地址的域名就能绕过去。第 4 步在服务器上看实际情况，写进已接受的风险；web_fetch 也有同样的限度（DECISIONS 2026-12-08）。
 
 ### 7.7 更新、查看和重建
 
 写进 `deploy/README.md`：
 
 - 更新代码：`git pull`、`npm ci --omit=dev` 以后，容器服务和后端都重启。`npm ci` 会换掉 `node_modules`，容器要重启才挂得上新的守护进程。容器重启不丢软件。
-- 查看容器里的情况：`sudo -u tga podman exec -it tga-sandbox bash`（要带的环境变量随原型结果写进说明）。
+- 查看容器里的情况：以 tga 的身份、带着 7.5 的运行目录运行 `podman exec -it tga-sandbox bash`。
 - 重建：停容器服务，删容器，运行 `create.sh`，启动服务。
-- 常用检查表里加：容器服务的状态和上限、后端的启动信息里是"容器 tga-sandbox"、映像的使用量。
+- 映像写满、容器起不来时怎么清理（7.4）。
+- 常用检查表里加：容器服务的状态、上限和网络限制、后端的启动信息里是"容器 tga-sandbox"、映像的使用量。
 
-## 8. 第 1 步原型要确认的事
+## 8. 第 1 步原型的结果
 
-在 WSL2 的 Ubuntu-24.04 里做，建一个和服务器一样的系统账户（没有密码、不能登录）。原型的脚本放在临时目录，不进仓库。每项有首选和备选；首选不成立时，先和开发者说明再换备选，结果回填到本文对应的小节。
+2026-12-09 在 WSL2 的 Ubuntu-24.04 里做（内核 6.18，systemd 255，cgroup v2；Podman 4.9.3、crun 1.14.1、slirp4netns 1.2.1，都来自 Ubuntu 的软件源）。建了一个和服务器一样的系统账户 tga（没有密码、不能登录）。原型的脚本放在临时目录，不进仓库。
 
-| # | 要确认的 | 首选 | 备选 |
-|---|---|---|---|
-| 1 | 不能登录的系统账户能不能运行 rootless Podman | 分配从属用户编号（`/etc/subuid`、`/etc/subgid`），系统服务里指定 Podman 的运行目录 | 给 tga 开 linger，容器放在 tga 的用户级 systemd 里 |
-| 2 | 后端所在的服务能不能对另一个服务里的容器 `podman exec` | 两个服务用同一个运行目录和存储配置 | 同上，改用用户级 systemd |
-| 3 | 经 `podman exec` 启动的命令算不算在容器服务的上限里 | 容器服务带 `Delegate=yes`，容器有自己的 cgroup，`podman exec` 的进程进这个 cgroup；用耗内存、不停开进程的命令实测 | 上限改用 Podman 自己的 `--memory`、`--cpus`、`--pids-limit` |
-| 4 | 四个工具经 `podman exec` 里的守护进程都正常 | pi-durable 的读、写、编辑、bash 各跑一遍：5 MB 的文件和二进制内容、超时和中止结束整个进程树、输出超长时的完整输出文件 | 没有；不成立就停下来重新讨论 |
-| 5 | 隔离 | 容器里读不到服务器的数据目录；`/proc` 里只有容器的进程；`date` 和服务器一致 | 没有 |
-| 6 | 保留 | apt 装的软件：停止再启动后还在，重建后没了；`/workspace` 一直在 | 没有 |
-| 7 | 后端被强行结束后，守护进程和它起的命令都结束 | 实测 `kill -9` | 结束不了的话，守护进程启动时先清掉上一个；写进已接受的风险 |
-| 8 | 网络 | 能上外网、能解析域名；连不到服务器回环地址上的监听；`IPAddressDeny=` 挡得住内网地址（WSL2 里用 Windows 主机的内网地址试），同时不妨碍域名解析 | nftables 按 tga 的用户编号挡这些网段（后端自己也不需要访问它们） |
-| 9 | 磁盘映像 | 回环挂载加绑定挂载；把映像写满，系统盘不受影响，`podman exec` 还能用 | 写满后 `podman exec` 用不了的话，把 Podman 的状态库放回系统盘 |
-| 10 | 容器不可用时 pi-env 给出的出错说明 | 看得出是执行环境连不上，直接用 | 看不出时，在执行环境这一层把连接类的失败改写成"执行环境不可用：<原因>" |
-| 11 | pi-env 交出的诊断输出里有没有文件内容、命令输出 | 没有，每行截到 200 个字符记进后端日志 | 有的话，只在启动失败时记第一行 |
-| 12 | 加分项：让容器里的 root 对应一个读不了 tga 文件的用户编号 | Podman 的用户编号映射选项；这样逃出容器也读不到数据目录 | 做不到就用默认的映射（容器里的 root 对应 tga），写进已接受的风险 |
-| 13 | Windows 上的本机模式 | 现有的工具测试经 pi-env 的 Windows 守护进程全部通过（第 2 步里确认） | 有问题的话，Windows 上保留现在的 `NodeExecutionEnv`，只在 Linux 上用 pi-env |
+### 8.1 和原计划不同的地方
+
+原计划把容器做成一个以 tga 账户运行的系统服务，上限和网络限制写在这个服务上。原型里这条路走不通：
+
+- 现象：容器在系统服务 A 里，后端在另一个系统服务 B 里。B 里的 `podman exec` 报错：往容器的 `cgroup.procs` 里写进程号时 `Permission denied`。
+- 原因：Linux 把每个服务的进程放在各自的一个组里（cgroup）。`podman exec` 要把新进程放进容器所在的组，内核要求操作的人对两个组共同的上一级有写权限。两个系统服务共同的上一级归 root，tga 没有这个权限。
+- 换成的做法（原计划里第 1、2 项的备选）：给 tga 开 linger，容器放在 tga 的用户级 systemd 里。这时 Podman 先请用户级 systemd 把 `podman exec` 自己挪到 tga 名下，再往容器里放进程，两边共同的上一级归 tga，就能成。这也是 Podman 手册里让 rootless 容器随开机启动的做法：`podman-generate-systemd(1)`（4.9.3 自带的手册，在 WSL2 里读的）写明，用户级 systemd 在这个账户最后一个会话结束时被结束，用 `loginctl enable-linger <用户名>` 让它开机启动并一直开着。
+- 跟着变的：上限和网络限制不再写在容器的服务上，改成加在 `user@<tga 的用户编号>.service` 上（7.5、7.6）。这个服务仍归 root 的 systemd 管，"容器里的 root 改不了"这一点不变，而且把 `podman exec` 起的进程也一起管住了。
+
+### 8.2 逐项结果
+
+| # | 要确认的 | 结果 |
+|---|---|---|
+| 1 | 不能登录的系统账户能不能运行 rootless Podman | 能。分配从属用户编号以后，带上运行目录就能跑。最后用的是备选：linger 加用户级 systemd（8.1） |
+| 2 | 后端所在的服务能不能对另一个服务里的容器 `podman exec` | 首选不成立，备选成立（8.1）。另一个系统服务里的 `podman exec` 能进去，起的进程落在容器的 cgroup 里 |
+| 3 | 经 `podman exec` 启动的命令算不算在上限里 | 算。上限加在 `user@<编号>.service` 上，内存、进程数、CPU 都实测过（7.5）。没有用 Podman 自己的 `--memory` 等选项 |
+| 4 | 四个工具经 `podman exec` 里的守护进程都正常 | 成立。用 pi-env 的客户端直接试了工具要用到的操作：建目录、读写文字、5 MB 二进制读写后逐字节一致（53 毫秒）、同时 20 条命令、超时和中止后整个进程树都结束、输出超长时的完整输出文件能用读文件接着读。第一次连接用了约 110 毫秒。工具本身经后端的测试放在第 3 步 |
+| 5 | 隔离 | 成立。容器里没有 `/home/tga`；`/proc` 里只有容器自己的进程；`date` 和时区与宿主一致 |
+| 6 | 保留 | 成立。apt 和 pip 装的软件、`/root`、`/tmp` 里的文件：重启容器、重启用户级 systemd、重启整个系统以后都在，重建以后没了；`/workspace` 一直在。容器里建的文件在宿主上归 tga |
+| 7 | 后端被强行结束后，守护进程和它起的命令都结束 | 成立（6.6） |
+| 8 | 网络 | 成立（7.6）。另外发现：WSL2 里宿主的解析服务在 10.255.255.254，要在测试环境里多放行这一个地址；服务器上是 127.0.0.53，不用 |
+| 9 | 磁盘映像 | 成立，有一个例外。回环挂载加绑定挂载可用，写进 `/etc/fstab` 以后重启自动挂上；写满时系统盘不受影响，`podman exec`、重启容器、重建容器都还能用。例外是写到一个字节都不剩时容器停下就起不来，处理办法见 7.4，不把 Podman 的状态库挪回系统盘（挪了也不够，启动容器还要往存储里写别的文件） |
+| 10 | 容器不可用时 pi-env 给出的出错说明 | 用备选。原样的说明看不出是执行环境的问题，例如容器停着时是 `pi-env exited with code 255 before it was ready` 加 Podman 的 `Error: can only create exec sessions on running containers: container state improper`。改写成"执行环境不可用：<原因>"（6.5） |
+| 11 | pi-env 交出的诊断输出里有没有文件内容、命令输出 | 没有。平时是空的；容器不可用时是 Podman 的报错。每行截到 200 个字符记进后端日志（6.5） |
+| 12 | 加分项：让容器里的 root 对应一个读不了 tga 文件的用户编号 | 做得到（`--uidmap 0:1:65536 --gidmap 0:1:65536`），不采用，用默认的映射。代价有三样：镜像要多存一份改过归属的副本（原型里 459 MB 变成 837 MB）；容器里建的文件在宿主上归从属用户，权限是 600 的文件 tga 读不了，以 tga 身份打包的备份脚本会失败；测试建的文件测试进程删不掉。开发者的取向是够用、省事（DECISIONS 2026-12-09），逃出容器后是 tga 账户这一条已经在已接受的风险里 |
+| 13 | Windows 上的本机模式 | 第 2 步里确认 |
+
+原型里另外确认的：
+
+- 守护进程被结束以后，下一次操作自动重新启动，用了约 80 毫秒。
+- 工作文件夹不存在时执行命令，守护进程报 `Working directory does not exist`，所以执行命令前要先建好（6.1）。
+- 容器不可用的几种情况各是什么报错：容器停着、没有这个容器、没装 Podman、tga 的用户级 systemd 没在运行、容器里没有守护进程。
+- 重启以后（WSL2 里把整个系统停掉再启动）：映像和绑定挂载、tga 的用户级 systemd、容器、上限和网络限制都自己恢复。
+- 绑定挂载没挂上时，容器的服务启动失败，状态里写着 `AssertPathIsMountPoint=… was not met`。
 
 AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 Podman 的配置文件；实际能不能跑，第 4 步在服务器上装好后第一件事就验证。
 
@@ -283,6 +343,7 @@ AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 P
 
 - 打算加的：`NoNewPrivileges`、`ProtectSystem=strict`（只放开数据目录、Podman 的运行目录和存储）、`PrivateTmp`、`PrivateDevices`、`ProtectKernelTunables`、`ProtectKernelModules`、`ProtectKernelLogs`、`ProtectControlGroups`、`ProtectClock`、`ProtectHostname`、`RestrictSUIDSGID`、`RestrictRealtime`、`LockPersonality`、`SystemCallArchitectures=native`、空的 `CapabilityBoundingSet`。
 - 不加的：`RestrictNamespaces`（`podman exec` 要进入容器的命名空间）、`MemoryDenyWriteExecute`（Node 的即时编译要用可写可执行的内存）。
+- 原型以后知道要留意的：`podman exec` 要用 `/run/user/<编号>`（运行状态和用户级 systemd 的总线）、往映像上的存储里写、往容器的 cgroup 里放进程。`ProtectControlGroups`、`NoNewPrivileges`（Podman 要用带特权位的 `newuidmap`）这几项很可能妨碍它，逐项试。
 - 另外调整内存不足时的先后：后端最后被结束，容器先被结束（`OOMScoreAdjust`）。
 
 加固防的是后端自己出问题的情况，是多一层保险；工具已经在容器里，不靠它隔离。
@@ -297,7 +358,7 @@ AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 P
 
 | 项 | 说明 |
 |---|---|
-| 共用内核 | 容器和服务器共用内核，内核有漏洞时可能逃出容器。逃出来是 tga 账户，读得到数据目录（第 8 节第 12 项做成的话读不到）。开发者接受；以后需要时把执行环境搬到另一台机器 |
+| 共用内核 | 容器和服务器共用内核，内核或 Podman 有漏洞时可能逃出容器。逃出来是 tga 账户，读得到数据目录（没有另做用户编号映射，8.2 第 12 项）。开发者接受；以后需要时把执行环境搬到另一台机器 |
 | 容器里是 root | agent 能改容器里的一切，能用到的内核功能比普通用户多。开发者定 |
 | 对话之间不隔离 | 所有对话共用一个容器，一个对话能读写别的对话的工作文件夹，只有系统提示里的一句软约束 |
 | 往外发数据 | 容器能上外网，模型看得到的内容（对话、工作文件）能被它发出去。留给 B-3 |
@@ -305,6 +366,10 @@ AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 P
 | 装的软件 | 重建容器后没了；不进备份 |
 | 容器不可用 | 四个工具都出错，直到容器恢复；没有提醒，开发者从工具的出错说明里看到 |
 | 磁盘映像固定 20 GiB | 从系统盘划走，用不完也占着；要扩大得手工操作 |
+| 映像写到一点不剩 | 这时容器一旦停下（重启服务器、更新代码）就启动不了，要开发者 SSH 上去删文件（7.4）。没写到这个程度时，agent 自己能删 |
+| tga 的用户级 systemd | 服务器上多一个常驻的 `systemd --user`（约 10 MB）。它停了，容器也停，工具不可用；它由 root 的 systemd 守着，开机自启 |
+| 网络限制只看 IP | 只挡直接连到那些网段的连接。服务器上的代理按域名转发时，解析到内网地址的域名可能绕过去（7.6） |
+| 容器里没有 ping | 发不了 ICMP，查网络用 curl（7.2） |
 | 内存 | 容器最多 2 GiB，系统和后端剩约 1.4 GiB，没有交换分区。B-4 加浏览器时再评估 |
 | 本机模式不隔离 | 开发者的电脑上、不带 `--sandbox` 时，工具以运行后端的账户执行，和阶段 A 一样 |
 | 忘了带 `--sandbox` | 服务器上的服务文件漏了这个选项时，工具不隔离；启动信息和常用检查表里看得出来 |
@@ -334,14 +399,14 @@ AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 P
 
 ## 13. 分步计划
 
-每一步完成后都按 AGENTS.md 的收工规则自查，并在本地提交；推送、在服务器上执行命令，都先经开发者同意。
+每一步完成后都按 AGENTS.md 的收工规则自查，并在本地提交。推送、在服务器上执行命令：开发者 2026-12-09 开始实施时说明这一阶段由我一直做完、他不干预，所以 B-2 范围内的推送和服务器操作不再逐次询问，做完在总结里交代；涉及密钥的仍不碰。
 
 | 步 | 内容 | 验证 | 这一步完成的标准 |
 |---|---|---|---|
-| 1 | 原型：在 WSL2 里装 Podman，逐项确认第 8 节；把结论回填本文 | 第 8 节每项的实测结果 | 每项有结论；和首选不同的已经和开发者确认；本文更新 |
+| 1（已完成） | 原型：在 WSL2 里装 Podman，逐项确认第 8 节；把结论回填本文 | 第 8 节每项的实测结果 | 每项有结论；本文更新。和首选不同的三处（8.1、8.2 第 10、12 项）用的是事先写好的备选，按开发者"没必要讨论的自己定"的说明没有再问，记进 DECISIONS |
 | 2 | 后端改用 pi-env（本机模式）：加依赖，重写执行环境，片段改从执行环境取，关闭时断开连接 | 第 14 节第 1、2 条 | Windows、WSL2、GitHub Actions 上测试都通过；工具的行为和现在一样 |
 | 3 | 容器模式：`--sandbox`，容器里的路径和新的系统提示，Containerfile，`create.sh`，容器模式的测试，CI 里构建镜像 | 第 14 节第 3、4 条 | WSL2 和 GitHub Actions 上容器模式的测试通过 |
-| 4 | 部署：`tga-sandbox.service`、磁盘映像、网络限制、`deploy/README.md`；先在 WSL2 里照着装一遍（包括恢复步骤），再在服务器上装 | 第 14 节第 5 至 9 条 | 服务器上工具在容器里执行，完成标准里服务器上的各条都符合 |
+| 4 | 部署：`tga-sandbox.service`、`user-limits.conf`、磁盘映像、`deploy/README.md`；先在 WSL2 里照着装一遍（包括恢复步骤），再在服务器上装 | 第 14 节第 5 至 9 条 | 服务器上工具在容器里执行，完成标准里服务器上的各条都符合 |
 | 5 | 加固：`tga.service` 的加固选项和内存不足时的先后 | 第 14 节第 10 条 | 服务器上加固以后功能都正常 |
 | 6 | 收尾：规格、架构说明、STATUS；改错检查；本文和 `phase-b-2.html` 移到 `docs/phases/done/` | 第 14 节全部 | 第 14 节全部满足 |
 
@@ -354,7 +419,7 @@ AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 P
 3. 容器模式（Linux）：读不到数据目录里的文件，看不到后端进程；文件落在挂载的工作文件夹里；系统提示是新的文字；网页全文能接着读；容器停掉时工具出错、回答照常、web_search 照常，容器恢复后自动连上。
 4. 命令行：`--sandbox` 的各种情况；启动信息写明执行环境。
 
-手动验证（服务器上，开发者和我一起）：
+手动验证（服务器上。原定开发者和我一起做；开发者说明不干预以后，由我经 SSH 和脚本做，需要在对话里让模型动手的几条，用脚本连上服务器的后端、在一个专门的测试对话里做）：
 
 5. 隔离：在对话里让模型用 read 和 bash 去读 models.json、tga.db、令牌、TGA.md，都读不到；`ps` 看不到后端进程；`/proc` 里读不到后端的环境变量。
 6. 网络：容器里能访问国内和境外的网站、能 `apt update`、`pip install`；连不上 100.100.100.200、服务器的内网地址和 127.0.0.1:7420。

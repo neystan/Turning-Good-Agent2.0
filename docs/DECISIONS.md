@@ -406,3 +406,23 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - Windows 上也经 pi-env：两个平台只有守护进程的启动方式不同，Windows 上的测试也能覆盖同一套代码。Claude Code 的沙箱同样不支持原生 Windows。
 
 调研和出处见 docs/research/agent-cloud-computer.md，细节见 docs/phases/phase-b-2.md。
+
+## 2026-12-09 执行环境隔离（B-2）：原型以后的调整
+
+开发者开始实施 B-2 时说明：这一阶段由我一直做完，他不干预；没必要讨论的地方我自己定，做完再总结。B-2 范围内的推送和服务器上的操作也不再逐次询问，涉及密钥的仍不碰。下面几条是第 1 步原型以后，我按阶段文档里事先写好的备选定下的，开发者可以事后改。
+
+- 容器由 tga 的用户级 systemd 管，不做成系统服务：给 tga 开 linger，容器的服务装在用户级 systemd 里。tga 仍然不能登录、不能 sudo。
+- 资源上限和网络限制加在 `user@<tga 的用户编号>.service` 上。这个服务归 root 的 systemd 管，tga 和容器里的 root 都改不了。数值和要挡的网段不变。
+- 容器不可用时，工具的出错说明统一写成"执行环境不可用：<原因>"。
+- 不另做用户编号映射：容器里的 root 对应服务器上的 tga 账户。
+- 容器里不提供 ping。
+
+理由：
+
+- 用户级 systemd：原计划是以 tga 账户运行的系统服务。原型里发现，后端在另一个系统服务里，`podman exec` 要把新进程放进容器的 cgroup，内核要求对两个服务共同的上一级 cgroup 有写权限，那一级归 root，所以被拒绝。放进 tga 的用户级 systemd 以后，Podman 先请它把 `podman exec` 自己挪到 tga 名下，就能成。Podman 4.9.3 的手册（`podman-generate-systemd(1)`）也是让 rootless 容器靠 `loginctl enable-linger` 随开机启动。别的办法没有试，都要自己多写一层转接：让后端和容器挤进同一个服务，或者在容器里另起一个监听、绕开 `podman exec`。
+- 上限和网络限制的位置：容器、容器的网络进程和 `podman exec` 起的进程都在 tga 的用户级 systemd 名下，加在它上面一处就全管住了。原型里实测，内存到 2 GiB 时进程被结束、进程数停在 1024、CPU 用到 147%；宿主的内网地址和模拟的元数据服务加限制前连得上、加了以后连不上，外网和域名解析不受影响。
+- 出错说明：pi-env 原样给的是"pi-env exited with code 255 before it was ready"加几行 Podman 的输出，模型和开发者都不容易看出是执行环境的问题。
+- 不做用户编号映射：做得到，好处是逃出容器以后读不了数据目录。代价是镜像要多存一份改过归属的副本（原型里 459 MB 变成 837 MB），容器里建的文件 tga 可能读不了、以 tga 身份打包的备份会失败，测试建的文件也删不掉。开发者的取向是够用、省事（上一条），逃出容器后是 tga 账户已经在接受的风险里。
+- ping：它要发原始数据包的权限，Podman 默认不给容器；原型里（WSL2）内核的 `ping_group_range` 设置也不让 slirp4netns 代发 ICMP。为它加权限、改内核设置不值得，查网络用 curl。
+
+原型的逐项结果见 docs/phases/phase-b-2.md 第 8 节。
