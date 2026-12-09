@@ -262,7 +262,7 @@ describe("注入", () => {
 		expect(systemCount(client, 1)).toBe(count);
 		expect(reports()).toHaveLength(2);
 		for (const line of reports()) {
-			expect(line).toContain("对话 1）");
+			expect(line).toMatch(/^后台报告 extension_error（任务 \d+：pi\.generation，对话 1；扩展 tga）：/);
 			expect(line).toContain("EISDIR");
 		}
 		expect(answers(client.views.get(1)).map((answer) => answer.text)).toEqual([

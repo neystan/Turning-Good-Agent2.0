@@ -1,5 +1,6 @@
 // 测试用的假 Exa：本机的最小 MCP 服务（streamable HTTP，回应都用 JSON），处理 initialize、通知、tools/call 和 DELETE，
-// 记下收到的每个请求。mode 决定 tools/call 怎么回应，用来模拟会话过期、限流、协议错误、工具报错和不回应。
+// 记下收到的每个请求。mode 决定 tools/call 怎么回应，用来模拟会话过期、限流、协议错误、工具报错和不回应；
+// 另有几个选项模拟连接时的问题（很慢、回错误、卡在 initialize 之后的通知）。
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { onTestFinished } from "vitest";
@@ -45,6 +46,8 @@ export type FakeExa = {
 	connectDelayMs: number;
 	/** initialize 回应的 HTTP 状态，默认 200。设成别的值时，下一次 initialize 回这个状态，之后恢复 200。 */
 	initializeStatus: number;
+	/** 为 true 时，收到 initialize 之后的 notifications/initialized 不回应，一直挂着直到连接断开。默认 false。 */
+	holdInitialized: boolean;
 	/** 设了时，tool-error 和 protocol-error 回应里说明的第一行换成它（用来测很长的说明）。默认不设。 */
 	errorText: string | undefined;
 };
@@ -133,6 +136,7 @@ export async function startFakeExa(): Promise<FakeExa> {
 			res.on("close", () => clearTimeout(timer));
 			return;
 		}
+		if (method === "notifications/initialized" && exa.holdInitialized) return;
 		// 通知（initialized、cancelled）没有 id，只回 202。
 		if (id === undefined) return reply(res, 202);
 		if (session === undefined || !live.has(session)) return reply(res, 404);
@@ -202,6 +206,7 @@ export async function startFakeExa(): Promise<FakeExa> {
 		mode: "results",
 		connectDelayMs: 0,
 		initializeStatus: 200,
+		holdInitialized: false,
 		errorText: undefined,
 	};
 	onTestFinished(async () => {

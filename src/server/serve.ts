@@ -124,13 +124,25 @@ function closer(harness: Harness, exa: ExaConnection, gateway: Gateway, releaseL
 	};
 }
 
-/** 把 pi-durable 的一条后台报告写成一行日志：种类、相关的任务和对话、错误。不写对话内容。 */
-function reportLine(report: Report): string {
-	const task =
-		"task" in report && report.task !== undefined
-			? `（任务 ${report.task.id}：${report.task.kind}，对话 ${report.task.conversationId}）`
-			: "";
-	return `后台报告 ${report.kind}${task}：${inspect(report.error)}`;
+/**
+ * 把 pi-durable 的一条后台报告写成一行日志：种类；报告里有的任务（编号、种类、所在的对话），没有任务时的对话编号，
+ * 扩展名、原因、重启次数、出错的宿主回调；最后是错误。不写对话内容。导出给测试用。
+ * 例：后台报告 task_interrupted（任务 52：generation，对话 41；原因 restart_limit，重启 5 次）：……
+ */
+export function reportLine(report: Report): string {
+	const parts: string[] = [];
+	const task = "task" in report ? report.task : undefined;
+	if (task !== undefined) parts.push(`任务 ${task.id}：${task.kind}，对话 ${task.conversationId}`);
+	else if ("conversationId" in report && report.conversationId !== undefined)
+		parts.push(`对话 ${report.conversationId}`);
+	const details: string[] = [];
+	if ("extension" in report && report.extension !== undefined) details.push(`扩展 ${report.extension}`);
+	if ("reason" in report) details.push(`原因 ${report.reason}`);
+	if ("restarts" in report) details.push(`重启 ${report.restarts} 次`);
+	if ("callback" in report) details.push(`回调 ${report.callback}`);
+	if (details.length > 0) parts.push(details.join("，"));
+	const about = parts.length === 0 ? "" : `（${parts.join("；")}）`;
+	return `后台报告 ${report.kind}${about}：${inspect(report.error)}`;
 }
 
 /**

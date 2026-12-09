@@ -37,7 +37,10 @@ export type Gateway = {
 	readonly port: number;
 	/** 关闭的第一步：停止接受新连接，之后收到的请求回 unavailable。 */
 	stopAccepting(): void;
-	/** 关闭的最后一步：等正在处理的请求回完、watch.end 推送完，再用 1001 关闭所有连接；最多等 5 秒，到时强行断开剩下的连接。 */
+	/**
+	 * 关闭的最后一步：等正在处理的请求回完、watch.end 推送完，再用 1001 关闭所有连接；最多等 5 秒，到时强行断开剩下的连接。
+	 * 最后断开还没发完 HTTP 请求的连接，等 HTTP 服务关闭。
+	 */
 	closeConnections(): Promise<void>;
 };
 
@@ -178,6 +181,9 @@ export async function startGateway(options: GatewayOptions): Promise<Gateway> {
 			} finally {
 				clearTimeout(deadline);
 			}
+			// server.close() 不断开正在发请求的连接：只发了半截请求头的，要等 Node 的请求头超时（默认 60 秒）。
+			// 这里直接断开它们。升级成 WebSocket 的连接已经不归 HTTP 服务管，不受影响（上面已经关完）。
+			server.closeAllConnections();
 			await serverClosed;
 		},
 	};

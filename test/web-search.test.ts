@@ -137,6 +137,24 @@ describe("web_search", () => {
 		expect(Date.now() - started).toBeLessThan(2_000);
 	});
 
+	it("连接卡在 initialize 之后的通知：等着这次连接的搜索都按超时出错，客户端被关闭，不重试；下一次搜索重新连接", async () => {
+		const exa = await startFakeExa();
+		exa.holdInitialized = true;
+		const { search } = searchTool(exa.url, { timeoutMs: 300 });
+		const started = Date.now();
+		const results = await Promise.allSettled([search({ query: "甲" }), search({ query: "乙" })]);
+		expect(Date.now() - started).toBeLessThan(2_000);
+		for (const result of results) {
+			expect(result).toMatchObject({ status: "rejected", reason: { message: "搜索超时（0.3 秒）" } });
+		}
+		expect(counts(exa)).toMatchObject({ initialize: 1, calls: 0 });
+		// 客户端被关闭：pi-mcp 关闭时向 Exa 发 DELETE 结束这个会话。
+		await vi.waitFor(() => expect(counts(exa).deletes).toBe(1));
+		exa.holdInitialized = false;
+		expect((await search({ query: "再试一次" })).details).toEqual({ results: 2 });
+		expect(counts(exa)).toEqual({ initialize: 2, calls: 1, deletes: 1 });
+	});
+
 	it("连接很慢时中止：这次调用很快结束，连接照常完成，下一次搜索直接用它", async () => {
 		const exa = await startFakeExa();
 		exa.connectDelayMs = 1_000;

@@ -1,5 +1,6 @@
 // web_search 工具和 Exa 公开 MCP 的连接（阶段文档 A-5 的 5.2、5.3）。
-// 用 pi-mcp 调用 Exa 的 web_search_exa：第一次搜索时才连接，之后一直复用；连接层面的失败丢掉客户端，重新连接再试一次。
+// 用 pi-mcp 调用 Exa 的 web_search_exa：第一次搜索时才连接，整个连接过程最多等一个请求的超时，之后一直复用；
+// 连接层面的失败丢掉客户端，重新连接再试一次。
 import { awaitWithContext, type Context } from "@earendil-works/chord/context";
 import { defineTool } from "@earendil-works/pi-durable";
 import {
@@ -11,6 +12,7 @@ import {
 	McpHttpError,
 	McpSessionExpiredError,
 	McpTimeoutError,
+	type McpTransport,
 	StreamableHttpTransport,
 	toLlmContent,
 } from "@earendil-works/pi-mcp";
@@ -19,7 +21,7 @@ import { clip } from "./clip.ts";
 import { errorReason } from "./error-reason.ts";
 
 const EXA_URL = "https://mcp.exa.ai/mcp";
-/** 一次请求最多等多久，和 pi-mcp 的默认值一样。连接时的 initialize 也按这个。 */
+/** 一次请求最多等多久，和 pi-mcp 的默认值一样。整个连接过程（initialize 和之后的那条通知）也按这个。 */
 const TIMEOUT_MS = 30_000;
 const DEFAULT_RESULTS = 5;
 /** 出错说明里 Exa 给的文字最多这么多个字符（按码点算），超出的部分换成"…"。 */
@@ -38,7 +40,7 @@ export type ExaOptions = {
 	readonly timeoutMs?: number;
 };
 
-/** 一个 MCP 客户端和它的连接过程。ready 在连上时完成，连接失败时出错。 */
+/** 一个 MCP 客户端和它的连接过程。ready 在连上时完成；连接失败或者超时没连上时出错。 */
 type Session = { readonly client: McpClient; readonly ready: Promise<void> };
 
 /**
@@ -96,7 +98,7 @@ export class ExaConnection {
 
 	/**
 	 * 取当前的客户端：还没有时新建一个并开始连接（客户端名 tgagent；不开服务端推送用的 GET 流，搜索用不到）。
-	 * 连接失败时 pi-mcp 已经关闭了这个客户端，这里把它清掉，下次搜索重新连接。
+	 * 连接失败或超时时这个客户端已经关闭，这里把它清掉，下次搜索重新连接。
 	 * ready 建好就挂一个空的 catch：开始时中止信号已经触发的调用不等它（awaitWithContext 直接拒绝），
 	 * 没有别的调用在等时，连接失败就成了未处理的拒绝，Node 会因此结束后端进程。等它的调用照样各自拿到错误。
 	 */
@@ -107,7 +109,7 @@ export class ExaConnection {
 		const transport = new StreamableHttpTransport({ url: this.#url, openGetStream: false });
 		const session: Session = {
 			client,
-			ready: client.connect(transport).then(
+			ready: connectWithin(client, transport, this.#timeoutMs).then(
 				() => {},
 				(error: unknown) => {
 					if (this.#session === session) this.#session = undefined;
@@ -124,6 +126,27 @@ export class ExaConnection {
 	#drop(session: Session): void {
 		if (this.#session === session) this.#session = undefined;
 		session.client.close().catch(() => {});
+	}
+}
+
+/**
+ * 连接 client，整个过程（initialize 和之后的 notifications/initialized）最多等 timeoutMs。pi-mcp 只给 initialize
+ * 设了超时，那条通知没有：网络卡住（不断开也不回包）时，要等 Node fetch 自己的超时（全仓审阅第 20 项）。
+ * 到时关闭客户端，传输层随之中止还没发完的请求；按请求超时出错，出错说明和请求超时一样，不算连接层面的失败，不重试。
+ */
+async function connectWithin(client: McpClient, transport: McpTransport, timeoutMs: number): Promise<void> {
+	let timer: NodeJS.Timeout | undefined;
+	const timedOut = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => {
+			reject(new McpTimeoutError(timeoutMs));
+			client.close().catch(() => {});
+		}, timeoutMs);
+	});
+	try {
+		// race 同时等着两边：超时以后 connect 才出错，也不会成为未处理的拒绝。
+		await Promise.race([client.connect(transport), timedOut]);
+	} finally {
+		clearTimeout(timer);
 	}
 }
 

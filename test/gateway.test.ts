@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { connect as connectTcp } from "node:net";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { WatchHandle } from "@earendil-works/pi-durable";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -277,4 +279,21 @@ describe("关闭", () => {
 		expect(elapsed).toBeGreaterThanOrEqual(4900);
 		expect(elapsed).toBeLessThan(10_000);
 	}, 30_000);
+
+	it("有只发了半截 HTTP 请求的连接时，不等 Node 的请求头超时（60 秒），几秒内关完，并断开那个连接", async () => {
+		const { server } = await startTestServer();
+		// 只发请求行和一个请求头，不发结束的空行：这个请求一直没发完。
+		const socket = connectTcp(server.port, "127.0.0.1");
+		await once(socket, "connect");
+		socket.on("error", () => {});
+		const closed = once(socket, "close");
+		socket.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+		// 等后端收到这半截请求。
+		await sleep(200);
+
+		const started = Date.now();
+		await server.close();
+		expect(Date.now() - started).toBeLessThan(3_000);
+		await closed;
+	}, 20_000);
 });

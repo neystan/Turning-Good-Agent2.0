@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { type ConversationId, type Report, ROOT_CONVERSATION_ID, type TaskId } from "@earendil-works/pi-durable";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { acquireLock } from "../src/server/data-dir.ts";
-import { type Server, startServer } from "../src/server/serve.ts";
+import { reportLine, type Server, startServer } from "../src/server/serve.ts";
 import { StartupError } from "../src/server/startup-error.ts";
 import { type ChildServer, killChild, spawnServer } from "./fixtures/child-server.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
@@ -197,4 +197,44 @@ describe("单实例", () => {
 		const c = await spawnChild(dataDir);
 		expect(c.port).toBeDefined();
 	}, 60_000);
+});
+
+describe("后台报告的日志", () => {
+	it("写出报告里有的全部字段：任务、没有任务时的对话、扩展、原因、重启次数、宿主回调；没有的不写", () => {
+		const task = { id: 52 as TaskId, kind: "generation", conversationId: 41 as ConversationId };
+		const error = "出错了";
+		const cases: [Report, string][] = [
+			[
+				{ kind: "task_interrupted", task, reason: "restart_limit", restarts: 5, error },
+				"后台报告 task_interrupted（任务 52：generation，对话 41；原因 restart_limit，重启 5 次）：'出错了'",
+			],
+			[
+				{ kind: "task_faulted", task, extension: "tga", reason: "threw", error },
+				"后台报告 task_faulted（任务 52：generation，对话 41；扩展 tga，原因 threw）：'出错了'",
+			],
+			[
+				{ kind: "task_outdated", task, reason: "missing_task", error },
+				"后台报告 task_outdated（任务 52：generation，对话 41；原因 missing_task）：'出错了'",
+			],
+			[
+				{ kind: "migration_failed", task, error },
+				"后台报告 migration_failed（任务 52：generation，对话 41）：'出错了'",
+			],
+			[
+				{ kind: "extension_error", extension: "tga", conversationId: 41 as ConversationId, error },
+				"后台报告 extension_error（对话 41；扩展 tga）：'出错了'",
+			],
+			[
+				{ kind: "extension_error", task, error },
+				"后台报告 extension_error（任务 52：generation，对话 41）：'出错了'",
+			],
+			[{ kind: "host_error", callback: "models", error }, "后台报告 host_error（回调 models）：'出错了'"],
+			[
+				{ kind: "host_error", callback: "setTimer", task, error },
+				"后台报告 host_error（任务 52：generation，对话 41；回调 setTimer）：'出错了'",
+			],
+			[{ kind: "storage_failed", error }, "后台报告 storage_failed：'出错了'"],
+		];
+		for (const [report, line] of cases) expect(reportLine(report)).toBe(line);
+	});
 });
