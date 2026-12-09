@@ -38,6 +38,7 @@
   - 2026-12-09"阶段 B 的拆分和顺序"：B-1 以后、B-2 以前，服务器上的工具不隔离，接受这期间的风险。
   - 2026-12-09"上云（B-1）"：这一阶段讨论定下的决定。
   - 2026-12-09"备份改为每周一次，旧备份不删"：第 5 步开始前改定的备份周期和保留。
+  - 2026-12-09"备份用 age 的传统密钥（X25519），不用抗量子密钥"：第 5 步安装时定下。
 - 2026-12-09 查到和实测的事实：
   - Claude、GPT、Gemini 的 API 都不支持中国内地、香港和澳门（[Anthropic](https://www.anthropic.com/supported-countries)、[OpenAI](https://help.openai.com/en/articles/5347006-openai-api-supported-countries-and-territories)、[Google](https://aistudio.google.com/docs/available-regions.md.txt) 的支持地区列表）。
   - 域名解析到阿里云内地服务器、备案没接入阿里云时，访问会被阻断（[阿里云备案说明](https://help.aliyun.com/document_detail/36922.html)）。
@@ -265,7 +266,7 @@ WantedBy=multi-user.target
 
 ### 9.3 密钥和令牌
 
-- age：开发者在自己电脑上用 `age-keygen` 生成一对密钥。公钥写进服务器的 `backup.env`；私钥只在开发者电脑上，另外在密码管理器里存一份。私钥丢了，备份就解不开了。
+- age：开发者在自己电脑上用 `age-keygen -pq=false` 生成一对传统的 X25519 密钥：age 1.4.0 起默认生成抗量子密钥，服务器上 Ubuntu 24.04 的 age 1.1.1 不认（DECISIONS 2026-12-09"备份用 age 的传统密钥"）。公钥写进服务器的 `backup.env`；私钥只在开发者电脑上，另外在密码管理器里存一份。私钥丢了，备份就解不开了。
 - GitHub：开发者建一个私有仓库，再建一个 fine-grained 令牌，只能访问这个仓库，权限是 Contents 读写（建 Release 要用）。令牌写进 `backup.env`，只有 root 读得到，模型用的 tga 账户读不到。令牌有到期时间，到期前要换新的，否则备份会失败。
 
 ### 9.4 怎么恢复

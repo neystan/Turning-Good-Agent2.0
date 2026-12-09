@@ -159,14 +159,14 @@ cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev && sudo sys
 
 ### 7.1 准备（在你的电脑上，只做一次）
 
-1. age 密钥：装 age，生成一对密钥。
+1. age 密钥：装 age，生成一对传统的 X25519 密钥。age 1.4.0 起默认生成抗量子密钥（公钥以 `age1pq1` 开头），服务器上 Ubuntu 自带的 age 1.1.1 不认，所以要加 `-pq=false`。
 
    ```powershell
    winget install FiloSottile.age
-   age-keygen -o $env:USERPROFILE\tga-backup-key.txt
+   age-keygen -pq=false -o $env:USERPROFILE\tga-backup-key.txt
    ```
 
-   它会打印公钥（`age1` 开头），7.2 要用。私钥文件只留在你的电脑上，另在密码管理器里存一份：丢了，所有备份都解不开；泄露了，所有备份都能被解开。
+   它会打印公钥（`age1` 开头，六十来个字符），7.2 要用。私钥文件只留在你的电脑上，另在密码管理器里存一份：丢了，所有备份都解不开；泄露了，所有备份都能被解开。
 
 2. 私有仓库：在 GitHub 上新建一个私有仓库，专门放备份。勾选"Add a README file"：空仓库建不了 Release。
 3. 令牌：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token。仓库选"Only select repositories"，只选备份仓库；权限只加 Contents，选 Read and write；选一个到期时间，到期前换新的，否则备份会失败。
