@@ -152,7 +152,7 @@ cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev && sudo sys
 
 每周一服务器时间 0 点，服务器把数据目录加密后上传到你的 GitHub 私有仓库，每次一个 Release，旧的不删；服务器关机错过了，开机后补跑。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）"和"备份改为每周一次，旧备份不删"。
 
-- 备份的：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、令牌和 workspace/。不备份 tga.db-wal、tga.db-shm、server.lock 和没写完的临时文件。
+- 备份的：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、令牌和 workspace/。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，以及没写完的临时文件。
 - 怎么做：`deploy/backup.sh` 以 tga 身份生成副本、打包，经管道用 age 加密（服务器上只有公钥），再用 gh 建一个 Release，标签是 `backup-<UTC 时间>`。
 - 删除会话不管备份：删掉的数据仍留在已有的备份里。
 - 备份失败时不提醒：偶尔看一眼 Releases 页面上最新一个的日期。

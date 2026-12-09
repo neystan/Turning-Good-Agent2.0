@@ -44,8 +44,9 @@ trap 'rm -rf "$copy_dir" "$out_dir"' EXIT
 #    之后后端就打不开了。
 runuser -u tga -- sqlite3 -cmd '.timeout 10000' "$DATA/tga.db" "VACUUM INTO '$copy_dir/tga.db'"
 
-# 2. 以 tga 身份打包，只读得到 tga 自己能读的文件。排除正在用的 tga.db 和它的 -wal、-shm、单实例锁、
-#    没写完的临时文件（这几条只认 server/ 下面一层），换上第 1 步的副本；包里的顶层是 server/。
+# 2. 以 tga 身份打包，只读得到 tga 自己能读的文件。排除正在用的 tga.db 和它的 -wal、-shm，单实例锁 server.lock
+#    和它的 -journal（锁是这个 SQLite 文件上的排他事务），没写完的临时文件（这几条只认 server/ 下面一层），
+#    换上第 1 步的副本；包里的顶层是 server/。
 #    改名只改副本自己（S：不改符号链接的目标，工作文件夹里指向 tga.db 的链接保持原样）。
 #    经管道直接加密，磁盘上不留没加密的包。tar 退出码 1 是打包时有文件正好被改动，不算失败。
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -54,7 +55,7 @@ set +e
 runuser -u tga -- tar --create --file=- \
 	--anchored --no-wildcards-match-slash \
 	--exclude=server/tga.db --exclude=server/tga.db-wal --exclude=server/tga.db-shm \
-	--exclude=server/server.lock --exclude='server/*.tmp' \
+	--exclude='server/server.lock*' --exclude='server/*.tmp' \
 	--transform='s,^tga\.db$,server/tga.db,S' \
 	--directory="$PARENT" server \
 	--directory="$copy_dir" tga.db |

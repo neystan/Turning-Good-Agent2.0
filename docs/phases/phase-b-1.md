@@ -248,7 +248,7 @@ WantedBy=multi-user.target
 
 ### 9.1 备份什么
 
-数据目录里的 tga.db（用 `VACUUM INTO` 生成的副本）、models.json、TGA.md、令牌和整个 `workspace/`。不备份 `tga.db-wal`、`tga.db-shm`、`server.lock` 和 `*.tmp`。压缩包里的顶层是 `server/`，恢复时解到 `/home/tga/.tgagent/` 下面。
+数据目录里的 tga.db（用 `VACUUM INTO` 生成的副本）、models.json、TGA.md、令牌和整个 `workspace/`。不备份 `tga.db-wal`、`tga.db-shm`、单实例锁 `server.lock` 和它的 `server.lock-journal`（锁是这个 SQLite 文件上的排他事务；第一版漏了日志，恢复演练时发现）、`*.tmp`。压缩包里的顶层是 `server/`，恢复时解到 `/home/tga/.tgagent/` 下面。
 
 ### 9.2 怎么备份
 
