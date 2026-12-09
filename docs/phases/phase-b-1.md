@@ -135,7 +135,7 @@ WantedBy=multi-user.target
 2. 服务器上：`cd /opt/tgagent && git pull --ff-only && npm ci --omit=dev && sudo systemctl restart tga`。
 3. 开发者电脑上的代码也到同一个提交：协议不做版本协商（SPEC 第 8 节）。本机改了协议、还没部署时，用本机的 CLI 连云端可能出错，先部署或先切回部署的提交。
 
-重启会打断正在进行的回答，重启以后接着答完（SPEC 第 7 节"后端重启或崩溃"）。先不写部署脚本。
+重启会打断正在进行的回答：已生成的部分保留为一条被中断的回答，重启后重新发送这次请求，回答重新生成，内容可能和中断前不同（SPEC 第 7 节"后端重启或崩溃"）。先不写部署脚本。
 
 ### 5.5 时区、网络和日志
 
@@ -358,7 +358,7 @@ WantedBy=multi-user.target
 
 手动验证（开发者，服务器上）：
 
-5. 常驻：`systemctl status tga` 是运行中，账户是 tga；`sudo reboot` 以后自动起来；`sudo kill -9 <进程号>` 以后 5 秒内重启；回答进行中 `sudo systemctl restart tga`，重开以后接着答完。
+5. 常驻：`systemctl status tga` 是运行中，账户是 tga；`sudo reboot` 以后自动起来；`sudo kill -9 <进程号>` 以后 5 秒内重启；回答进行中 `sudo systemctl restart tga`，重启后重新发送这次请求、重新生成回答，中断前的部分保留为一条被中断的回答。
 6. 阶段 A 的功能，经隧道逐项试：
    - 发消息看流式回答，回答中按 Esc 中止，回答中再发一条；
    - `/new`、`/list`、`/switch`、`/model` 列表和切换、`/model add`；
