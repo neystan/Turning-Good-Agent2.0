@@ -551,11 +551,13 @@ const RUN_FAILURE_TEXT: Readonly<Record<RunFailure["reason"], string>> = {
 };
 
 /**
- * 最近的失败原因，依次取：连接层的失败（令牌被拒、发送失败等）、模型请求失败后正在等待重试、上一次 run 没有得到回答。
- * 用户自己中止的不算失败。都没有时为 undefined。
+ * 最近的失败原因，依次取：连接层的失败（令牌被拒、发送失败等）、没连上时连不上的原因、模型请求失败后正在等待重试、
+ * 上一次 run 没有得到回答。用户自己中止的不算失败。都没有时为 undefined。
  */
 function failureText(state: ConnectionState): string | undefined {
 	if (state.error !== undefined) return state.error;
+	// 没连上时，视图里的模型重试和回答失败都是断线前的，先说为什么连不上。
+	if (state.status !== "connected" && state.connectFailure !== undefined) return state.connectFailure;
 	const live = docOf<LiveState>(state, "pi.live");
 	const retry = live?.generation?.retry;
 	if (retry !== undefined) return `模型请求失败，稍后重试：${retry.error}`;

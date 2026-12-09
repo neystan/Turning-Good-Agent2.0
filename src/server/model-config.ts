@@ -1,7 +1,7 @@
 // 运行中的模型配置：持有当前的 Models，按需重新读取 models.json，读到写错的文件时继续用上次读成功的那份；
 // 添加厂商时改写 models.json。所有读写排队依次进行。
 import type { Models } from "@earendil-works/pi-ai";
-import { writeAtomically } from "./atomic-write.ts";
+import { writeAtomically } from "../shared/atomic-write.ts";
 import { type ProviderEntry, parseModels, readModels, withProvider } from "./models.ts";
 
 /** 重新读取的结果：成功时没有 problems；失败时是问题列表，这时用的仍是上次读成功的配置。 */

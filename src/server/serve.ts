@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, Harness, Report } from "@earendil-works/pi-durable";
-import { removeLeftoverTemps } from "./atomic-write.ts";
+import { removeLeftoverTemps } from "../shared/atomic-write.ts";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
 import { ensureRootConversation, openHarness } from "./harness.ts";

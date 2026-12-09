@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { defineTool } from "@earendil-works/pi-durable";
 import { createEditTool } from "@earendil-works/pi-durable/tools";
 import { arr, obj, str } from "@earendil-works/pi-schema";
-import { writeAtomically } from "./atomic-write.ts";
+import { writeAtomically } from "../shared/atomic-write.ts";
 
 /** 工具改完以后，TGA.md 最多这么多个字符（按 Unicode 码点数）。手工编辑不限。 */
 export const TGA_MD_LIMIT = 10_000;

@@ -1,8 +1,9 @@
-// CLI 的配置 config.json：后端地址、访问令牌、当前对话。
-// 文件不存在时用默认值创建；没有令牌时从本机后端的令牌文件复制。报错只说位置和原因，永远不带字段的值。
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+// CLI 的配置文件：后端地址、访问令牌、当前对话。默认是 ~/.tgagent/cli/config.json，tga cli --config 可以换一个。
+// 文件不存在时用默认值创建；令牌要开发者自己填。报错只说位置和原因，永远不带字段的值。
+import { mkdir, readFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { compile, int, obj, opt, type Static, str, type ValidationError } from "@earendil-works/pi-schema";
+import { writeAtomically } from "../shared/atomic-write.ts";
 
 const ConfigSchema = obj({
 	server: str({ minLength: 1, pattern: "^wss?://" }),
@@ -11,7 +12,7 @@ const ConfigSchema = obj({
 });
 const configValidator = compile(ConfigSchema);
 
-/** config.json 的内容。 */
+/** 配置文件的内容。 */
 export type CliConfig = Static<typeof ConfigSchema>;
 
 /** 可以直接用来连接的配置：令牌一定有。 */
@@ -29,14 +30,17 @@ const REASONS: Readonly<Record<string, string>> = {
 	pattern: "必须以 ws:// 或 wss:// 开头",
 };
 
-/** 每条 config.json 报错后面都附上的正确写法。 */
+/** 令牌文件在哪里：没有令牌的说明和正确写法里都用到。 */
+const TOKEN_LOCATION = "本机的后端在 ~/.tgagent/server/token，服务器上的见 deploy/README.md。";
+
+/** 每条配置文件报错后面都附上的正确写法。 */
 const FORMAT_HELP = `正确的写法：
 {
   "server": "ws://127.0.0.1:7420",
   "token": "……",
   "currentConversation": 1
 }
-token 可以省略，省略时从本机后端的令牌文件复制。也可以删掉这个文件，下次打开 tga cli 时用默认值重新创建。`;
+token 是后端数据目录里 token 文件的内容：${TOKEN_LOCATION}也可以删掉这个文件，下次打开 tga cli 时用默认值重新创建。`;
 
 /** 预料之中的配置问题：message 是给开发者看的完整说明，不含令牌。 */
 export class ConfigError extends Error {
@@ -44,34 +48,62 @@ export class ConfigError extends Error {
 }
 
 /**
- * 读取 CLI 的配置。cliDir 下的 config.json 不存在时用默认值创建；配置里没有令牌时，从 serverTokenPath
- * （本机后端的令牌文件）复制进来并保存。那个文件也没有时，提示先启动一次 tga serve。
+ * 读取 CLI 的配置文件 path。文件不存在时用默认值创建（上层目录一起建）。配置里没有令牌时报错，说明去哪里找：
+ * 不再从本机后端的令牌文件复制，因为经 SSH 隧道连服务器时地址也是 127.0.0.1，分不清连的是本机还是服务器。
  */
-export async function loadCliConfig(cliDir: string, serverTokenPath: string): Promise<ReadyConfig> {
-	const path = join(cliDir, "config.json");
-	const config = (await readConfig(path)) ?? (await saveConfig(cliDir, DEFAULT_CONFIG));
-	if (config.token !== undefined) return { ...config, token: config.token };
-	const token = await readServerToken(serverTokenPath);
-	if (token === undefined) {
-		throw new ConfigError(`没有找到访问令牌（${serverTokenPath}）：先在这台电脑上启动一次 tga serve，再打开 tga cli`);
+export async function loadCliConfig(path: string): Promise<ReadyConfig> {
+	let config = await readConfig(path);
+	if (config === undefined) {
+		await mkdir(dirname(path), { recursive: true });
+		await writeConfig(path, DEFAULT_CONFIG);
+		config = DEFAULT_CONFIG;
 	}
-	await saveConfig(cliDir, { ...config, token });
-	return { ...config, token };
+	if (config.token === undefined) {
+		throw new ConfigError(
+			`${path} 里没有 token。\n把后端数据目录里 token 文件的内容填进去，再打开 tga cli：${TOKEN_LOCATION}`,
+		);
+	}
+	return { ...config, token: config.token };
 }
 
 /**
- * 把当前对话写回 config.json，其他字段用 config 里的（也就是启动时读到的）。
- * 几个 CLI 同时开着时各写各的，文件里留下最后写入的那个。
+ * 把当前对话写回配置文件：先重新读一次文件，只换掉 currentConversation，其他字段用文件里现在的，
+ * 所以 CLI 开着时手工改的 server、token 不会被改回去。文件不见了或写错了时不写，抛出一句简短的原因。
  */
-export async function saveCurrentConversation(
-	cliDir: string,
-	config: CliConfig,
-	conversationId: number,
-): Promise<void> {
-	await saveConfig(cliDir, { ...config, currentConversation: conversationId });
+export async function saveCurrentConversation(path: string, conversationId: number): Promise<void> {
+	let config: CliConfig | undefined;
+	try {
+		config = await readConfig(path);
+	} catch (error) {
+		if (error instanceof ConfigError) throw new Error(`${path} 有问题`);
+		throw error;
+	}
+	if (config === undefined) throw new Error(`找不到 ${path}`);
+	await writeConfig(path, { ...config, currentConversation: conversationId });
 }
 
-/** 读取并校验 config.json；文件不存在时返回 undefined。 */
+/** 排队写回当前对话的写入器：save() 一次写完再写下一次，文件里最后留下的是最新的当前对话。 */
+export type ConversationSaver = {
+	/** 写回 conversationId，写完时完成；失败时抛出原因（见 saveCurrentConversation）。 */
+	save(conversationId: number): Promise<void>;
+	/** 等排着的写回都结束，成功或失败都算。退出前调用，免得写到一半就结束进程。 */
+	idle(): Promise<void>;
+};
+
+/** 为配置文件 path 建一个排队写回的写入器。 */
+export function conversationSaver(path: string): ConversationSaver {
+	let queue: Promise<void> = Promise.resolve();
+	return {
+		save(conversationId) {
+			const run = queue.then(() => saveCurrentConversation(path, conversationId));
+			queue = run.catch(() => {});
+			return run;
+		},
+		idle: () => queue,
+	};
+}
+
+/** 读取并校验配置文件；文件不存在时返回 undefined。 */
 async function readConfig(path: string): Promise<CliConfig | undefined> {
 	let text: string;
 	try {
@@ -104,22 +136,9 @@ function isValidServer(server: string): boolean {
 	return URL.canParse(server) && new URL(server).hash === "";
 }
 
-/** 读取本机后端的令牌，去掉首尾空白；文件不存在或为空时返回 undefined。 */
-async function readServerToken(path: string): Promise<string | undefined> {
-	try {
-		const token = (await readFile(path, "utf8")).trim();
-		return token === "" ? undefined : token;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		throw error;
-	}
-}
-
-/** 保存配置，返回保存的内容。0o600 只在新建文件时生效，Windows 上不起作用，上云后在 Linux 上生效。 */
-async function saveConfig(cliDir: string, config: CliConfig): Promise<CliConfig> {
-	await mkdir(cliDir, { recursive: true });
-	await writeFile(join(cliDir, "config.json"), `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-	return config;
+/** 写入配置：经同一目录的临时文件改名替换（writeAtomically），写到一半被打断时原文件仍然完整，写完的文件是 0o600。 */
+async function writeConfig(path: string, config: CliConfig): Promise<void> {
+	await writeAtomically(path, `${JSON.stringify(config, null, 2)}\n`);
 }
 
 /** 把一条校验错误写成"字段位置：原因"。不带字段的值。 */
@@ -130,5 +149,5 @@ function describe(error: ValidationError): string {
 /** 把文件路径、问题列表和正确写法拼成一个配置错误。 */
 function configError(path: string, problems: readonly string[]): ConfigError {
 	const lines = problems.map((problem) => `  ${problem}`).join("\n");
-	return new ConfigError(`config.json 有问题：${path}\n${lines}\n\n${FORMAT_HELP}`);
+	return new ConfigError(`配置文件有问题：${path}\n${lines}\n\n${FORMAT_HELP}`);
 }

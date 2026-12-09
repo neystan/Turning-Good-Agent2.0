@@ -34,6 +34,7 @@ const EMPTY: ConnectionState = {
 	view: undefined,
 	pending: [],
 	error: undefined,
+	connectFailure: undefined,
 };
 
 /** 测试用的条目。 */
@@ -69,6 +70,7 @@ const FULL: ConnectionState = {
 	} as unknown as TranscriptView,
 	pending: [{ requestId: "r-3", text: "第三个问题", status: "waiting" }],
 	error: undefined,
+	connectFailure: undefined,
 };
 
 /** 假连接：记下界面发出的请求。消息默认都能加进待发列表。 */
@@ -1145,9 +1147,10 @@ describe("添加厂商（/model add）", () => {
 	});
 
 	it("令牌被拒以后也不打开添加框，但不提示没连上：状态栏一直留着被拒的说明", async () => {
-		const rejected = "令牌被拒绝：删掉 cli/config.json 里的 token，再重新打开 tga cli";
+		const rejected = "令牌被拒绝：把配置文件里的 token 换成后端数据目录里 token 文件的内容，再重新打开 tga cli";
 		const { terminal } = open({ ...EMPTY, status: "rejected", error: rejected });
-		await vi.waitFor(() => expect(screen(terminal)).toContain(rejected));
+		// 这条说明比假终端的 80 列宽，折成两行显示；等第一行画出来。
+		await vi.waitFor(() => expect(screen(terminal)).toContain("令牌被拒绝：把配置文件里的 token"));
 		const mark = terminal.output.length;
 		terminal.type("/model add");
 		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("/model add"));

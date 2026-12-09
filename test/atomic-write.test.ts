@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { removeLeftoverTemps, writeAtomically } from "../src/server/atomic-write.ts";
+import { removeLeftoverTemps, writeAtomically } from "../src/shared/atomic-write.ts";
 
 /** 接下来 failures 次改名替换失败，错误代号是 code；calls 是一共调用了几次。 */
 const renames = vi.hoisted(() => ({ failures: 0, code: "EPERM", calls: 0 }));

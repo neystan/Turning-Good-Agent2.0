@@ -173,7 +173,7 @@ WantedBy=multi-user.target
 | 打开 CLI | 先开隧道，再 `tga cli` | `tga cli --config <本机配置>` |
 | 配置文件 | 默认的 `~/.tgagent/cli/config.json` | 比如 `~/.tgagent/cli/local.json` |
 | `server` | `ws://127.0.0.1:17420` | `ws://127.0.0.1:7420` |
-| `token` | `ssh tga "sudo -u tga cat /home/tga/.tgagent/server/token"` 的输出 | 本机 `~/.tgagent/server/token` 的内容 |
+| `token` | `ssh tga "sudo cat /home/tga/.tgagent/server/token"` 的输出 | 本机 `~/.tgagent/server/token` 的内容 |
 
 每份配置各自记着当前对话，两个 CLI 可以同时开着。
 
@@ -183,7 +183,7 @@ WantedBy=multi-user.target
 
 - `tga cli [--config <文件>]`：用这个文件代替默认的 `~/.tgagent/cli/config.json`。相对路径按当前目录转成绝对路径。帮助文字写明这个选项，以及令牌要自己填。
 - 文件不存在时，和现在一样用默认值新建（`server` 是 `ws://127.0.0.1:7420`，`currentConversation` 是 1，没有 `token`），上层目录一起建，然后按 7.2 报"没有 token"。
-- 报错、提示里的路径都是实际用的那个文件。
+- 报错、提示里的路径都是实际用的那个文件。配置写错时，报错的第一行从"config.json 有问题：<路径>"改成"配置文件有问题：<路径>"：用 `--config` 时文件不一定叫 config.json。
 
 ### 7.2 不再自动复制令牌
 
@@ -203,7 +203,8 @@ WantedBy=multi-user.target
 
 ### 7.4 连不上时显示原因（第 12 项的一半）
 
-- 一次连接没连上，或者连上以后断了，失败原因写进状态栏的失败原因那一行：`连不上后端（<地址>）：<原因>`。状态仍是"连接中"或"重连中"，照常按间隔重试；订阅成功时清除（和现在一样）。
+- 一次连接没连上，或者连上以后断了，在状态栏的失败原因那一行显示 `连不上后端（<地址>）：<原因>`。状态仍是"连接中"或"重连中"，照常按间隔重试；订阅成功时清除。这次没有记下原因时（比如后端正常关闭了连接），沿用上一次的。
+- 这个原因单独放在连接状态的 `connectFailure` 里，不放进操作失败共用的 `error`：断线时留下的操作提示（比如"不确定是否已经新建，用 /list 看看"）要留在状态栏，不能被每次重试的原因盖掉。失败原因那一行依次取：`error`、没连上时的 `connectFailure`、正在等待重试的模型请求、`runFailure`；连上以后不显示 `connectFailure`。
 - 原因：
   - 网络错误按错误代号：`ECONNREFUSED` 写"连接被拒绝"，`ECONNRESET` 写"连接被断开"，`ETIMEDOUT` 写"连接超时"，`ENOTFOUND`、`EAI_AGAIN` 写"找不到这个主机"，其他的直接写代号；
   - 握手收到 401、403 以外的 HTTP 状态：`后端回了 HTTP <状态码>`；

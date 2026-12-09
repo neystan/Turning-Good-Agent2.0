@@ -22,7 +22,15 @@ const HEARTBEAT_TIMEOUT_MS = 45_000;
 const CLOSE_TIMEOUT_MS = 1000;
 /** 重连间隔的上限。 */
 const MAX_RECONNECT_DELAY_MS = 30_000;
-const REJECTED_TEXT = "令牌被拒绝：删掉 cli/config.json 里的 token，再重新打开 tga cli";
+const REJECTED_TEXT = "令牌被拒绝：把配置文件里的 token 换成后端数据目录里 token 文件的内容，再重新打开 tga cli";
+/** 常见的网络错误代号对应的中文说明，用在连不上的原因里；其他代号原样显示。 */
+const NETWORK_ERRORS: Readonly<Record<string, string>> = {
+	ECONNREFUSED: "连接被拒绝",
+	ECONNRESET: "连接被断开",
+	ETIMEDOUT: "连接超时",
+	ENOTFOUND: "找不到这个主机",
+	EAI_AGAIN: "找不到这个主机",
+};
 const SWITCHING_TEXT = "正在切换对话，稍后再试";
 /**
  * 一条消息的文字最多多少字节，按 JSON 转义后的 UTF-8 算（比如换行要写成两个字节的 \n）。整条 submit 请求超过
@@ -36,6 +44,14 @@ const ROOT_CONVERSATION = 1;
 /** 第 attempt 次重连（从 0 数）之前等多久：1、2、4、8、16 秒，之后一直是 30 秒。 */
 export function reconnectDelay(attempt: number): number {
 	return Math.min(1000 * 2 ** attempt, MAX_RECONNECT_DELAY_MS);
+}
+
+/** 把网络错误写成连不上的原因：常见的代号写中文说明，括号里带上代号；其他代号原样写；没有代号时用错误的说明。 */
+function networkReason(error: Error): string {
+	const code = (error as NodeJS.ErrnoException).code;
+	if (code === undefined) return error.message;
+	const text = NETWORK_ERRORS[code];
+	return text === undefined ? code : `${text}（${code}）`;
 }
 
 /**
@@ -65,6 +81,11 @@ export type ConnectionState = {
 	readonly pending: readonly PendingMessage[];
 	/** 最近一次失败的原因；之后再有请求成功时清除。 */
 	readonly error: string | undefined;
+	/**
+	 * 最近一次没连上或连接断开的原因（比如隧道没开时的"连接被拒绝"），订阅成功时清除。
+	 * 和 error 分开放：界面先显示 error，免得把"不确定是否已经保存"这类提示盖掉。
+	 */
+	readonly connectFailure: string | undefined;
 };
 
 export type ConnectionOptions = {
@@ -132,9 +153,12 @@ export function openConnection(options: ConnectionOptions): Connection {
 		view: undefined,
 		pending: [],
 		error: undefined,
+		connectFailure: undefined,
 	};
 	/** 当前的连接；关闭后为 undefined，直到下一次重连。 */
 	let socket: WebSocket | undefined;
+	/** 当前这次连接出了什么问题；连接关闭时写进状态的 connectFailure。每次发起连接时清空。 */
+	let attemptFailure: string | undefined;
 	/** 等待回应的请求，按请求编号。 */
 	const waiting = new Map<string, PromiseWithResolvers<Result>>();
 	let nextId = 1;
@@ -195,11 +219,14 @@ export function openConnection(options: ConnectionOptions): Connection {
 		};
 		const current = new WebSocket(url, wsOptions);
 		socket = current;
+		attemptFailure = undefined;
 		// 握手卡住也算断线，所以从发起连接就开始计时。
 		resetHeartbeat(current);
 		current.on("unexpected-response", (_request, response) => {
 			// 401、403 说明令牌不对，重试也没用；其他状态码（比如后端正在关闭时的 503）照常重连。
+			// 走 SSH 隧道时中间没有会回 HTTP 状态的设备，401、403 只会来自后端。
 			if (response.statusCode === 401 || response.statusCode === 403) rejected = true;
+			else attemptFailure = `后端回了 HTTP ${response.statusCode}`;
 			current.terminate();
 		});
 		current.on("open", () => void subscribe(current));
@@ -207,15 +234,20 @@ export function openConnection(options: ConnectionOptions): Connection {
 			if (current === socket) resetHeartbeat(current);
 		});
 		current.on("message", (data) => receive(current, data.toString()));
-		// 出错之后一定有 close 事件，统一在那里处理；这里只是避免没人监听的 error 让进程崩溃。
-		current.on("error", () => {});
+		// 出错之后一定有 close 事件，统一在那里处理；这里只记下原因，也避免没人监听的 error 让进程崩溃。
+		current.on("error", (error) => {
+			if (current === socket) attemptFailure ??= networkReason(error);
+		});
 		current.on("close", () => onClose(current));
 	}
 
 	/** 重新开始心跳计时：到时还没收到 ping，就断开连接，走重连流程。 */
 	function resetHeartbeat(current: WebSocket): void {
 		clearTimeout(heartbeatTimer);
-		heartbeatTimer = setTimeout(() => current.terminate(), HEARTBEAT_TIMEOUT_MS);
+		heartbeatTimer = setTimeout(() => {
+			if (current === socket) attemptFailure = `超过 ${HEARTBEAT_TIMEOUT_MS / 1000} 秒没有收到后端的消息`;
+			current.terminate();
+		}, HEARTBEAT_TIMEOUT_MS);
 	}
 
 	/**
@@ -245,7 +277,7 @@ export function openConnection(options: ConnectionOptions): Connection {
 		}
 		attempt = 0;
 		everConnected = true;
-		update({ status: "connected", error: notice });
+		update({ status: "connected", error: notice, connectFailure: undefined });
 		remember();
 		void flush();
 	}
@@ -315,7 +347,9 @@ export function openConnection(options: ConnectionOptions): Connection {
 			update({ status: "rejected", error: REJECTED_TEXT });
 			return;
 		}
-		update({ status: everConnected ? "reconnecting" : "connecting" });
+		// 这次没有记下原因（比如后端正常关闭了连接）时，沿用上一次的。
+		const failure = attemptFailure === undefined ? state.connectFailure : `连不上后端（${url}）：${attemptFailure}`;
+		update({ status: everConnected ? "reconnecting" : "connecting", connectFailure: failure });
 		retryTimer = setTimeout(connect, reconnectDelay(attempt++));
 	}
 

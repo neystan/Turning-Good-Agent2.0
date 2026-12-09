@@ -102,7 +102,7 @@ cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev && sudo sys
    ssh tga "sudo cat /home/tga/.tgagent/server/token"
    ```
 
-4. CLI 的配置：把 `~/.tgagent/cli/config.json` 改成连隧道，`token` 填上一步拿到的令牌：
+4. CLI 的配置：第一次打开 `tga cli` 时，它用默认值建好 `~/.tgagent/cli/config.json`，提示里面没有 token，然后退出。把这个文件改成连隧道，`token` 填上一步拿到的令牌：
 
    ```json
    {
@@ -112,7 +112,15 @@ cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev && sudo sys
    }
    ```
 
-   然后打开 `tga cli`。
+   然后再打开 `tga cli`。Windows 的 PowerShell 不允许运行 npm 生成的 `tga.ps1` 时，写成 `tga.cmd cli`。
+
+5. 本机的后端：在自己电脑上用 `tga serve` 试新代码时，另用一份配置，用 `--config` 指定，比如：
+
+   ```powershell
+   tga.cmd cli --config $env:USERPROFILE\.tgagent\cli\local.json
+   ```
+
+   第一次同样会建好文件、提示没有 token。`server` 保持默认的 `ws://127.0.0.1:7420`，`token` 填本机 `~/.tgagent/server/token` 的内容。两份配置各自记着当前对话，可以同时开两个 CLI。
 
 ## 5. 查看和修改 TGA.md、models.json
 

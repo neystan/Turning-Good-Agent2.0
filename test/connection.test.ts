@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -211,7 +212,7 @@ describe("重连间隔", () => {
 });
 
 describe("连接", () => {
-	it("后端还没启动时一直重试，消息等待发送；后端启动后自动连上，消息发出并得到回答", async () => {
+	it("后端还没启动时一直重试，消息等待发送，写明连不上的原因；后端启动后自动连上、清除原因，消息发出并得到回答", async () => {
 		const dataDir = await tempDir();
 		// 预先放好令牌文件，后端启动时沿用它。
 		await writeFile(join(dataDir, "token"), TOKEN);
@@ -224,25 +225,52 @@ describe("连接", () => {
 		await realSleep(1500);
 		expect(probe.connection.state.status).toBe("connecting");
 		expect(probe.connection.state.pending).toMatchObject([{ text: "你好", status: "waiting" }]);
+		expect(probe.connection.state.connectFailure).toBe(`连不上后端（${urlOf(port)}）：连接被拒绝（ECONNREFUSED）`);
+		// 没连上不算请求失败，error 留给操作的提示。
+		expect(probe.connection.state.error).toBeUndefined();
 
 		await startInProcess(dataDir, port, ["你好，我在"]);
 		const view = await probe.waitFor(finishedWith("你好，我在"));
+		expect(probe.connection.state.connectFailure).toBeUndefined();
 		expect(userTexts(view)).toEqual(["你好"]);
 		expect(answers(view)).toEqual([{ text: "你好，我在", stopReason: "stop" }]);
 		// 从没连上过，所以中间一直是"连接中"，不是"重连中"。
 		expect(probe.history.map((state) => state.status)).not.toContain("reconnecting");
 	}, 30_000);
 
-	it("令牌被拒绝：停止重试，提示删掉 config.json 里的 token", async () => {
+	it("令牌被拒绝：停止重试，提示把配置文件里的 token 换成后端的令牌", async () => {
 		const { server } = await startTestServer();
 		const proxy = await startTcpProxy(server.port);
 		const probe = openProbe({ url: urlOf(proxy.port), token: "test-token-wrong", conversationId: 1 });
 		const state = await probe.waitFor((current) => (current.status === "rejected" ? current : undefined));
-		expect(state.error).toBe("令牌被拒绝：删掉 cli/config.json 里的 token，再重新打开 tga cli");
+		expect(state.error).toBe(
+			"令牌被拒绝：把配置文件里的 token 换成后端数据目录里 token 文件的内容，再重新打开 tga cli",
+		);
 
 		// 等过第一次重连的间隔，确认没有再连。
 		await realSleep(1500);
 		expect(proxy.connections).toBe(1);
+	});
+
+	it("握手收到 401、403 以外的 HTTP 状态：写明后端回了什么，照常重试", async () => {
+		// 只会回 503 的服务：比如后端正在关闭时。
+		const server = createHttpServer();
+		let upgrades = 0;
+		server.on("upgrade", (_request, socket) => {
+			upgrades++;
+			socket.end("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+		const url = urlOf((server.address() as AddressInfo).port);
+
+		const probe = openProbe({ url, token: TOKEN, conversationId: 1 });
+		const failure = await probe.waitFor((state) => state.connectFailure);
+		expect(failure).toBe(`连不上后端（${url}）：后端回了 HTTP 503`);
+		expect(probe.connection.state.status).toBe("connecting");
+		// 不是令牌被拒：1 秒后照常再连一次。
+		await until(() => upgrades >= 2);
+		expect(probe.connection.state.status).toBe("connecting");
 	});
 
 	it("令牌被拒绝以后不收新消息，被拒之前排着的照旧留着；其他操作的提示不盖掉被拒的说明", async () => {
@@ -251,7 +279,7 @@ describe("连接", () => {
 		// 还在连接中时输入的，照常进待发列表。
 		expect(probe.connection.send("被拒之前输入的")).toBe(true);
 		const rejected = await probe.waitFor((state) => (state.status === "rejected" ? state.error : undefined));
-		expect(rejected).toBe("令牌被拒绝：删掉 cli/config.json 里的 token，再重新打开 tga cli");
+		expect(rejected).toBe("令牌被拒绝：把配置文件里的 token 换成后端数据目录里 token 文件的内容，再重新打开 tga cli");
 
 		expect(probe.connection.send("被拒以后输入的")).toBe(false);
 		expect(probe.connection.state.pending.map((message) => [message.text, message.status])).toEqual([
@@ -1157,12 +1185,14 @@ describe("心跳（假定时器）", () => {
 		// 距离上次 ping 满 45 秒：断开，再过 1 秒重连。
 		vi.advanceTimersByTime(1);
 		await probe.waitFor(statusIs("reconnecting"));
+		expect(probe.connection.state.connectFailure).toBe(`连不上后端（${backend.url}）：超过 45 秒没有收到后端的消息`);
 		vi.advanceTimersByTime(999);
 		await realSleep(100);
 		expect(backend.sockets).toHaveLength(1);
 		vi.advanceTimersByTime(1);
 		await probe.waitFor(statusIs("connected"));
 		expect(backend.sockets).toHaveLength(2);
+		expect(probe.connection.state.connectFailure).toBeUndefined();
 	});
 
 	it("握手卡住也算断线：从发起连接算起 45 秒还没连上就断开，1 秒后重连", async () => {
@@ -1186,6 +1216,9 @@ describe("心跳（假定时器）", () => {
 		const changes = probe.history.length;
 		vi.advanceTimersByTime(1);
 		await until(() => probe.history.length > changes && backend.sockets[0]?.readyState === WebSocket.CLOSED);
+		expect(probe.connection.state.connectFailure).toBe(
+			`连不上后端（${urlOf(proxy.port)}）：超过 45 秒没有收到后端的消息`,
+		);
 		proxy.blockDownstream(false);
 		vi.advanceTimersByTime(999);
 		await realSleep(100);

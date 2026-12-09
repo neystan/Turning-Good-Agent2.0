@@ -53,6 +53,7 @@ function stateWith(options: {
 	docs?: Record<string, unknown>;
 	pending?: PendingMessage[];
 	error?: string;
+	connectFailure?: string;
 }): ConnectionState {
 	const view =
 		options.docs === undefined
@@ -64,6 +65,7 @@ function stateWith(options: {
 		view,
 		pending: options.pending ?? [],
 		error: options.error,
+		connectFailure: options.connectFailure,
 	};
 }
 
@@ -515,6 +517,25 @@ describe("状态栏", () => {
 			),
 		).toEqual(["没有需要回答的内容"]);
 		expect(lines(stateWith({ status: "rejected", error: "令牌被拒绝：……" }))).toEqual(["令牌被拒绝：……"]);
+	});
+
+	it("没连上时显示连不上的原因：排在操作的提示之后、断线前的模型失败之前；连上以后不显示", () => {
+		const failed = { runFailure: { taskId: 1, inputs: [1], reason: "model_error", detail: "401 Unauthorized" } };
+		const reason = "连不上后端（ws://127.0.0.1:17420）：连接被拒绝（ECONNREFUSED）";
+		const lines = (state: ConnectionState) => plain(statusText(state)).slice(1);
+
+		expect(lines(stateWith({ status: "reconnecting", connectFailure: reason, docs: { "pi.live": failed } }))).toEqual(
+			[reason],
+		);
+		expect(lines(stateWith({ status: "connecting", connectFailure: reason }))).toEqual([reason]);
+		expect(
+			lines(
+				stateWith({ status: "reconnecting", connectFailure: reason, error: "不确定是否已经新建，用 /list 看看" }),
+			),
+		).toEqual(["不确定是否已经新建，用 /list 看看"]);
+		expect(lines(stateWith({ status: "connected", connectFailure: reason, docs: { "pi.live": failed } }))).toEqual([
+			"模型出错：401 Unauthorized",
+		]);
 	});
 
 	it("界面自己的提示占用失败原因那一行，盖住失败原因：error 是红色，notice 是灰色", () => {

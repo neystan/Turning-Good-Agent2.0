@@ -1,5 +1,6 @@
-// 整份替换文件的写法：先写临时文件并落盘，再改名替换原文件。models.json 和 TGA.md 共用。
-// 临时文件名是 <文件名>.<UUID>.tmp；进程在写入中途被强行结束时它会留下，启动时用 removeLeftoverTemps() 清理。
+// 整份替换文件的写法：先写临时文件并落盘，再改名替换原文件。后端的 models.json、TGA.md 和 CLI 的配置文件共用。
+// 只用 Node 自带的模块，server/ 和 cli/ 都可以引入。
+// 临时文件名是 <文件名>.<UUID>.tmp；进程在写入中途被强行结束时它会留下，后端启动时用 removeLeftoverTemps() 清理。
 import { randomUUID } from "node:crypto";
 import { open, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
