@@ -405,7 +405,7 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 容器不可用时不退回：退回去等于悄悄取消隔离。OpenClaw 的沙箱后端出错时也不退回宿主执行；Claude Code 默认会警告后不隔离执行，这里不照它做。后端照常回复，是因为循环和容器分开了：Claude Cowork 把循环挪出虚拟机，理由同样是虚拟机起不来时仍能回应用户。
 - Windows 上也经 pi-env：两个平台只有守护进程的启动方式不同，Windows 上的测试也能覆盖同一套代码。Claude Code 的沙箱同样不支持原生 Windows。
 
-调研和出处见 docs/research/agent-cloud-computer.md，细节见 docs/phases/phase-b-2.md。
+调研和出处见 docs/research/agent-cloud-computer.md，细节见 docs/phases/done/phase-b-2.md。
 
 ## 2026-12-09 执行环境隔离（B-2）：原型以后的调整
 
@@ -425,7 +425,7 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 不做用户编号映射：做得到，好处是逃出容器以后读不了数据目录。代价是镜像要多存一份改过归属的副本（原型里 459 MB 变成 837 MB），容器里建的文件 tga 可能读不了、以 tga 身份打包的备份会失败，测试建的文件也删不掉。开发者的取向是够用、省事（上一条），逃出容器后是 tga 账户已经在接受的风险里。
 - ping：它要发原始数据包的权限，Podman 默认不给容器；原型里（WSL2）内核的 `ping_group_range` 设置也不让 slirp4netns 代发 ICMP。为它加权限、改内核设置不值得，查网络用 curl。
 
-原型的逐项结果见 docs/phases/phase-b-2.md 第 8 节。
+原型的逐项结果见 docs/phases/done/phase-b-2.md 第 8 节。
 
 ## 2026-12-09 执行环境隔离（B-2）：部署时的调整
 
@@ -441,7 +441,7 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 等挂载：`/etc/fstab` 里这两处挂载带 `nofail`（挂不上时服务器照常开机），代价是开机时不保证排在别的服务前面。加上以后顺序是确定的；挂不上时 tga 的用户级 systemd 不启动，工具出错，挂回来以后一条命令恢复（WSL2 里试过）。
 - 198.18.0.0/15：这一段是留给网络设备做性能测试的，公网上没有，代理软件拿它当虚拟网卡的地址，fake-ip 模式下还拿它当假地址。服务器上代理的虚拟网卡就在这一段，容器经它连得到服务器上监听所有地址的服务：现在是 sshd 和代理自己的两个端口；后端只听 127.0.0.1，连不上。挡掉这一段能堵上这条路，但代理以后换成 fake-ip 模式时，容器会一个网站都连不上。web_fetch 的地址规则对这一段也是不拦（2026-12-08"网页工具（A-5）"）。现在连得到的 sshd 本来就对公网开放、只认密钥，所以先不挡。要挡的话，在 `deploy/sandbox/user-limits.conf` 的 `IPAddressDeny=` 里加上这一段。
 
-第 4 步的验证结果见 docs/phases/phase-b-2.md 的 13.1。
+第 4 步的验证结果见 docs/phases/done/phase-b-2.md 的 13.1。
 
 ## 2026-12-09 执行环境隔离（B-2）：加固的取舍
 
@@ -459,4 +459,4 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 不加的三项，都实测到会改变容器里的行为：`RestrictSUIDSGID` 让容器里设不了 suid、sgid 位，带这种文件的软件包（sudo、passwd 等）装不上，直接违背"agent 可以自己装软件"；`LockPersonality` 让 `linux32` 用不了；`SystemCallArchitectures=native` 让 32 位程序一运行就被内核结束。后两项用得少，但出了问题很难看出原因，而它们给后端带来的保护有限。
 - `OOMScoreAdjust`：给后端调低以后，容器里的命令继承到同样的值，变得和后端一样不容易被结束，和目的正相反。不调时后端和容器里的命令都是 0，容器的 1 号进程是 200。容器这边有 2 GiB 的内存上限，到了上限内核只在容器的范围里挑进程结束（服务器上实测过），轮不到全系统内存不足时排先后。
 
-逐项的结果见 docs/phases/phase-b-2.md 的 9.1。
+逐项的结果见 docs/phases/done/phase-b-2.md 的 9.1。

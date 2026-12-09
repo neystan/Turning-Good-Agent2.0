@@ -1,6 +1,6 @@
 # 阶段 B-2：执行环境隔离
 
-状态：进行中。讨论和决定见 DECISIONS 2026-12-09"执行环境隔离（B-2）"和它后面的"原型以后的调整""部署时的调整"，调研见 [research/agent-cloud-computer.md](../research/agent-cloud-computer.md)。
+状态：已完成（2026-12-09），已归档。本文只作历史记录，不作为开发依据：当前行为以 [SPEC.md](../../SPEC.md) 为准，代码怎么组织以 [ARCHITECTURE.md](../../ARCHITECTURE.md) 为准，服务器上怎么装、怎么操作以 [deploy/README.md](../../../deploy/README.md) 为准。讨论和决定见 DECISIONS 2026-12-09"执行环境隔离（B-2）"和它后面的"原型以后的调整""部署时的调整"，调研见 [research/agent-cloud-computer.md](../../research/agent-cloud-computer.md)。
 
 ## 1. 目标
 
@@ -52,12 +52,12 @@
   - Quadlet 生成的服务用 `podman run --replace --rm`，停止时还会删掉容器（[Red Hat：Quadlet](https://www.redhat.com/en/blog/quadlet-podman)）。
   - rootless Podman 在 5.0 以前默认用 slirp4netns 联网（[Arch Wiki](https://wiki.archlinux.org/title/Podman)、[Podman 博客](https://blog.podman.io/2024/10/podman-5-3-changes-for-improved-networking-experience-with-pasta/)）；slirp4netns 的 `allow_host_loopback` 默认是 false，容器连不到宿主的回环地址（[Podman 文档的 network 选项](https://sources.debian.org/src/podman/5.4.2%2Bds1-2/docs/source/markdown/options/network.md)）。
   - Ubuntu 的 `chromium-browser` 软件包只是装 snap 的过渡包（[Ubuntu 博客](https://ubuntu.com/blog/chromium-in-ubuntu-deb-to-snap-transition)）；Playwright 的官方镜像有基于 Ubuntu 24.04（noble）的（[Playwright Docker 文档](https://playwright.dev/docs/docker)）。
-- 成熟产品的做法见 [research/agent-cloud-computer.md](../research/agent-cloud-computer.md)，这里只列直接照着做的：
+- 成熟产品的做法见 [research/agent-cloud-computer.md](../../research/agent-cloud-computer.md)，这里只列直接照着做的：
   - OpenClaw、Hermes：agent 循环和密钥在宿主，文件工具和命令一起进容器；容器长期保留，数据目录挂在容器外，升级就是从镜像重建。
   - OpenClaw：沙箱后端出错时不退回宿主执行；进程数上限默认 1024。
   - Hermes：容器去掉不需要的特权；名字含 KEY、TOKEN、SECRET、PASSWORD 的环境变量不进容器。
   - Grok Bot：一个账户一台电脑，所有 Bot 共用；重置时清掉自己装的软件，工作区保留。
-- 阶段 A 全仓审阅（[reviews/2026-12-08-phase-a.md](../reviews/2026-12-08-phase-a.md)）第 8、9、11 项；B-1 整体审查（[reviews/2026-12-09-b-1.md](../reviews/2026-12-09-b-1.md)）第 2 条修复后登记的符号链接问题（STATUS 的 B-2 顺带）。
+- 阶段 A 全仓审阅（[reviews/2026-12-08-phase-a.md](../../reviews/2026-12-08-phase-a.md)）第 8、9、11 项；B-1 整体审查（[reviews/2026-12-09-b-1.md](../../reviews/2026-12-09-b-1.md)）第 2 条修复后登记的符号链接问题（STATUS 的 B-2 顺带）。
 
 ## 4. 改动的文件
 
@@ -458,7 +458,7 @@ AppArmor 在 WSL2 里测不出来（内核没开）。服务器上已确认有 P
 | 3（已完成） | 容器模式：`--sandbox`，容器里的路径和新的系统提示，Containerfile，`create.sh`，容器模式的测试，CI 里构建镜像 | 第 14 节第 3、4 条 | WSL2 和 GitHub Actions 上容器模式的测试通过 |
 | 4（已完成） | 部署：`tga-sandbox.service`、`user-limits.conf`、磁盘映像、`deploy/README.md`；先在 WSL2 里照着装一遍（包括恢复步骤），再在服务器上装 | 第 14 节第 5 至 9 条 | 服务器上工具在容器里执行，完成标准里服务器上的各条都符合。结果见 13.1 |
 | 5（已完成） | 加固：`tga.service` 的加固选项和内存不足时的先后 | 第 14 节第 10 条 | 服务器上加固以后功能都正常。结果见 9.1：加了 12 项，3 项和内存不足时的先后没加 |
-| 6 | 收尾：规格、架构说明、STATUS；改错检查；本文和 `phase-b-2.html` 移到 `docs/phases/done/` | 第 14 节全部 | 第 14 节全部满足 |
+| 6（已完成） | 收尾：规格、架构说明、STATUS；改错检查；本文和 `phase-b-2.html` 移到 `docs/phases/done/` | 第 14 节全部 | 第 14 节全部满足。改错检查的结果见 13.2 |
 
 ### 13.1 第 4 步的结果
 
@@ -499,6 +499,18 @@ WSL2 里照部署说明走过的（都按说明里的命令原样执行）：
 | 9 上限和故障 | 内存：峰值停在 2048 MB，耗内存的进程每次都被内核结束，后端 1 到 2 秒回复。进程：停在 1024 个，这时新的命令执行不了，进程退掉以后恢复。CPU：用到 148%。磁盘：写满时系统盘还是 50%，后端照常回复，模型自己删掉大文件后恢复。以上期间后端的进程没有换过。停掉容器的服务：bash 的出错说明是"执行环境不可用：Error: can only create exec sessions on running containers: container state improper"，web_search 照常，启动后下一条命令成功。回答进行中强行结束后端：容器里它起的 `sleep 45` 和守护进程都没了，后端 5 秒后自己重启 |
 
 服务器上和说明不同的只有一步：原来的工作文件夹里有三个对话的文件，挂映像之前先复制进映像（逐个文件核对一致），原处清空后当挂载点。
+
+### 13.2 第 6 步：改错检查
+
+2026-12-09。把这一阶段的产品代码一处一处故意改错，每改一处跑相关的测试，看测试能不能发现。范围是 `execution-env.ts` 全部、`extension.ts` 里片段 `environment` 的部分、`serve.ts` 和 `serve-command.ts` 里和执行环境有关的部分，一共 32 处；其中 7 处只有 Linux 上容器模式的测试才查得出来。
+
+- 第一遍（Windows，25 处）：22 处被发现，3 处没有。
+  - 不是连接类的出错（比如找不到文件）也被改写成"执行环境不可用"：没有测试看普通出错的说明。补了一条：读一个不存在的文件，出错说明是找不到文件。
+  - 日志里的诊断输出不加"执行环境："、不去控制字符：这个函数没有直接的测试（前一处 Linux 上容器模式的测试查得出来，后一处哪里都查不出来）。把它导出，补了一条直接测的：带颜色序列、响铃和超长的行。
+- 梳理要改哪些地方时另外发现一处，改了产品代码：启动信息里"执行环境"那一行原来按命令行参数写，参数没传到后端时，后端在本机模式下运行，这一行却照样写着容器名，而部署说明正是靠这一行检查有没有漏掉 `--sandbox`。改成按后端实际收到的容器名写。
+- 补完以后重跑：Windows 上 25 处、WSL2 上 32 处，全部被发现。
+
+没有纳入的：`deploy/` 下的脚本和服务文件。它们没有自动测试，靠在 WSL2 和服务器上照部署说明实际验证（13.1、9.1）。
 
 ## 14. 完成标准
 
