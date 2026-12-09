@@ -1,5 +1,5 @@
 // 单独一个文件：这里把 node:fs/promises 的 rename 换成可以控制失败的版本，不影响其他测试文件。
-import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -97,6 +97,44 @@ it.runIf(PLATFORM === "win32")(
 		expect(await readdir(dir)).toEqual(["TGA.md"]);
 	},
 );
+
+/** 像用 dotfiles 管理配置那样：真正的文件在 dotfiles/ 下、名字也不同，dir 里只放一个指向它的符号链接 link.md。 */
+async function linkToDotfile(content: string): Promise<{ link: string; real: string; realDir: string }> {
+	const realDir = join(dir, "dotfiles");
+	await mkdir(realDir);
+	const real = join(realDir, "tga-notes.md");
+	if (content !== "") await writeFile(real, content);
+	const link = join(dir, "link.md");
+	await symlink(real, link);
+	return { link, real, realDir };
+}
+
+// 本机 Windows 没有权限建符号链接，下面三条只在其他平台上跑。
+it.skipIf(PLATFORM === "win32")("路径是符号链接时，写进它指向的文件：链接保留，两边都不留临时文件", async () => {
+	const { link, real, realDir } = await linkToDotfile("原来的内容\n");
+	await writeAtomically(link, "新的内容\n");
+	expect((await lstat(link)).isSymbolicLink()).toBe(true);
+	expect(await readFile(real, "utf8")).toBe("新的内容\n");
+	expect((await readdir(dir)).sort()).toEqual(["TGA.md", "dotfiles", "link.md"]);
+	expect(await readdir(realDir)).toEqual(["tga-notes.md"]);
+});
+
+it.skipIf(PLATFORM === "win32")("符号链接指向的文件不存在时，照旧写给定的路径：链接被换成普通文件", async () => {
+	const { link, realDir } = await linkToDotfile("");
+	await writeAtomically(link, "新的内容\n");
+	expect((await lstat(link)).isFile()).toBe(true);
+	expect(await readFile(link, "utf8")).toBe("新的内容\n");
+	expect(await readdir(realDir)).toEqual([]);
+});
+
+it.skipIf(PLATFORM === "win32")("清理残留的临时文件：路径是符号链接时，到它指向的文件旁边去找", async () => {
+	const { link, realDir } = await linkToDotfile("内容");
+	await writeFile(join(realDir, "tga-notes.md.0f8fad5b-d9cb-469f-a165-70867728950e.tmp"), "残留");
+	const logs: string[] = [];
+	await removeLeftoverTemps(link, (line) => logs.push(line));
+	expect(await readdir(realDir)).toEqual(["tga-notes.md"]);
+	expect(logs).toEqual([]);
+});
 
 it("清理残留的临时文件：只删 <文件名>.<UUID>.tmp，名字相近的别的文件不动，不记日志", async () => {
 	const leftovers = [

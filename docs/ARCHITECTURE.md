@@ -141,7 +141,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 - `atomic-write.ts`：只用 Node 自带的模块，`server/` 和 `cli/` 都用它。
   - `writeAtomically()` 先写同一目录的临时文件 `<文件名>.<UUID>.tmp`（0o600）并落盘，再用 `renameWithRetry()` 改名替换：Windows 上遇到 EPERM、EACCES、EBUSY 时稍等再试，最多 10 次，按次数算、不按时间（后端被同步任务占住时计时器等不到）。失败时删掉临时文件，再把错误抛出去。后端的 models.json、TGA.md 和 CLI 的配置文件共用。
-  - `removeLeftoverTemps()` 删掉一个文件上次没写完留下的临时文件（进程在写入中途被强行结束时会留下），删不掉的交给日志，不抛错。`startServer()` 拿到单实例锁以后，对 models.json 和 TGA.md 各调一次；CLI 不清理配置文件的残留（SPEC 第 2 节）。
+  - 路径是符号链接时，`resolveTarget()` 先用 `realpath()` 找到它最终指向的文件，临时文件写在那个文件旁边，改名替换的也是它，链接保留；解析不了时（比如文件还不存在）用给定的路径。npm 的 write-file-atomic 也这样做。
+  - `removeLeftoverTemps()` 删掉一个文件上次没写完留下的临时文件（进程在写入中途被强行结束时会留下），删不掉的交给日志，不抛错。它也经 `resolveTarget()`，到临时文件实际所在的目录去找。`startServer()` 拿到单实例锁以后，对 models.json 和 TGA.md 各调一次；CLI 不清理配置文件的残留（SPEC 第 2 节）。
 
 **CLI（cli/）**
 
@@ -325,6 +326,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 改名替换 models.json 失败：`model-config-write-failure.test.ts` 用 `vi.mock` 换掉 `node:fs/promises` 的 `rename`，让它失败，检查临时文件已删掉、原文件没变。单独一个文件，不影响其他测试。TGA.md 的同一种情况在 `tga-md-write-failure.test.ts`，做法相同。这两个测试让 `rename` 一直失败，Windows 上先重试完才出错。
   - 残留的临时文件：`atomic-write.test.ts` 放好几个名字相近的文件，只有 `<文件名>.<UUID>.tmp` 被删；删不掉用同名的文件夹模拟（`rm` 不带 `recursive` 删不掉文件夹）。`serve.test.ts` 在启动前放好 models.json 和 TGA.md 的临时文件，启动以后它们不在了。数据目录的 0o700 和 models.json 的 0o600 一样，只在非 Windows 上测。
   - 改名时的重试：`atomic-write.test.ts` 也换掉 `rename`，测先失败几次再成功、一直失败、别的错误代号。重试只在 Windows 上做，测试里临时改 `process.platform`，在哪个平台上跑都测得到两种情况。另有一条只在 Windows 上跑：真的打开着目标文件，改名先失败，关掉以后重试成功。
+  - 符号链接：`atomic-write.test.ts` 建一个指向别的目录、别的文件名的链接，测三种情况：写入以后链接还在，指向的文件已更新，两边都不留临时文件；链接指向的文件不存在时，照旧写给定的路径；清理残留时到指向的文件旁边去找。本机 Windows 没有权限建符号链接，这三条只在非 Windows 上跑。
   - 密钥：添加成功和各种失败时，收集后端日志和回应，检查都不含密钥。
   - models.json 不是 UTF-8：模型名写成 GBK 编码的字节，其余是 ASCII（宽松解码时这份文件照样能读）。启动时拒绝、重新读取时报告问题并沿用旧配置、添加厂商时不写入且文件逐字节不变，三处都测。
   - 工具调用：假模型用 pi-ai 的 `fauxToolCall` 预设调用（回答的 `stopReason` 是 `toolUse`），工具真的在临时数据目录的工作文件夹里执行。

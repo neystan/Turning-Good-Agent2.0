@@ -32,7 +32,7 @@
 - Windows 上是 `C:\Users\<用户名>\.tgagent\`。`tga serve --data <目录>` 只替换 `server/` 这一层。CLI 默认用 `~/.tgagent/cli/config.json`，`tga cli --config <文件>` 换一个（6.1）；令牌要自己填进配置，是后端数据目录里 `token` 文件的内容。
 - 不写日志文件，日志直接打印到后端的终端。
 - 后端新建数据目录时用 0o700 权限（只有自己能进；上层目录也是新建的话同样），里面的 tga.db 等文件其他账户就读不到；已有的目录不改。`token` 新建时用 0o600 权限，已有的文件重写时不改权限；`/model add` 改写的 models.json、`edit_tga_md` 写的 TGA.md 和 CLI 写的配置文件每次都经新建的临时文件写入（下一条），写完就是 0o600。这些权限在 Windows 上不起作用，在 Linux（服务器）上生效。
-- models.json、TGA.md 和 CLI 的配置文件写入时，先写同一目录里的临时文件 `<文件名>.<UUID>.tmp`，再改名替换。写到一半时进程被强行结束或断电，临时文件会留下（models.json 的是带密钥的完整副本，配置文件的带令牌）：后端的下次启动时删掉（3.2）；CLI 的不自动删。
+- models.json、TGA.md 和 CLI 的配置文件写入时，先写同一目录里的临时文件 `<文件名>.<UUID>.tmp`，再改名替换；它们是符号链接时，写的是链接指向的文件，临时文件也在那个文件旁边（第 8 节"符号链接"）。写到一半时进程被强行结束或断电，临时文件会留下（models.json 的是带密钥的完整副本，配置文件的带令牌）：后端的下次启动时删掉（3.2）；CLI 的不自动删。
 - 迁移或重置：先停后端，再复制或删除整个 `server/`。后端运行时不要单独复制 `tga.db`。备份和恢复见第 9 节。
 - 不在 `server/` 里、迁移和重置都管不到的文件：
   - bash 输出超长时的完整输出（3.10）：在系统临时文件夹，每次新建一个目录，不自动删除；路径随工具结果存进 tga.db。
@@ -851,7 +851,7 @@ type Push =
 | TGA.md 的编码 | 只认 UTF-8（可以带 BOM）。其他编码算读不了：不注入乱码，`edit_tga_md` 出错、不改写文件。Windows PowerShell 5.1 的 `Set-Content`、`>` 和 `Out-File` 默认都不写 UTF-8，要加 `-Encoding utf8` |
 | TGA.md 的位置 | 在数据目录里，迁移、重置随 `server/` 一起。服务器上的 TGA.md 在开发者电脑上打不开：可以问 TGA（让它说出内容，或者用 `edit_tga_md` 改），也可以 SSH 上去用 `sudoedit -u tga` 改（deploy/README.md 第 5 节）；以后由桌面版提供界面（DECISIONS 2026-12-09"上云（B-1）"） |
 | 子 agent 和 TGA.md | 现在没有子 agent。以后子 agent 的对话也会带上 TGA.md（所有对话都用同样的扩展），阶段 B 做子 agent 时再定（STATUS 已登记） |
-| 符号链接 | 后端写 models.json 和 TGA.md 都是先写临时文件再改名替换；它们是符号链接时，按 rename(2) 的规定，被换掉的是链接本身，变成普通文件，原来指向的文件不变。本机 Windows 没有权限建符号链接，没有实测 |
+| 符号链接 | models.json、TGA.md 和 CLI 的配置文件是符号链接时，写入先找到链接最终指向的文件，在它旁边写临时文件、再改名替换它，链接保留（npm 的 write-file-atomic 也这样做）；后端启动时也到那里清理残留的临时文件。链接指向的文件不存在时，照旧写给定的路径，链接被换成普通文件。Linux 上有测试；本机 Windows 没有权限建符号链接，没有实测 |
 | 双向文字控制符 | CLI 不去掉 U+202E 这类字符，有的终端会按它重排文字，显示的命令可能和实际执行的不同。现在执行命令不需要确认，没有影响；阶段 B 做敏感操作确认时一并处理（STATUS 已登记） |
 | 平台 | 在 Windows 上开发，正式运行在 Ubuntu 24.04 服务器上。每次推送由 GitHub Actions 在 Linux 上跑检查和测试，本机用 WSL2 排查 Linux 上的问题；macOS 没有验证过 |
 | 断电 | SQLite 用 WAL 和 `synchronous=NORMAL`：进程崩溃不丢已提交的内容，断电或主机故障时可能丢失最近的提交。pi-durable 的说明只写"the newest may be lost"，没说几次，忙的时候可能不止一两次 |

@@ -1,8 +1,9 @@
 // 整份替换文件的写法：先写临时文件并落盘，再改名替换原文件。后端的 models.json、TGA.md 和 CLI 的配置文件共用。
 // 只用 Node 自带的模块，server/ 和 cli/ 都可以引入。
 // 临时文件名是 <文件名>.<UUID>.tmp；进程在写入中途被强行结束时它会留下，后端启动时用 removeLeftoverTemps() 清理。
+// 给的路径是符号链接时，写的是它指向的文件，链接保留（见 resolveTarget()）。
 import { randomUUID } from "node:crypto";
-import { open, readdir, rename, rm } from "node:fs/promises";
+import { open, readdir, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -34,11 +35,21 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
 }
 
 /**
- * 先写到同一目录的临时文件并落盘，再改名替换原文件：任何时候断电，原文件都是完整的。
+ * 真正要替换的文件：path 是符号链接时，是它最终指向的文件。改名替换链接本身会把链接换成普通文件，
+ * 原来指向的文件不再更新（比如用 dotfiles 管理的配置）。解析不了时（比如文件还不存在）用 path 本身。
+ * npm 的 write-file-atomic 也这样做：先 realpath，失败时用原来的路径。
+ */
+async function resolveTarget(path: string): Promise<string> {
+	return realpath(path).catch(() => path);
+}
+
+/**
+ * 先写到目标文件旁边的临时文件并落盘，再改名替换目标文件：任何时候断电，原文件都是完整的。目标见 resolveTarget()。
  * 临时文件只有自己能读写（0600，Windows 上不起作用）。改名见 renameWithRetry()。失败时删掉临时文件，再把错误抛出去。
  */
 export async function writeAtomically(path: string, text: string): Promise<void> {
-	const temp = `${path}.${randomUUID()}.tmp`;
+	const target = await resolveTarget(path);
+	const temp = `${target}.${randomUUID()}.tmp`;
 	try {
 		const handle = await open(temp, "wx", 0o600);
 		try {
@@ -47,7 +58,7 @@ export async function writeAtomically(path: string, text: string): Promise<void>
 		} finally {
 			await handle.close();
 		}
-		await renameWithRetry(temp, path);
+		await renameWithRetry(temp, target);
 	} catch (error) {
 		await rm(temp, { force: true });
 		throw error;
@@ -59,10 +70,12 @@ export async function writeAtomically(path: string, text: string): Promise<void>
  * 临时文件留在原地，models.json 的是带密钥的完整副本，换了密钥以后旧密钥还在里面。
  * 只在拿到单实例锁以后调用，这时没有别的写入在进行。删掉的不记日志；删不掉的交给 log 记一行，不抛错，
  * 残留的临时文件不该让后端起不来（PostgreSQL 启动时清理临时文件也是这样）。
+ * path 是符号链接时，临时文件写在它指向的文件旁边（resolveTarget()），也到那里去找。
  */
 export async function removeLeftoverTemps(path: string, log: (line: string) => void): Promise<void> {
-	const dir = dirname(path);
-	const name = basename(path);
+	const target = await resolveTarget(path);
+	const dir = dirname(target);
+	const name = basename(target);
 	let entries: string[];
 	try {
 		entries = await readdir(dir);
