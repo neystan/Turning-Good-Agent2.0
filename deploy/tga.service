@@ -1,5 +1,7 @@
 # TGA 后端的 systemd 服务。安装和更新的步骤见同目录的 README.md。
 # 以专门的 tga 账户运行（不能登录、不能 sudo），数据在 tga 的默认数据目录 /home/tga/.tgagent/server。
+# 读、写、编辑、bash 四个工具在容器 tga-sandbox 里执行（--sandbox）；容器由 tga 的用户级 systemd 管（sandbox/tga-sandbox.service）。
+# 不写它和容器谁先启动：系统服务没法排在用户级服务之后。后端第一次用到工具时才连容器，连不上时工具出错并说明原因，下一次再连。
 [Unit]
 Description=TGA 后端
 After=network-online.target
@@ -10,8 +12,10 @@ Type=simple
 User=tga
 Group=tga
 WorkingDirectory=/opt/tgagent
-# 和 npm link 生成的 tga 命令一样，关掉 node:sqlite 的实验性功能警告。
-ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /opt/tgagent/src/main.ts serve
+# 后端用 podman exec 在容器里启动守护进程。rootless Podman 靠 XDG_RUNTIME_DIR 找到运行状态和 tga 的用户级 systemd，
+# systemd 不给系统服务设这个变量；用户编号每台机器不同，所以用 sh 现算（$$ 在这里是一个 $）。
+# --disable-warning：和 npm link 生成的 tga 命令一样，关掉 node:sqlite 的实验性功能警告。
+ExecStart=/bin/sh -c 'XDG_RUNTIME_DIR=/run/user/$$(id -u) exec /usr/bin/node --disable-warning=ExperimentalWarning /opt/tgagent/src/main.ts serve --sandbox tga-sandbox'
 # systemctl stop 发 SIGTERM，后端正常关闭、退出码 0，不重启；存储出错或被强行结束时退出码不是 0，5 秒后重启。
 Restart=on-failure
 RestartSec=5

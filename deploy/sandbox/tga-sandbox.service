@@ -1,0 +1,22 @@
+# TGA 执行环境容器的服务。安装、重建和检查的步骤见 deploy/README.md 第 9 节。
+# 这是 tga 账户的用户级服务：装在 /etc/systemd/user/（归 root，tga 改不了），只给 tga 启用，
+# 由 tga 的用户级 systemd 管（loginctl enable-linger tga 以后，它随服务器开机启动）。
+# 不做成系统服务：那样后端所在的 tga.service 没有权限用 podman exec 往容器里放进程。
+# 资源上限和网络限制不写在这里，加在 user@<tga 的用户编号>.service 上（同目录的 user-limits.conf）。
+[Unit]
+Description=TGA 执行环境容器
+ConditionUser=tga
+# 容器挂的是磁盘映像里的 workspace/；数据目录里的 workspace 是它的另一个入口（绑定挂载），备份从那里读。
+# 这个入口没挂上时不启动，免得容器照常写、备份里却是空的。映像本身没挂上时，容器要挂的路径不存在，podman 自己就启动失败。
+AssertPathIsMountPoint=/home/tga/.tgagent/server/workspace
+
+[Service]
+# 启动和停止的是同一个容器（create.sh 建好的那个），所以装过的软件在重启后还在。
+ExecStart=/usr/bin/podman start --attach tga-sandbox
+ExecStop=/usr/bin/podman stop --time 10 tga-sandbox
+# 容器不管怎么退出的都重新启动。
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -52,7 +52,7 @@ test/
 ├─ *.test.ts
 └─ fixtures/
 deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  README.md
-             sandbox/Containerfile  sandbox/create.sh
+             sandbox/Containerfile  sandbox/create.sh  sandbox/tga-sandbox.service  sandbox/user-limits.conf
 .github/workflows/ci.yml
 ```
 
@@ -221,13 +221,25 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 这些文件不是 TypeScript，不在 npm 脚本的检查范围里。怎么装、怎么用见 `deploy/README.md`，行为见 SPEC 第 9 节。
 
 - `sandbox/Containerfile`：执行环境的镜像 `tga-sandbox`。Ubuntu 24.04，预装常用的命令行工具、Python 和 Node；守护进程不在镜像里。
-- `sandbox/create.sh <容器名> <工作文件夹>`：用这个镜像创建容器，只创建、不启动。部署和测试共用。工作文件夹挂成容器里的 `/workspace`；守护进程从脚本所在仓库的 `node_modules` 里按架构选出来，只读挂到 `/opt/pi-env`，版本总和后端装的 pi-env 一致；网络用 slirp4netns；容器的命令是 `sleep infinity`，等后端用 `podman exec` 来启动守护进程。不映射端口，不加权限，不传环境变量。
-- `tga.service`：后端的 systemd 服务。以 tga 账户运行 `/opt/tgagent/src/main.ts serve`，开机自启，出错退出时 5 秒后重启。没有加固选项，留给 B-2。
+- `sandbox/create.sh <容器名> <工作文件夹>`：用这个镜像创建容器，只创建、不启动。部署和测试共用。工作文件夹挂成容器里的 `/workspace`；守护进程从脚本所在仓库的 `node_modules` 里按架构选出来，只读挂到 `/opt/pi-env`，版本总和后端装的 pi-env 一致；网络用 slirp4netns；容器的命令是 `sleep infinity`，等后端用 `podman exec` 来启动守护进程。不映射端口，不加权限，不传环境变量。服务器上给它的工作文件夹是磁盘映像里的 `/var/lib/tga-sandbox/workspace`，不是数据目录里的那个挂载点：映像没挂上时路径不存在，容器启动失败，不会写到系统盘上。
+- `sandbox/tga-sandbox.service`：容器的服务，是 tga 账户的用户级服务（装在 `/etc/systemd/user/`，只给 tga 启用）。`podman start --attach` 启动、`podman stop` 停止同一个容器，退出了 5 秒后重启。启动前检查 `server/workspace` 是挂载点。不做成系统服务的原因：后端在 `tga.service` 里，`podman exec` 要把进程放进容器的 cgroup，两个系统服务之间内核不允许；都在 tga 的用户级 systemd 名下就可以（DECISIONS 2026-12-09"原型以后的调整"）。
+- `sandbox/user-limits.conf`：加在 `user@<tga 的用户编号>.service` 上的补充配置（装在 `/etc/systemd/system/user@<编号>.service.d/`）。内存、CPU、进程数的上限和 `IPAddressDeny=` 的网段都在这里；另有一条 `RequiresMountsFor=`，让 tga 的用户级 systemd 等映像和工作文件夹挂上以后再启动。容器、容器的网络进程（slirp4netns）、`podman exec` 和它在容器里起的进程都在这个服务的 cgroup 里，所以一处就管住了。
+- `tga.service`：后端的 systemd 服务。以 tga 账户运行 `/opt/tgagent/src/main.ts serve --sandbox tga-sandbox`，开机自启，出错退出时 5 秒后重启。`ExecStart` 外面套了一层 `sh -c`，现算出 `XDG_RUNTIME_DIR=/run/user/<tga 的用户编号>`：rootless Podman 靠它找到运行状态和 tga 的用户级 systemd，systemd 不给系统服务设这个变量。不声明和容器的先后。没有加固选项（B-2 第 5 步）。
 - `backup.sh`：备份脚本，由 `tga-backup.service` 以 root 运行。读 `/etc/tga/backup.env`（要归 root、权限 600），以 tga 身份用 `VACUUM INTO` 生成 tga.db 的副本、打包，经管道用 age 加密，再用 gh 建一个 Release。配置里的变量不导出，令牌只交给 gh，以 tga 身份运行的命令继承不到。
 - `tga-backup.service`、`tga-backup.timer`：每周一 0 点备份一次，关机错过了开机补跑。服务设了 `PrivateTmp`，临时文件后端看不到；设了 `HOME=/root`：systemd 不给 root 的服务设 `HOME`，gh 要用它找配置目录。
-- `README.md`：服务器的准备、安装、更新、连接、查看和修改、常用检查、备份、恢复。
+- `README.md`：服务器的准备、安装、更新、连接、查看和修改、常用检查、备份、恢复，以及执行环境的容器（安装、进容器看看、重建、映像写满、映像没挂上）。
 
 改了 `backup.sh` 或这两个 systemd 文件，在 WSL2 里验证：建 tga 账户、数据目录、`/etc/tga/backup.env` 和 `/opt/tgagent`，换上一个记下参数、把附件复制出来的假 gh，经 systemd 跑一次，再解密检查包里的内容；另用 shellcheck 检查脚本。`PrivateTmp` 同时管 `/tmp` 和 `/var/tmp`，假 gh 要把东西复制到别处。
+
+改了 `sandbox/` 下的文件、`tga.service`，或者部署说明里和容器有关的步骤，也在 WSL2 里验证：照 `deploy/README.md` 第 2 节和 9.1 从头装一遍（代码用工作区的副本，models.json 用虚构的），再试更新、重建、写满映像、恢复和重启。几件只有 WSL2 才要注意的事：
+
+- WSL2 里宿主的域名解析服务在 10.255.255.254，在要挡的网段里。要在 `user@<编号>.service.d/` 下多放一个只有 `IPAddressAllow=10.255.255.254` 的补充配置，容器才解析得了域名。服务器上是 127.0.0.53，不用。
+- WSL2 里根目录的挂载传播方式是 private（服务器上是 shared）。rootless Podman 一直留着它第一次运行时的那个挂载命名空间，之后在宿主上新挂的东西，它在 private 时看不到。恢复步骤里重新挂的绑定挂载就是这样，所以容器挂的是映像里的路径，不经过那个挂载点。
+- `wsl --terminate` 再启动，相当于断电重启，用来看开机以后各部分是不是自己恢复。
+- 要让后端服务真的经容器执行工具，又没有真的模型：把 `tga.service` 的 `ExecStart` 临时换成一个用假模型启动后端的脚本（照用户消息里的 JSON 调用工具），再用一个小的 WebSocket 客户端发消息、读回工具结果。这两个脚本是验证时临时写的，不在仓库里。
+- 上限用 cgroup 的文件核对：`/sys/fs/cgroup/user.slice/user-<编号>.slice/user@<编号>.service/` 下的 `memory.peak`、`memory.events`、`pids.current`、`cpu.stat`。
+
+服务器上的验证是同一套办法，模型换成真的：用脚本连上后端，在一个专门的测试对话里让模型执行指定的命令（B-2 的结果见 `docs/phases/done/phase-b-2.md`）。
 
 ## 3. 依赖方向和不变量
 

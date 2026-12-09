@@ -1,20 +1,29 @@
 # 部署说明
 
-把 TGA 的后端部署到一台 Ubuntu 24.04 服务器上：后端由 systemd 以专门的 tga 账户常驻，只监听 127.0.0.1；开发者电脑上的 CLI 经 SSH 隧道连过去；每周把数据加密备份到 GitHub 私有仓库（第 7、8 节）。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）"。
+把 TGA 的后端部署到一台 Ubuntu 24.04 服务器上：
+
+- 后端由 systemd 以专门的 tga 账户常驻，只监听 127.0.0.1；开发者电脑上的 CLI 经 SSH 隧道连过去；
+- 读、写、编辑、bash 四个工具在一个 Podman 容器里执行，容器读不到后端的数据和密钥（第 9 节）；
+- 每周把数据加密备份到 GitHub 私有仓库（第 7、8 节）。
+
+为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）"和"执行环境隔离（B-2）"。
 
 下面的命令都在服务器上、以能 sudo 的账户执行（直接用 root 登录也一样），另有说明的除外。
 
 ## 1. 服务器的准备
 
-- 系统：Ubuntu 24.04 LTS。
+- 系统：Ubuntu 24.04 LTS。内存 4 GiB 以上（容器最多用 2 GiB）；系统盘留出 25 GiB 以上的空余（容器的磁盘映像占 20 GiB）。
 - 登录：只用 SSH 密钥，关闭密码登录。
 - 防火墙（云服务器的安全组）：入方向只开 22。后端不对外开端口。
-- 不要给实例绑定云厂商的角色（比如阿里云的 RAM 角色）：模型的 bash 访问得到实例的元数据服务，绑了角色就能从那里取到临时密钥。
-- 网络：后端要访问模型厂商、Exa、Jina 和网页；服务器上的 git 和 npm 要访问 GitHub 和 npm。连不上时，在系统层面自己配置网络。TGA 不读 `HTTP_PROXY` 这类设置，systemd 服务也不继承登录时的环境变量，所以只设环境变量对后端不起作用。
+- 不要给实例绑定云厂商的角色（比如阿里云的 RAM 角色）：绑了角色，服务器上的程序就能从实例的元数据服务取到临时密钥。模型的 bash 在容器里，连不到元数据服务（9.1 第 4 步）；不绑角色是多一层保险。
+- 网络：
+  - 后端要访问模型厂商、Exa、Jina 和网页；服务器上的 git 和 npm 要访问 GitHub 和 npm；构建容器镜像要访问 docker.io 和 Ubuntu 的软件源。连不上时，在系统层面自己配置网络。
+  - TGA 不读 `HTTP_PROXY` 这类设置，systemd 服务也不继承登录时的环境变量，所以只设环境变量对后端不起作用。
+  - 容器里的程序（apt、pip、curl 等）用的是服务器的网络，服务器连得上的，容器也连得上；内网、元数据服务和服务器本机除外（9.1 第 4 步）。
 
 ## 2. 安装（只做一次）
 
-1. 时区：发给模型的每条消息都带着发送时间，用的是服务器的系统时区。
+1. 时区：发给模型的每条消息都带着发送时间，用的是服务器的系统时区。容器的时区跟着服务器。
 
    ```bash
    sudo timedatectl set-timezone <你所在的时区，比如 Asia/Shanghai>
@@ -64,15 +73,17 @@
    sudo install -o tga -g tga -m 600 ~/models.json /home/tga/.tgagent/server/models.json && rm ~/models.json
    ```
 
-   models.json 的格式见 [SPEC.md](../docs/SPEC.md) 第 4 节。TGA.md、tga.db 和工作文件夹由后端自己建。
+   models.json 的格式见 [SPEC.md](../docs/SPEC.md) 第 4 节。TGA.md 和 tga.db 由后端自己建。
 
-6. 服务：
+6. 执行环境的容器：照 9.1 装好，再回来做下一步。
+
+7. 服务：
 
    ```bash
    sudo install -m 644 /opt/tgagent/deploy/tga.service /etc/systemd/system/tga.service
    sudo systemctl daemon-reload
    sudo systemctl enable --now tga
-   sudo journalctl -u tga -n 20   # 看到"已启动"
+   sudo journalctl -u tga -n 20   # 看到"已启动"和"执行环境：容器 tga-sandbox"
    ```
 
    服务开机自启。存储出错或进程被强行结束时，5 秒后自动重启；models.json 写坏了也会每 5 秒重启一次，日志里一直是同一条错误，改好就起来。
@@ -80,13 +91,23 @@
 ## 3. 更新
 
 ```bash
-cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev && sudo systemctl restart tga
+cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev
+sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 ```
 
-- `deploy/tga.service` 变了的话，重新执行第 2 节第 6 步的前两条命令，再重启服务。
-- `deploy/tga-backup.service` 或 `deploy/tga-backup.timer` 变了的话，重新执行 7.2 第 3 步的前两条命令。`deploy/backup.sh` 变了不用另做什么，下次备份就用新的。
-- 重启会打断正在进行的回答：已生成的部分保留为一条被中断的回答，重启后重新发送这次请求，回答重新生成，内容可能和中断前不同。
+- 容器也要重启：容器里执行工具的守护进程是从 `node_modules` 挂进去的，`npm ci` 把 `node_modules` 整个换掉以后，容器重启才挂得上新的。容器重启不丢装过的软件和文件，但 agent 在里面运行着的进程会被结束。
+- 重启后端会打断正在进行的回答：已生成的部分保留为一条被中断的回答，重启后重新发送这次请求，回答重新生成，内容可能和中断前不同。
 - 你电脑上的代码也要更新到同一个提交：CLI 和后端之间的协议不做版本协商，两边必须出自同一份代码。
+- 这些文件变了的话，另外要做的：
+
+  | 变了的文件 | 要做的 |
+  |---|---|
+  | `deploy/tga.service` | 重新执行第 2 节第 7 步的前两条命令，再重启服务 |
+  | `deploy/sandbox/Containerfile`、`deploy/sandbox/create.sh` | 照 9.3 重建容器 |
+  | `deploy/sandbox/user-limits.conf` | 重新执行 9.1 第 4 步的命令，马上生效，不用重启 |
+  | `deploy/sandbox/tga-sandbox.service` | 重新执行 9.1 第 9 步的前两条命令，再重启容器的服务 |
+  | `deploy/tga-backup.service`、`deploy/tga-backup.timer` | 重新执行 7.2 第 3 步的前两条命令 |
+  | `deploy/backup.sh` | 不用另做什么，下次备份就用新的 |
 
 ## 4. 从你的电脑连接
 
@@ -121,7 +142,7 @@ cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev && sudo sys
    tga.cmd cli --config $env:USERPROFILE\.tgagent\cli\local.json
    ```
 
-   第一次同样会建好文件、提示没有 token。`server` 保持默认的 `ws://127.0.0.1:7420`，`token` 填本机 `~/.tgagent/server/token` 的内容。两份配置各自记着当前对话，可以同时开两个 CLI。
+   第一次同样会建好文件、提示没有 token。`server` 保持默认的 `ws://127.0.0.1:7420`，`token` 填本机 `~/.tgagent/server/token` 的内容。两份配置各自记着当前对话，可以同时开两个 CLI。本机的后端不带 `--sandbox`，工具直接在你的电脑上执行，不隔离。
 
 ## 5. 查看和修改 TGA.md、models.json
 
@@ -141,10 +162,16 @@ cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev && sudo sys
 |---|---|---|
 | 服务状态 | `systemctl status tga` | `active (running)`，账户是 tga |
 | 日志 | `sudo journalctl -u tga -f` | 不带令牌、密钥和对话内容 |
+| 工具在容器里执行 | `sudo journalctl -u tga \| grep 执行环境： \| tail -3` | 最近一次启动写的是 `执行环境：容器 tga-sandbox`；写着"本机，不隔离"就是服务文件漏了 `--sandbox`。之后有 `执行环境：Error: …` 的行，是容器不可用时 Podman 的报错 |
+| 容器的服务 | `sudo systemctl --user -M tga@ status tga-sandbox` | `active (running)` |
+| 容器的日志 | `sudo journalctl _UID=$(id -u tga) _SYSTEMD_USER_UNIT=tga-sandbox.service -n 20` | 容器什么时候启动、停止 |
+| 容器的上限和网络限制 | `systemctl show user@$(id -u tga) -p MemoryMax -p TasksMax -p CPUQuotaPerSecUSec -p IPAddressDeny` | 2147483648、1024、1.5s 和七个网段 |
+| 工作文件夹在磁盘映像上 | `findmnt /home/tga/.tgagent/server/workspace` | 来源是 `/dev/loop…[/workspace]` |
+| 磁盘映像用了多少 | `df -h /var/lib/tga-sandbox` | 没满；快满了照 9.4 清理 |
 | 密码登录已关 | `sudo sshd -T \| grep -i passwordauthentication` | `passwordauthentication no` |
 | 后端只听本机 | `sudo ss -ltnp \| grep 7420` | `127.0.0.1:7420` |
 | 数据目录的权限 | `sudo stat -c '%a %U %n' /home/tga/.tgagent/server /home/tga/.tgagent/server/models.json` | `700 tga`、`600 tga` |
-| 服务的环境变量里没有密钥 | `sudo cat /proc/$(systemctl show -p MainPID --value tga)/environ \| tr '\0' '\n'` | 只有 systemd 设的几个变量 |
+| 服务的环境变量里没有密钥 | `sudo cat /proc/$(systemctl show -p MainPID --value tga)/environ \| tr '\0' '\n'` | 只有 systemd 设的几个变量和 `XDG_RUNTIME_DIR`、`PWD` |
 | 备份的定时器 | `systemctl list-timers tga-backup` | 下一次在周一 0 点 |
 | 最近一次备份 | `sudo journalctl -u tga-backup -n 20` | 最后是"已上传 backup-……"；失败时写着原因 |
 
@@ -153,6 +180,7 @@ cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev && sudo sys
 每周一服务器时间 0 点，服务器把数据目录加密后上传到你的 GitHub 私有仓库，每次一个 Release，旧的不删；服务器关机错过了，开机后补跑。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）"和"备份改为每周一次，旧备份不删"。
 
 - 备份的：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、令牌和 workspace/。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，以及没写完的临时文件。
+- 不备份容器本身：agent 在容器里装的软件、`/workspace` 以外的文件都不在备份里，重建容器以后要重新装。
 - 怎么做：`deploy/backup.sh` 以 tga 身份生成副本、打包，经管道用 age 加密（服务器上只有公钥），再用 gh 建一个 Release，标签是 `backup-<UTC 时间>`。
 - 删除会话不管备份：删掉的数据仍留在已有的备份里。
 - 备份失败时不提醒：偶尔看一眼 Releases 页面上最新一个的日期。
@@ -232,7 +260,9 @@ tar -xf tga-backup.tar
 
 ### 8.2 把服务器还原成某一份备份
 
-这份备份之后的对话都会没有。
+这份备份之后的对话和工作文件都会没有。容器里装的软件不受影响。
+
+工作文件夹不在数据目录所在的系统盘上，在磁盘映像里（9.1 第 3 步），所以分两处还原：数据目录还原到原处，备份里的 `workspace/` 搬进映像。
 
 1. 在你的电脑上：照 8.1 解密，得到 `tga-backup.tar`，传到服务器。
 
@@ -240,21 +270,215 @@ tar -xf tga-backup.tar
    scp tga-backup.tar tga:tga-backup.tar
    ```
 
-2. 在服务器上：停服务，把现在的数据目录改名留着，解开备份，改好归属和权限，启动服务。
+2. 在服务器上：停掉后端和容器，卸下工作文件夹，把现在的数据目录和工作文件夹各自改名留着。
 
    ```bash
    sudo systemctl stop tga
+   sudo systemctl --user -M tga@ stop tga-sandbox
+   sudo umount /home/tga/.tgagent/server/workspace
    sudo mv /home/tga/.tgagent/server /home/tga/.tgagent/server.before-restore
+   sudo mv /var/lib/tga-sandbox/workspace /var/lib/tga-sandbox/workspace.before-restore
+   ```
+
+3. 解开备份，把里面的工作文件夹搬进映像，原处留一个空目录给它挂，改好归属和权限。
+
+   ```bash
    sudo tar -C /home/tga/.tgagent -xf ~/tga-backup.tar
-   sudo chown -R tga:tga /home/tga/.tgagent/server
-   sudo chmod 700 /home/tga/.tgagent/server
+   sudo mv /home/tga/.tgagent/server/workspace /var/lib/tga-sandbox/workspace
+   sudo install -d -o tga -g tga -m 700 /home/tga/.tgagent/server/workspace
+   sudo chown -R tga:tga /home/tga/.tgagent/server /var/lib/tga-sandbox/workspace
+   sudo chmod 700 /home/tga/.tgagent/server /var/lib/tga-sandbox/workspace
+   ```
+
+4. 重新挂上，启动容器和后端。
+
+   ```bash
+   sudo mount /home/tga/.tgagent/server/workspace
+   sudo systemctl --user -M tga@ start tga-sandbox
    sudo systemctl start tga
    sudo journalctl -u tga -n 20   # 看到"已启动"
    ```
 
-3. 重开 CLI：开着的 CLI 会继续显示恢复前的内容，新的内容显示不出来。
-4. 确认没问题以后，删掉改名留着的旧目录和传上去的包：
+5. 重开 CLI：开着的 CLI 会继续显示恢复前的内容，新的内容显示不出来。
+6. 确认没问题以后，删掉改名留着的两个旧目录和传上去的包：
 
    ```bash
-   sudo rm -rf /home/tga/.tgagent/server.before-restore ~/tga-backup.tar
+   sudo rm -rf /home/tga/.tgagent/server.before-restore /var/lib/tga-sandbox/workspace.before-restore ~/tga-backup.tar
    ```
+
+## 9. 执行环境的容器
+
+读、写、编辑、bash 四个工具不在服务器上直接执行，在一个 Podman 容器里执行。这个容器是 agent 自己的电脑：
+
+- 它在里面是 root，可以装软件；看不到 models.json、tga.db、令牌和 TGA.md，也看不到后端进程。
+- 容器里的 root 对应服务器上的 tga 账户，不是服务器的 root（rootless Podman）。
+- 各个对话的工作文件夹挂在容器的 `/workspace`，是唯一挂进去的可写目录。
+- 容器和工作文件夹都放在一个 20 GiB 的磁盘映像上，写满了也不影响系统盘和后端。
+- 内存、CPU、进程数有上限；连不到内网、云厂商的元数据服务和服务器本机，其余的外网照常。
+- 容器停了、坏了，后端照常回复，四个工具出错并说明"执行环境不可用"；容器恢复以后自动连上，不用重启后端。
+
+容器由 tga 账户自己的 systemd（用户级 systemd）管，不是系统服务，所以操作它的命令和 `tga.service` 不一样：
+
+- 容器的服务：`sudo systemctl --user -M tga@ <start、stop、restart、status> tga-sandbox`。
+- 以 tga 的身份运行 Podman：`(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman …)`。两处都不能省：
+  - `cd /`：tga 进不了你当前所在的目录（比如 `/root`）时，Podman 会报错。写在括号里，命令结束后你还在原来的目录。
+  - `XDG_RUNTIME_DIR`：Podman 靠它找到运行状态。它第一次运行时把这个位置记了下来，以后不带、或者带的不一样，就不认原来的容器。
+
+### 9.1 安装（只做一次）
+
+接在第 2 节第 5 步后面做。
+
+1. 软件：
+
+   ```bash
+   sudo apt-get install -y podman slirp4netns uidmap
+   ```
+
+2. 给 tga 分配一段从属用户编号：容器里除 root 以外的账户（比如 apt 用的 `_apt`）要用。先看这一段有没有被别的账户占用，占了就换一段不重叠的。
+
+   ```bash
+   cat /etc/subuid /etc/subgid
+   sudo usermod --add-subuids 1000000-1065535 --add-subgids 1000000-1065535 tga
+   ```
+
+3. 磁盘映像：在系统盘上建一个 20 GiB 的文件，格式化后挂到 `/var/lib/tga-sandbox`；里面的 `storage/` 放 Podman 的镜像和容器，`workspace/` 放工作文件夹，再挂到数据目录里原来的位置，所以工作文件夹的路径不变。
+
+   ```bash
+   sudo fallocate -l 20G /var/lib/tga-sandbox.img
+   sudo chmod 600 /var/lib/tga-sandbox.img
+   sudo mkfs.ext4 -q -L tga-sandbox -E nodiscard -m 0 /var/lib/tga-sandbox.img
+   sudo install -d -m 755 /var/lib/tga-sandbox
+   sudo install -d -o tga -g tga -m 700 /home/tga/.tgagent/server/workspace
+   echo '/var/lib/tga-sandbox.img /var/lib/tga-sandbox ext4 loop,nofail,X-fstrim.notrim 0 0' | sudo tee -a /etc/fstab
+   echo '/var/lib/tga-sandbox/workspace /home/tga/.tgagent/server/workspace none bind,nofail,x-systemd.requires-mounts-for=/var/lib/tga-sandbox 0 0' | sudo tee -a /etc/fstab
+   sudo systemctl daemon-reload
+   sudo mount /var/lib/tga-sandbox
+   sudo install -d -o tga -g tga -m 700 /var/lib/tga-sandbox/storage /var/lib/tga-sandbox/workspace
+   sudo mount /home/tga/.tgagent/server/workspace
+   findmnt /var/lib/tga-sandbox; findmnt /home/tga/.tgagent/server/workspace   # 两个都列得出来
+   ```
+
+   - `-E nodiscard` 和 `X-fstrim.notrim`：不加的话，格式化和每周的 fstrim 会把映像里没用到的部分还给系统盘，这 20 GiB 就不是预先占好的了。
+   - `-m 0`：ext4 默认留 5% 只给 root 用，这里用不上。
+   - `nofail`：映像挂不上时服务器照常开机，不进救援模式。
+
+4. 上限和网络限制：加在 tga 的用户级 systemd 这个服务上，容器和容器里的所有进程都在它名下。
+
+   ```bash
+   sudo install -D -m 644 /opt/tgagent/deploy/sandbox/user-limits.conf /etc/systemd/system/user@$(id -u tga).service.d/user-limits.conf
+   sudo systemctl daemon-reload
+   ```
+
+   - 上限：内存 2 GiB、CPU 1.5 核、进程 1024 个。
+   - 网络：挡住发往内网（10.0.0.0/8、172.16.0.0/12、192.168.0.0/16）、100.64.0.0/10（阿里云的元数据服务 100.100.100.200 在这一段）和链路本地地址的连接，其余放行。容器本来就连不到服务器的 127.0.0.1。
+   - 限制只看连接的目标地址。服务器上系统层面的代理如果按域名转发，一个解析到内网地址的域名可能绕过去（[SPEC.md](../docs/SPEC.md) 第 8 节）。
+
+5. 让 tga 的用户级 systemd 随开机启动：
+
+   ```bash
+   sudo loginctl enable-linger tga
+   systemctl is-active user@$(id -u tga)   # active
+   systemctl show user@$(id -u tga) -p MemoryMax -p TasksMax -p CPUQuotaPerSecUSec -p IPAddressDeny   # 上一步的上限已经生效
+   ```
+
+   tga 仍然不能登录、不能 sudo。
+
+6. Podman 的存储位置：指到磁盘映像里。
+
+   ```bash
+   sudo install -d -o tga -g tga -m 700 /home/tga/.config /home/tga/.config/containers
+   printf '%s\n' '[storage]' 'driver = "overlay"' 'graphroot = "/var/lib/tga-sandbox/storage"' | sudo -u tga tee /home/tga/.config/containers/storage.conf
+   ```
+
+7. 镜像：用 `deploy/sandbox/Containerfile` 构建，要几分钟，四百多 MB。
+
+   ```bash
+   (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman build -t tga-sandbox /opt/tgagent/deploy/sandbox)
+   ```
+
+8. 容器：只创建，不启动。工作文件夹给的是磁盘映像里的路径，不是数据目录里的那个入口：映像没挂上时这个路径不存在，容器启动失败，不会把文件写到系统盘上。
+
+   ```bash
+   (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) bash /opt/tgagent/deploy/sandbox/create.sh tga-sandbox /var/lib/tga-sandbox/workspace)
+   ```
+
+9. 容器的服务：装在 `/etc/systemd/user/`，只给 tga 启用，开机自启，容器退出了 5 秒后自动重启。
+
+   ```bash
+   sudo install -m 644 /opt/tgagent/deploy/sandbox/tga-sandbox.service /etc/systemd/user/tga-sandbox.service
+   sudo systemctl --user -M tga@ daemon-reload
+   sudo systemctl --user -M tga@ enable --now tga-sandbox
+   sudo systemctl --user -M tga@ status tga-sandbox   # active (running)
+   ```
+
+10. 检查：
+
+    ```bash
+    # 容器里是 root，看不到服务器上的 /home/tga（报 No such file or directory）
+    (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman exec tga-sandbox sh -c 'id -un; ls /home/tga')
+    # 外网连得上（打印 200 之类的状态码）
+    (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman exec tga-sandbox curl -sS -m 10 -o /dev/null -w '%{http_code}\n' https://www.baidu.com/)
+    # 元数据服务连不上（几秒后报超时）
+    (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman exec tga-sandbox curl -sS -m 5 http://100.100.100.200/latest/meta-data/)
+    ```
+
+### 9.2 进容器看看
+
+```bash
+(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman exec -it tga-sandbox bash)
+```
+
+进去以后是 root，当前目录是 `/workspace`，下面每个对话一个文件夹，名字是对话编号。`exit` 退出，不影响容器。在服务器上直接看工作文件夹：`sudo ls /home/tga/.tgagent/server/workspace`。
+
+### 9.3 重建容器
+
+容器被改坏了，或者改了 `Containerfile`、`create.sh`，就删掉重建。重建以后，agent 装的软件、家目录、`/tmp` 和它登录过的账号都没有了，回到镜像的样子；`/workspace` 里的文件都在。常用的软件想在重建后还在，就加进 `Containerfile`。
+
+```bash
+sudo systemctl --user -M tga@ stop tga-sandbox
+(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman rm tga-sandbox)
+# 改了 Containerfile 时才要这两条：重新构建镜像，再删掉没用了的旧镜像
+(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman build -t tga-sandbox /opt/tgagent/deploy/sandbox)
+(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman image prune -f)
+(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) bash /opt/tgagent/deploy/sandbox/create.sh tga-sandbox /var/lib/tga-sandbox/workspace)
+sudo systemctl --user -M tga@ start tga-sandbox
+```
+
+后端不用重启：下一次工具调用自动连上新容器。
+
+### 9.4 磁盘映像写满了
+
+容器里写文件报"磁盘已满"（No space left on device）时，系统盘、tga.db 和后端都不受影响，工具也还能用，可以让 agent 自己删文件。
+
+要自己清理时，先看是哪里占的：
+
+```bash
+df -h /var/lib/tga-sandbox
+sudo du -xsh /var/lib/tga-sandbox/workspace/* /var/lib/tga-sandbox/storage | sort -h | tail
+```
+
+- `workspace/<对话编号>` 大：以 root 删掉里面不要的文件。
+- `storage` 大：多半是 agent 在容器里装的软件和缓存，照 9.3 重建容器就清掉了。
+
+写到一个字节都不剩的时候，容器一旦停下（重启服务器、更新代码）就启动不了：Podman 启动容器要写几个小文件，工具的出错说明里是 `database or disk is full`。这时先以 root 删掉工作文件夹里的大文件，再启动容器：
+
+```bash
+sudo rm -rf /var/lib/tga-sandbox/workspace/<对话编号>/<不要的文件>
+sudo systemctl --user -M tga@ start tga-sandbox
+```
+
+### 9.5 磁盘映像没挂上
+
+映像文件坏了、被挪走了，开机时就挂不上。这时服务器照常开机，后端照常回复，tga 的用户级 systemd 和容器不启动，四个工具出错并说明"执行环境不可用"，不会往系统盘上写。
+
+```bash
+systemctl --failed                      # 列着 var-lib-tga\x2dsandbox.mount
+sudo journalctl -b -u 'var-lib-tga\x2dsandbox.mount'   # 挂不上的原因
+```
+
+把原因解决以后，挂上映像和工作文件夹，再启动 tga 的用户级 systemd，容器跟着启动：
+
+```bash
+sudo mount /var/lib/tga-sandbox && sudo mount /home/tga/.tgagent/server/workspace
+sudo systemctl start user@$(id -u tga)
+```
