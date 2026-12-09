@@ -1,0 +1,20 @@
+# TGA 后端的 systemd 服务。安装和更新的步骤见同目录的 README.md。
+# 以专门的 tga 账户运行（不能登录、不能 sudo），数据在 tga 的默认数据目录 /home/tga/.tgagent/server。
+[Unit]
+Description=TGA 后端
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tga
+Group=tga
+WorkingDirectory=/opt/tgagent
+# 和 npm link 生成的 tga 命令一样，关掉 node:sqlite 的实验性功能警告。
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /opt/tgagent/src/main.ts serve
+# systemctl stop 发 SIGTERM，后端正常关闭、退出码 0，不重启；存储出错或被强行结束时退出码不是 0，5 秒后重启。
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

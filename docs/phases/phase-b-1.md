@@ -79,23 +79,23 @@
 | 项 | 做法 |
 |---|---|
 | 系统 | Ubuntu 24.04 LTS，阿里云公共镜像，不装管理面板 |
-| 登录 | 开发者的登录账户（下面写作 admin）用 SSH 密钥登录，密码登录关闭，能 sudo |
+| 登录 | 开发者用 SSH 密钥登录（现在直接用 root），密码登录关闭 |
 | 运行账户 | `tga`：系统账户，没有密码，登录 shell 是 `/usr/sbin/nologin`，不在 sudo 组 |
-| 代码 | `/opt/tgagent`，归 admin，tga 只能读；`npm ci --omit=dev` 装运行要的依赖 |
+| 代码 | `/opt/tgagent`，归 root（用 sudo 安装和更新），tga 只能读；`npm ci --omit=dev` 装运行要的依赖 |
 | 数据 | tga 的默认数据目录 `/home/tga/.tgagent/server/`（0o700），不用 `--data` |
 | 端口 | 后端只监听 127.0.0.1:7420；安全组入方向只开 22 |
 
-为什么分两个账户：模型的读、写、编辑、bash 都以运行后端的账户执行（SPEC 3.10）。用 admin 运行的话，模型就能 sudo，也能改 TGA 自己的代码；用 tga 运行，这两件都做不到。B-2 做隔离时也接着用这个账户。
+为什么分两个账户：模型的读、写、编辑、bash 都以运行后端的账户执行（SPEC 3.10）。用登录账户（root 或能 sudo 的账户）运行的话，模型就有了 root 权限，也能改 TGA 自己的代码；用 tga 运行，这两件都做不到。B-2 做隔离时也接着用这个账户。
 
 ### 5.2 安装
 
-一次性的步骤，写进 `deploy/README.md`，命令都在服务器上以 admin 执行：
+一次性的步骤，写进 `deploy/README.md`，命令都在服务器上执行，统一加 `sudo`（用 root 登录时也照样能用）：
 
 1. 时区：`sudo timedatectl set-timezone <开发者所在的时区>`。
 2. 软件：`git`、`sqlite3`、`age`（Ubuntu 软件源）；`gh`（GitHub 官方的 apt 源）；Node 24（NodeSource 的 `node_24.x` 源）。装完 `node -v` 确认是 24。
 3. 账户：`sudo adduser --system --group --home /home/tga --shell /usr/sbin/nologin tga`。
-4. 代码：建好 `/opt/tgagent`（归 admin），`git clone` 仓库，再 `npm ci --omit=dev`。
-5. models.json：里面有密钥，由开发者自己从本机复制：`scp` 到 admin 的家目录，`sudo install -d -o tga -g tga -m 700` 建好 `/home/tga/.tgagent` 和 `server/`，`sudo install -o tga -g tga -m 600` 放进去，再删掉 admin 家目录里那份。服务器上的 tga.db、TGA.md、工作文件夹从空的开始，本机的数据不搬。
+4. 代码：`sudo git clone` 仓库到 `/opt/tgagent`（归 root），再 `sudo npm ci --omit=dev`。
+5. models.json：里面有密钥，由开发者自己从本机复制：`scp` 到登录账户的家目录，`sudo install -d -o tga -g tga -m 700` 建好 `/home/tga/.tgagent` 和 `server/`，`sudo install -o tga -g tga -m 600` 放进去，再删掉家目录里那份。服务器上的 tga.db、TGA.md、工作文件夹从空的开始，本机的数据不搬。
 6. 服务：把 `deploy/tga.service` 复制到 `/etc/systemd/system/`，`sudo systemctl daemon-reload`，`sudo systemctl enable --now tga`；`journalctl -u tga` 里看到"已启动"。
 
 不涉及密钥的命令，经开发者同意后由我经 SSH 执行；models.json、备份用的 GitHub 令牌和 age 私钥，由开发者自己处理。
