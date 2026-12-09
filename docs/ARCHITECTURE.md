@@ -9,8 +9,8 @@ tga cli（开发者的终端）
   cli/ui           pi-tui 界面：显示对话，读按键，斜杠命令，对话列表、模型列表和添加框
       ↑ 状态     ↓ 发送、中止、新建、列出、切换，列出模型、换模型、添加厂商
   cli/connection   连接与同步：请求配对、心跳、重连、重发、补缺口、切换对话
-      ⇅ 一条 WebSocket，消息格式定义在 protocol/
-tga serve（后端进程，只监听 127.0.0.1）
+      ⇅ 一条 WebSocket，消息格式定义在 protocol/；连服务器上的后端时经 SSH 隧道
+tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga 账户常驻）
   server/gateway   握手检查、心跳、连接、分发请求、推送
       ↓ 请求     ↑ watch 的视图和增量
   server/handlers  对话：watch / unwatch / submit / abort / entries / create / list
@@ -21,13 +21,13 @@ tga serve（后端进程，只监听 127.0.0.1）
       │  和 server/extension（系统提示片段、时间标记、改装写编辑 bash、外部内容提示）
       │  extension 里的网页工具 server/web：web_search → Exa 公开 MCP；web_fetch → 网站、Jina Reader
       │  extension 里的 TGA.md：server/tga-md ⇄ <数据目录>/TGA.md（每次请求前读，edit_tga_md 改）
-      ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env → workspace/<编号>/、Git Bash
+      ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env → workspace/<编号>/、bash（Windows 上是 Git Bash）
       ↓
   tga.db（SQLite，所有对话）
 ```
 
 - 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、工具调用、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面，以及工具的执行环境、系统提示、时间标记、两个网页工具和 TGA.md。
-- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。执行环境由 `server/execution-env` 按对话建。上云时不能只替换执行环境：片段 `environment` 的平台和路径按后端主机算（`process.platform`、后端算出的工作文件夹和数据目录），工作文件夹也建在后端主机上，做执行环境隔离时一起改（STATUS 已登记）。
+- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。执行环境由 `server/execution-env` 按对话建。做执行环境隔离（B-2）时不能只替换执行环境：片段 `environment` 的平台和路径按后端主机算（`process.platform`、后端算出的工作文件夹和数据目录），工作文件夹也建在后端主机上，要一起改（STATUS 已登记）。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
 - CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
 - 模型配置由 `server/model-config` 持有：Harness 每次用到模型时向它取当前的 `Models`；列出模型、换模型前重新读取 models.json，读到写错的文件时保留上次读成功的那份；添加厂商时改写文件。每个对话用哪个模型记在它自己的 `pi.agent` 里，换模型就是改这个文档。
@@ -39,13 +39,16 @@ tga serve（后端进程，只监听 127.0.0.1）
 src/
 ├─ main.ts
 ├─ protocol/messages.ts
+├─ shared/   atomic-write.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
-│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  atomic-write.ts
+│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
 ├─ *.test.ts
 └─ fixtures/
+deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  README.md
+.github/workflows/ci.yml
 ```
 
 **入口和协议**
@@ -65,7 +68,7 @@ test/
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，关闭 Harness，断开 Exa 的连接，关闭所有连接，释放锁。
   - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息，等 Ctrl+C 或存储出错，然后关闭。
-  - `reportLine()` 把 pi-durable 的后台报告写成一行日志。
+  - `reportLine()` 把 pi-durable 的后台报告写成一行日志：种类，报告里有的任务、没有任务时的对话、扩展名、原因、重启次数、出错的宿主回调，最后是错误。导出给测试用。
 - `startup-error.ts`：`StartupError`，表示预料之中的启动失败，只打印说明。
 - `data-dir.ts`：
   - `acquireLock()` 在 `server.lock` 上用 SQLite 的排他锁（`PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE`）实现单实例。进程被强行结束时，操作系统立即释放这个锁。
@@ -81,7 +84,7 @@ test/
   - `providerForUrl()` 按主机名把接口地址对应到厂商；`withProvider()` 算出写入一个厂商以后的文件内容，不改传入的对象。
 - `model-config.ts`：运行中的模型配置 `ModelConfig`。
   - `current()` 返回当前的 Models；`reload()` 重新读取，失败时保留原来的，返回问题列表并写一行日志；`add()` 添加厂商。
-  - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
+  - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`shared/atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
   - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
   - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入 `env: workspaceEnv(dataDir)` 和 `onReport`，其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
@@ -101,7 +104,7 @@ test/
   - 在 `upgrade` 事件里做握手检查。
   - 每个连接记住是否回应了心跳、开着哪些 watch。
   - 每帧交给 `parseRequest()` 和处理函数。
-  - 用 `track()` 登记正在进行的工作，关闭时等它们做完，最多 5 秒。
+  - 用 `track()` 登记正在进行的工作，关闭时等它们做完，最多 5 秒。WebSocket 连接都关完以后，用 `server.closeAllConnections()` 断开还没发完 HTTP 请求的连接（升级成 WebSocket 的连接不归 HTTP 服务管，不受影响），再等 HTTP 服务关闭：`server.close()` 不断开它们，要等 Node 的请求头超时（默认 60 秒）。
 - `handlers.ts`：`handleRequest()` 处理十一种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
   - `watch()` 负责推送的顺序。
   - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
@@ -114,9 +117,6 @@ test/
   - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，严格按 UTF-8 解码（`TextDecoder` 的 `fatal`，不合法时抛错，不换成 U+FFFD），去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
-- `atomic-write.ts`：`writeAtomically()` 先写同一目录的临时文件 `<文件名>.<UUID>.tmp`（0o600）并落盘，再用 `renameWithRetry()` 改名替换：Windows 上遇到 EPERM、EACCES、EBUSY 时稍等再试，最多 10 次，按次数算、不按时间（后端被同步任务占住时计时器等不到）。失败时删掉临时文件，再把错误抛出去。models.json 和 TGA.md 共用。
-  - `removeLeftoverTemps()` 删掉一个文件上次没写完留下的临时文件（进程在写入中途被强行结束时会留下），删不掉的交给日志，不抛错。`startServer()` 拿到单实例锁以后，对 models.json 和 TGA.md 各调一次。
-
 **网页工具（server/web/）**
 
 - `address.ts`：`isBlockedAddress()` 是真实的地址规则，用 `net.BlockList` 存要拦的网段；`checkUrl()` 是网址规则，最初的网址和每次重定向后的网址都用它，返回去掉 `#` 的网址。`AddressRule` 是地址规则的类型，测试换成放行 127.0.0.1 的版本。
@@ -132,21 +132,32 @@ test/
   - 提取正文经过 `extractOrNothing()`：把开发者的中止信号和 10 秒的超时合起来交给 piscina，触发时 piscina 结束正在执行的线程（排队中的移出队列）。开发者中止时抛"已中止"；超时或出错都当作没有提取到正文、改用 Jina，交给 `log` 记一行（写任务编号，不写网址）。`log` 由 `startServer()` 经 `WebTools` 传进来。
   - `WebFetchOptions` 是只给测试用的参数：地址规则、DNS 解析、Jina 的地址、下载超时、提取超时、换掉线程里执行的文件。
 - `web-search.ts`：
-  - `ExaConnection` 管 Exa 的连接：第一次搜索时用 pi-mcp 的 `McpClient` 加 `StreamableHttpTransport` 连接，之后复用；同时到达的搜索共用一次连接过程。连接层面的失败（`isConnectionFailure()`）丢掉客户端，重连再试一次。等连接时用 chord 的 `awaitWithContext()`，中止只结束这一次等待。连接过程一建好就挂一个空的 `catch`：开始时中止信号已经触发的调用不等它，没有别的调用在等时，连接失败会成为未处理的拒绝，Node 会因此结束后端进程。`close()` 断开，之后不再连接。`ExaOptions` 是只给测试用的地址和超时。
+  - `ExaConnection` 管 Exa 的连接：第一次搜索时用 pi-mcp 的 `McpClient` 加 `StreamableHttpTransport` 连接，之后复用；同时到达的搜索共用一次连接过程。连接层面的失败（`isConnectionFailure()`）丢掉客户端，重连再试一次。整个连接过程由 `connectWithin()` 限时，和单个请求的超时一样：pi-mcp 只给 initialize 设了超时，之后的 notifications/initialized 没有；到时关闭客户端，按 `McpTimeoutError` 出错，不重试。等连接时用 chord 的 `awaitWithContext()`，中止只结束这一次等待。连接过程一建好就挂一个空的 `catch`：开始时中止信号已经触发的调用不等它，没有别的调用在等时，连接失败会成为未处理的拒绝，Node 会因此结束后端进程。`close()` 断开，之后不再连接。`ExaOptions` 是只给测试用的地址和超时。
   - `createWebSearchTool()` 建 web_search；`describeFailure()` 把 pi-mcp 的错误换成中文说明。出错说明里 Exa 给的文字经过 `firstLine()`：只取第一行，截到 200 个字符。
 - `error-reason.ts`：`errorReason()` 取错误的原因，`AggregateError`（一个主机名的几个地址都连不上）时列出每个地址的原因。两个工具共用。
 - `clip.ts`：`clip()` 把文字截到固定长度（按码点算），末尾加"…"。web_fetch 的标题和 web_search 出错说明里 Exa 的文字共用。
 
+**共用（shared/）**
+
+- `atomic-write.ts`：只用 Node 自带的模块，`server/` 和 `cli/` 都用它。
+  - `writeAtomically()` 先写同一目录的临时文件 `<文件名>.<UUID>.tmp`（0o600）并落盘，再用 `renameWithRetry()` 改名替换：Windows 上遇到 EPERM、EACCES、EBUSY 时稍等再试，最多 10 次，按次数算、不按时间（后端被同步任务占住时计时器等不到）。失败时删掉临时文件，再把错误抛出去。后端的 models.json、TGA.md 和 CLI 的配置文件共用。
+  - `removeLeftoverTemps()` 删掉一个文件上次没写完留下的临时文件（进程在写入中途被强行结束时会留下），删不掉的交给日志，不抛错。`startServer()` 拿到单实例锁以后，对 models.json 和 TGA.md 各调一次；CLI 不清理配置文件的残留（SPEC 第 2 节）。
+
 **CLI（cli/）**
 
-- `cli.ts`：`cliCommand()` 是 `tga cli`：解析参数，读配置，检查是否在终端里，再由 `runUi()` 打开连接和界面。
-  - 当前对话变了，由传给连接的 `onConversationChange` 调 `saveCurrentConversation()` 写回 config.json。
-  - 退出时，先读掉残留输入、恢复终端，再关闭连接，然后调 `process.exit(0)`（pi-coding-agent 也这样），不让残留的句柄把进程挂住。
-- `config.ts`：`loadCliConfig()` 读写 `cli/config.json`，从本机后端复制令牌；`saveCurrentConversation()` 只换掉 `currentConversation`，其他字段照旧。目录和令牌路径由调用方传入，测试用临时目录。
+- `cli.ts`：`cliCommand()` 是 `tga cli`：解析参数，定下配置文件的路径（默认 `~/.tgagent/cli/config.json`，`--config` 换一个，相对路径用 `resolve()` 转成绝对路径），读配置，检查是否在终端里，再由 `runUi()` 打开连接和界面。
+  - 当前对话变了，由传给连接的 `onConversationChange` 交给 `conversationSaver()` 排队写回配置文件。
+  - 退出时，先读掉残留输入、恢复终端，再关闭连接，等排着的写回结束（`idle()`），然后调 `process.exit(0)`（pi-coding-agent 也这样），不让残留的句柄把进程挂住。
+- `config.ts`：CLI 的配置文件，路径由调用方传入，测试用临时目录。
+  - `loadCliConfig()` 读取并校验，不存在时用默认值新建（上层目录一起建）；没有令牌时抛 `ConfigError`，说明令牌在哪里，不从任何地方复制。
+  - `saveCurrentConversation()` 先重新读一次文件，只换掉 `currentConversation`，其他字段用文件里现在的；文件写错或不见了时不写，抛出一句简短的原因。
+  - `conversationSaver()` 让写回在一条 Promise 链上排队，一次失败不影响后面的；`idle()` 等排着的都结束。
+  - 写入都经 `shared/atomic-write.ts` 的 `writeAtomically()`。
 - `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`models()`、`setModel()`、`resolveProvider()`、`addProvider()`、`close()` 十一个成员。
   - 状态每次变化都换一个新对象，并调用 `onChange`。状态里有当前对话的编号 `conversationId`。
   - 读取类的请求（`list()`、`models()`）共用 `read()`：检查是否连着、发请求，失败时设置失败原因，成功时清除。
   - 没连上时的"没有连上后端，无法……"都由 `notConnected()` 写；令牌被拒以后它什么都不写，失败原因一直是被拒的说明。
+  - 连不上的原因记在状态的 `connectFailure`，不放进操作失败共用的 `error`。每次发起连接时清空 `attemptFailure`；网络错误（`networkReason()`，先记下的为准）、握手收到 401 和 403 以外的状态、心跳超时时记下；连接关闭时写进 `connectFailure`，这次没记下时沿用上一次的；订阅成功时清除。
   - `send()` 在新建或切换期间、令牌被拒以后返回 false，不收消息。
   - `setModel()` 要求已连接、没有切换正在进行，不要求待发列表为空。`setModel()`、`addProvider()` 没收到回应就断线时不重发，提示去看结果。
   - `resolveProvider()` 可以带一个 AbortSignal：中止以后结果回来也不管，不改失败原因。添加框按 Esc 时中止它。
@@ -178,18 +189,30 @@ test/
   - 每次工具调用是一个 `ToolCallView`，渲染时按宽度截断每行。工具的参数和输出先经过 `safeLines()`：去掉控制序列、制表符换成空格、按行拆开，再把剩下的控制字符换成空格。网页标题、网址、文件名和 TGA.md 的行经过 `oneLine()`，拼成一行。
   - 其他来自后端的文字（用户消息、回答、标题、模型名、出错原因、提示等）交给组件之前经过 `safeText()`：和 `safeLines()` 一样处理，再按换行拼回去，保留换行。
   - `AnswerView`：回答。可以反复 `update()`，复用已有的 Markdown 组件；工具调用块不显示。
-  - `liveAnswer()`、`statusText()`：正在生成的回答、状态栏。`statusText()` 有界面的提示（`Hint`）时显示提示，红色或灰色。
+  - `liveAnswer()`、`statusText()`：正在生成的回答、状态栏。`statusText()` 有界面的提示（`Hint`）时显示提示，红色或灰色；没有时由 `failureText()` 依次取：`error`、没连上时的 `connectFailure`、模型请求的重试、`runFailure`。
   - `QueueView`：排队和待发的消息。每条按宽度折行以后最多显示 3 行，多了再加一行"……还有 N 行"（`fold()`）；折行的结果按宽度缓存，消息没变时 `update()` 什么都不做。
   - `conversationItem()`、`ago()`：对话列表的一行、"多久之前"。
   - `modelItem()`、`currentModel()`、`sameModel()`、`problemsText()`：模型列表的一行、当前模型、比较两个模型、models.json 的问题。
   - 16 色的主题，输入框、命令菜单、对话列表和模型列表共用；灰色 `gray` 也给添加框用。
+
+**部署（deploy/）**
+
+这些文件不是 TypeScript，不在 npm 脚本的检查范围里。怎么装、怎么用见 `deploy/README.md`，行为见 SPEC 第 9 节。
+
+- `tga.service`：后端的 systemd 服务。以 tga 账户运行 `/opt/tgagent/src/main.ts serve`，开机自启，出错退出时 5 秒后重启。没有加固选项，留给 B-2。
+- `backup.sh`：备份脚本，由 `tga-backup.service` 以 root 运行。读 `/etc/tga/backup.env`（要归 root、权限 600），以 tga 身份用 `VACUUM INTO` 生成 tga.db 的副本、打包，经管道用 age 加密，再用 gh 建一个 Release。配置里的变量不导出，令牌只交给 gh，以 tga 身份运行的命令继承不到。
+- `tga-backup.service`、`tga-backup.timer`：每周一 0 点备份一次，关机错过了开机补跑。服务设了 `PrivateTmp`，临时文件后端看不到；设了 `HOME=/root`：systemd 不给 root 的服务设 `HOME`，gh 要用它找配置目录。
+- `README.md`：服务器的准备、安装、更新、连接、查看和修改、常用检查、备份、恢复。
+
+改了 `backup.sh` 或这两个 systemd 文件，在 WSL2 里验证：建 tga 账户、数据目录、`/etc/tga/backup.env` 和 `/opt/tgagent`，换上一个记下参数、把附件复制出来的假 gh，经 systemd 跑一次，再解密检查包里的内容；另用 shellcheck 检查脚本。`PrivateTmp` 同时管 `/tmp` 和 `/var/tmp`，假 gh 要把东西复制到别处。
 
 ## 3. 依赖方向和不变量
 
 依赖方向：
 
 - `protocol/` 只描述消息，不依赖 `server/` 和 `cli/`。运行时只依赖 pi-schema；pi-durable、chord 的类型用 `import type` 引入。
-- `server/` 和 `cli/` 互不依赖，只通过 `protocol/` 共享消息定义。
+- `shared/` 只用 Node 自带的模块，不依赖 `protocol/`、`server/` 和 `cli/`。
+- `server/` 和 `cli/` 互不依赖，通过 `protocol/` 共享消息定义，通过 `shared/` 共用写文件的函数。
 - `cli/connection.ts` 不依赖 pi-tui；`cli/ui/` 只通过 `Connection` 拿数据、发请求。出现第二个客户端时，再考虑把 connection 挪到共用的位置。
 
 要一直保持的约束：
@@ -250,7 +273,10 @@ test/
   - `"ws": "$ws"`，让整棵依赖树统一用 ws 8.23.1（见 DECISIONS 2026-12-05）；
   - `"cross-spawn": "7.1.2"`：pi-mcp 1.5.0 固定依赖的 7.0.6 有三个只影响 Windows 的漏洞，7.1.2 都已修复。TGA 现在只用 pi-mcp 的 HTTP 连接，用不到 cross-spawn；接本机的 MCP 服务时才会用到（见 DECISIONS 2026-12-08）。
 - 用 Node 24 直接运行 `.ts` 源码（擦除类型后执行），没有构建步骤。tsc 只做类型检查，打开了 `erasableSyntaxOnly`，导入时写 `.ts` 后缀。
-- Windows 上 bash 工具要用 Git Bash（Git for Windows）：pi-durable 先找 `Program Files\Git\bin\bash.exe`，再找 PATH 里的 bash。测试里的工具调用也用它。
+- Windows 上 bash 工具要用 Git Bash（Git for Windows）：pi-durable 先找 `Program Files\Git\bin\bash.exe`，再找 PATH 里的 bash。测试里的工具调用也用它。Git 不在 Program Files 时，装了 WSL 的电脑上 PATH 里先找到的可能是 `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`（WSL 的应用执行别名），命令就跑进了 WSL：`tools.test.ts` 里两个环境变量的用例会失败。在 Windows 设置的"应用执行别名"里关掉它。Linux 上用 `/bin/bash`。
+- Linux 上的检查：
+  - GitHub Actions（`.github/workflows/ci.yml`）：每次推送在 `ubuntu-24.04` 上 `npm ci`，再跑 check、lint、test；用到的 actions 按提交 SHA 固定版本。
+  - 本机用 WSL2 的 Ubuntu 24.04（和服务器同一个版本）排查 Linux 上才出现的问题：把工作区同步进去再跑，不在 `/mnt` 下直接跑。
 - 脚本：
   - `npm run check`：tsc；
   - `npm run lint`：biome check；
@@ -284,7 +310,12 @@ test/
   - 压缩：用 pi-durable 的默认设置触发。把假模型的上下文窗口设成 3 万，发几条约 1 万 token 的消息。
   - 存储出错：测试进程另开一个连接，拿住 tga.db 的写锁。后端提交时等 5 秒（pi-durable 的默认值）拿不到锁，就会报错。
   - 启动失败时不接着做上次的工作：先在回答进行中正常关闭，留下没答完的回答，再在被占用的端口上启动。监听和 `resume()` 的先后只差几毫秒，看模型有没有被请求测不稳定，所以用 `vi.spyOn` 盯住 pi-durable 的 Harness 实现类原型上的 `resume()`（从 `server.harness` 取原型），启动失败时它没被调用。
-  - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录。起子进程的用例都显式设 30 秒超时：全量并发跑时，子进程启动比单独跑慢 1 到 3 倍，vitest 默认的 5 秒不够。
+  - `tga serve` 和 `tga cli` 两个命令：在子进程里运行。`tga cli` 把主目录（`HOME`、`USERPROFILE`）指向临时目录；`--config` 的相对路径用子进程的工作目录（`cwd`）测。起子进程的用例都显式设 30 秒超时：全量并发跑时，子进程启动比单独跑慢 1 到 3 倍，vitest 默认的 5 秒不够。
+  - CLI 的配置文件：几次写回同时开始时，完成的顺序碰巧也对，分辨不出排没排队。所以 `config-saver-queue.test.ts` 用 `vi.mock` 换掉 `writeAtomically`，让第一次写入慢一些，检查后一次在前一次写完以后才开始；单独一个文件，不影响其他测试。`idle()` 用写回后立即读文件测。`runUi()` 退出前等写回（`await saver.idle()`）没有测：界面只能在真终端里运行，要测就得另加模拟终端的依赖（开发者 2026-12-09 同意不测）。
+  - 连不上的原因：连一个没有监听的端口；简易 HTTP 服务对升级请求回 503，再改成接受连接后马上正常关闭，原因沿用 503 那次的；心跳超时沿用上面的做法；之后连上时原因被清除。
+  - 关闭时的半截请求：`net.connect` 只发请求行和一个请求头，然后关闭后端，检查几秒内关完、那个连接被断开。不改的话要等 Node 的请求头超时，用例会超时失败。
+  - Exa 的连接超时：假 Exa 的 `holdInitialized` 让 initialized 通知一直不回应，超时用测试参数改短；检查同时等着的搜索都按超时出错、Exa 收到 DELETE、下一次搜索重新连接。
+  - 后台报告的日志：`reportLine()` 用构造好的各种报告测。
   - 列出对话不写存储：先等回答的进度写入落定（最多推迟 1 秒），再在列出前后各用只读连接读一次 `durable_metadata` 的 `next_id`、`next_seq`，两者不变。
   - 切换对话时旧对话的推送：`connection.test.ts` 里有一个简易后端，可以扣住某个回应，等切换以后再放出旧对话的推送、`watch.end` 和补缺口结果，检查它们没有进入新视图。切换期间不收消息也这样测：扣住 `entries` 或 `create`，这时 `send()` 返回 false；切换完成后检查后端收到的每条 `submit` 的对话编号，包括断线后的重发。
   - 整屏重画：pi-tui 整屏重画时清屏连同滚动记录，会写出 `\x1b[3J`，数它就知道有没有整屏重画。排队区折叠用 20 行高的假终端测：排着 40 行的消息，回答流式更新几次，不该出现它。

@@ -252,12 +252,18 @@ describe("连接", () => {
 		expect(proxy.connections).toBe(1);
 	});
 
-	it("握手收到 401、403 以外的 HTTP 状态：写明后端回了什么，照常重试", async () => {
-		// 只会回 503 的服务：比如后端正在关闭时。
+	it("握手收到 401、403 以外的 HTTP 状态：写明后端回了什么，照常重试；之后一次没记下原因的断开，沿用这个原因", async () => {
+		// 先回 503（比如后端正在关闭时），之后改成接受连接、马上正常关闭。
 		const server = createHttpServer();
+		const wss = new WebSocketServer({ noServer: true });
+		let mode: "503" | "close" = "503";
 		let upgrades = 0;
-		server.on("upgrade", (_request, socket) => {
+		server.on("upgrade", (request, socket, head) => {
 			upgrades++;
+			if (mode === "close") {
+				wss.handleUpgrade(request, socket, head, (ws) => ws.close(1000));
+				return;
+			}
 			socket.end("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 		});
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -268,10 +274,13 @@ describe("连接", () => {
 		const failure = await probe.waitFor((state) => state.connectFailure);
 		expect(failure).toBe(`连不上后端（${url}）：后端回了 HTTP 503`);
 		expect(probe.connection.state.status).toBe("connecting");
-		// 不是令牌被拒：1 秒后照常再连一次。
-		await until(() => upgrades >= 2);
+		// 不是令牌被拒：1 秒后照常再连一次。这一次连上了又被正常关闭，没有记下原因，失败原因沿用上一次的。
+		mode = "close";
+		// 等到第三次发起连接：这时 CLI 已经处理完第二次的关闭。
+		await until(() => upgrades >= 3);
 		expect(probe.connection.state.status).toBe("connecting");
-	});
+		expect(probe.connection.state.connectFailure).toBe(failure);
+	}, 15_000);
 
 	it("令牌被拒绝以后不收新消息，被拒之前排着的照旧留着；其他操作的提示不盖掉被拒的说明", async () => {
 		const { server } = await startTestServer();

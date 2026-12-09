@@ -111,7 +111,8 @@ describe("tga cli", () => {
 	it("--config 的相对路径按当前目录算：文件不存在时在那里用默认值新建", async () => {
 		const { status, stderr } = runCli(["--config", "local.json"], home);
 		expect(status).toBe(1);
-		expect(stderr).toContain("local.json 里没有 token。");
+		// 报错里写的是转成绝对路径以后的。
+		expect(stderr).toContain(`${join(home, "local.json")} 里没有 token。`);
 		expect(await readJson("local.json")).toEqual(DEFAULTS);
 		await expect(stat(defaultConfig)).rejects.toMatchObject({ code: "ENOENT" });
 	}, 30_000);

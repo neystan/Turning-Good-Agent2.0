@@ -318,7 +318,7 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
   - 为什么不用云盘快照：快照和服务器在同一个阿里云账号里，账号或实例出了问题，快照也一起拿不到了。
 - `--config` 和去掉自动复制：走隧道时 CLI 连的地址也是 127.0.0.1，分不清本机和云端，自动复制会复制错令牌，照原来的提示删掉令牌重开也绕不出去。kubectl 的 `--kubeconfig`、docker 的 `--config` 也是这样换配置文件。
 
-细节和出处见 docs/phases/phase-b-1.md。
+细节和出处见 docs/phases/done/phase-b-1.md。
 
 ## 2026-12-09 备份改为每周一次，旧备份不删
 

@@ -1,6 +1,6 @@
 # 阶段 B-1：上云
 
-状态：进行中。本文是实施 B-1 的依据，只写相对 [SPEC.md](../SPEC.md) 和 [ARCHITECTURE.md](../ARCHITECTURE.md) 的改动。
+状态：已完成（2026-12-09），已归档。本文只作历史记录，不作为开发依据：当前行为以 [SPEC.md](../../SPEC.md) 为准，代码怎么组织以 [ARCHITECTURE.md](../../ARCHITECTURE.md) 为准。
 
 ## 1. 目标
 
@@ -54,7 +54,7 @@
   - Docker 客户端可以经 SSH 连远程的 Docker 服务（[Docker 文档](https://docs.docker.com/engine/security/protect-access/)）；kubectl 的 `--kubeconfig`、docker 的 `--config` 用来换配置文件。
   - pi 仓库的 CI 在 `ubuntu-latest` 上 `npm ci` 再跑检查（pi 仓库 `.github/workflows/ci.yml`）。
   - 开发环境和正式环境分开，同时尽量一致（[The Twelve-Factor App 第十条](https://12factor.net/dev-prod-parity)）。
-- 阶段 A 全仓审阅（[reviews/2026-12-08-phase-a.md](../reviews/2026-12-08-phase-a.md)）第 9、10、11、12、15、20、26、28 项，A-2 整体审查（[reviews/2026-12-06-a-2.md](../reviews/2026-12-06-a-2.md)）第 2 条。
+- 阶段 A 全仓审阅（[reviews/2026-12-08-phase-a.md](../../reviews/2026-12-08-phase-a.md)）第 9、10、11、12、15、20、26、28 项，A-2 整体审查（[reviews/2026-12-06-a-2.md](../../reviews/2026-12-06-a-2.md)）第 2 条。
 
 ## 4. 改动的文件
 
@@ -328,7 +328,7 @@ WantedBy=multi-user.target
 
 - `--config` 和令牌：子进程里运行 `tga cli`，主目录指向临时目录：没有 token 时的说明和退出码；`--config` 指向不存在的文件时新建它；相对路径；帮助文字。原来测自动复制的用例删掉或改成测"没有 token"。
 - 写回 config.json：开着连接时手工改掉文件里的 `token` 或 `server`，再切换对话，检查手工改的还在、当前对话换了；文件写坏时不写入、状态栏有提示；同时触发两次写回，结果是后一次的；临时文件不留下。
-- 退出时等写完：让写回慢一些（换掉 `rename`），检查进程在写完以后才结束。
+- 退出时等写完：让写回慢一些（换掉 `rename`），检查进程在写完以后才结束。实际没有这样测：界面只能在真终端里运行，`runUi()` 测不到。改为在 `conversationSaver` 这一层测 `idle()` 会等排着的写回结束；`runUi()` 里调用它的那一行不测，收尾的改错检查也发现不了它，开发者 2026-12-09 同意。
 - 连不上的原因：连一个没有监听的端口（连接被拒绝）；简易后端回 503（`后端回了 HTTP 503`）；握手卡住（已有的 TCP 代理丢掉后端发来的数据，假定时器推进 45 秒）；之后连上时原因被清除。
 - Exa 的连接超时：假 Exa 新增一个选项，收到 initialize 之后的那条通知时不回应；测试参数把超时改短，检查搜索按超时出错，下一次搜索重新连接并成功。
 - 关闭时的半截请求：测试里用 `net.connect` 发半截请求头不发完，再关闭后端，检查关闭在几秒内完成，不用等 60 秒。
