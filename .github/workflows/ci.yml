@@ -1,0 +1,28 @@
+# 推送到 main 和每个拉取请求时，在 Linux（和服务器一样的 Ubuntu 24.04）上跑类型检查、代码检查和全部测试。
+# 用到的 action 按完整的提交哈希固定版本，后面注明版本号，和"依赖写精确版本"一致。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run lint
+      - run: npm test

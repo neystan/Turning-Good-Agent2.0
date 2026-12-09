@@ -291,7 +291,7 @@ WantedBy=multi-user.target
 
 ### 10.2 GitHub Actions
 
-- `.github/workflows/ci.yml`：推送到 main 和拉取请求时运行；`ubuntu-latest`；Node 24；`npm ci`，然后依次 `npm run check`、`npm run lint`、`npm test`。
+- `.github/workflows/ci.yml`：推送到 main 和拉取请求时运行；`ubuntu-24.04`，和服务器一样；Node 24；`npm ci`，然后依次 `npm run check`、`npm run lint`、`npm test`。
 - 用到的 action 按完整的提交哈希固定版本，后面注明版本号，和"依赖写精确版本"一致。
 - 不用任何密钥。推送仍然每次先经开发者同意；结果用 `gh run view --log-failed` 看。
 - Windows 上生成的 package-lock.json 已经带着 Linux 版 biome 等可选依赖的条目；`npm ci` 在 Linux 上缺包的话，查清再定怎么改。
