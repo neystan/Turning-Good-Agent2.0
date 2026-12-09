@@ -250,3 +250,30 @@ MVP 是完整的 worker 加 Router 层，先做 worker。后端必须上云，�
 - 两条都只把规格改成和实际一致（阶段 A 全仓审阅第 21、22 项）。
 
 理由：中止是开发者自己按的，英文说明不妨碍理解；改显示要在 CLI 里认 pi-durable 的诊断代码。文件名变了只多一个没人用的旧文件，模型拿到的是新文件名，不影响正确性。
+
+## 2026-12-09 阶段 B 的拆分和顺序
+
+阶段 B 拆成十个小阶段，按顺序进行：B-1 上云、B-2 执行环境隔离、B-3 敏感操作确认、B-4 长期笔记与检索、B-5 定时提醒、B-6 后台长任务与子 agent、B-7 用量与任务状态、B-8 skill、B-9 记忆整理与自进化、B-10 MCP。每个小阶段开始前要定的问题记在 STATUS 的待办里。
+
+- 先上云，再做记忆。
+- 执行环境隔离单独成一个小阶段，紧接在上云之后。这一条补充 2026-12-03"执行环境隔离现在不做，上云时评估"：B-1 上云以后、B-2 做完以前，服务器上的工具和阶段 A 一样不隔离，接受这期间的风险。
+- 记忆分成两个小阶段：B-4 做笔记与检索，B-9 做后台整理与自进化，中间是提醒、后台任务、用量和 skill。记忆溯源不单开小阶段：从 B-4 的第一条笔记起就记来源，B-9 整理时保持。
+- MCP 放在最后。
+
+理由：
+
+- 先上云：
+  - 2026-12-03 定了接入 Router 之前要上云。
+  - 提醒和后台整理要在一直开着的机器上才有用：常驻 agent 大部分时间在睡觉，到点才醒来（docs/research/claude-projects-always-on.md 3.1 节）。
+  - 先把能部署、能端到端测试的最薄骨架放进真实环境，再往上加功能，是 walking skeleton 的做法（Freeman、Pryce《Growing Object-Oriented Software, Guided by Tests》）。
+  - 要在 Linux 上才能核实的问题也已经攒了好几项。
+- 隔离在确认之前：
+  - 隔离做得越多，要确认的就越少。Claude Code 的沙箱在 Linux 上用 bubblewrap，官方说内部使用时确认提示少了 84%（[Anthropic 工程博客](https://www.anthropic.com/engineering/claude-code-sandboxing)）。Codex 也是沙箱和审批规则一起用（docs/research/agent-harness-survey.md 第 8 节）。
+  - bubblewrap、Landlock 只在 Linux 上有，要有了 B-1 的服务器才能做、才能测。
+  - B-1 到 B-2 之间不隔离：模型仍读得到服务器上的密钥、对话和令牌，但读不到开发者电脑上的其他文件（比如 `~/.ssh`），暴露的比阶段 A 少。
+- 确认在提醒、后台任务和整理之前：这几样都在开发者不看着的时候运行。always-on 文章说权限是常驻 agent 风险最大的地方，用户不在时要把调用延后、等批准（docs/research/claude-projects-always-on.md 3.2 节）。
+- 记忆分两段：
+  - Letta、Codex 都由后台子 agent 整理记忆；Hermes、Letta、Codex 的整理都会产出 skill（docs/research/agent-harness-survey.md 3.6、4、8 节）。
+  - 所以整理要等这几样都有了：存到哪（笔记）、谁来做（子 agent）、什么时候做（提醒）、能产出什么（skill）。
+- 用量在整理之前：后台整理在开发者不看着时花钱，要先看得到用量。Claude Projects 也是因为并行的会话花得更快，提供了按项目看用量（docs/research/claude-projects-always-on.md 2.4 节）。
+- MCP 最后：没有别的功能依赖它；它带进来的是新的、有副作用的工具，要先有隔离和确认。
