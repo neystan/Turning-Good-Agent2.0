@@ -8,6 +8,8 @@ const SCRIPT = fileURLToPath(new URL("./start-server.ts", import.meta.url));
 export type ChildServerOptions = {
 	/** 监听的端口，默认 0（由系统分配）。 */
 	port?: number;
+	/** 假模型的第一条回答改成用 bash 执行这条命令，之后才是 answers。 */
+	bash?: string;
 	/** 依次预设给假模型的回答。 */
 	answers?: string[];
 	/** 假模型的吐字速度（每秒多少 token）；不设时一次吐完。 */

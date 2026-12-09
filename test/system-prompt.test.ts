@@ -1,8 +1,11 @@
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { describe, expect, it } from "vitest";
 import type { ConversationSummary, Result } from "../src/protocol/messages.ts";
-import { environmentText, stampMessage, timeStamp } from "../src/server/extension.ts";
+import { environmentText, stampMessage, tgaExtension, timeStamp } from "../src/server/extension.ts";
+import { ExaConnection } from "../src/server/web/web-search.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, entriesOf, isIdle, messageText, userTexts } from "./fixtures/view.ts";
@@ -145,6 +148,17 @@ describe("系统提示片段的内容", () => {
 		expect(lines[1]).toContain("工作文件夹：/srv/tga/workspace/41。");
 		expect(lines[1]).toContain("不要读取 /srv/tga 里工作文件夹以外的文件");
 		expect(lines[2]).toContain("按 UTC 时区");
+	});
+
+	it("片段拿不到 TGA 的执行环境时抛错，不返回空：这样 pi-durable 沿用已经显示的内容", () => {
+		const section = tgaExtension("data", { exa: new ExaConnection(), log: () => {} }).sections?.find(
+			(item) => item.key === "environment",
+		);
+		if (section === undefined) throw new Error("TGA 扩展没有片段 environment");
+		// 没有执行环境，或者是别的执行环境（没有系统和数据目录可取）。
+		for (const env of [undefined, new NodeExecutionEnv({ cwd: "." })]) {
+			expect(() => section.render({ env } as never, BACKGROUND_CONTEXT)).toThrow("没有执行环境");
+		}
 	});
 });
 

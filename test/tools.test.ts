@@ -1,16 +1,16 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ToolRegistration } from "@earendil-works/pi-durable";
+import type { ConversationId, ToolRegistration } from "@earendil-works/pi-durable";
 import type { ShellExecOptions } from "@earendil-works/pi-durable/env";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { Result } from "../src/protocol/messages.ts";
-import { FilteredEnv } from "../src/server/execution-env.ts";
+import { openExecution } from "../src/server/execution-env.ts";
 import { tgaExtension } from "../src/server/extension.ts";
 import { ExaConnection } from "../src/server/web/web-search.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
@@ -53,7 +53,7 @@ function waitForFinal(client: TestClient, conversationId: number, text: string):
 }
 
 describe("工作文件夹", () => {
-	it("建对话时还没有文件夹，第一次请求后就有了；读、写、编辑和 bash 都在对话自己的工作文件夹里", async () => {
+	it("第一次写文件或执行命令时才有文件夹；读、写、编辑和 bash 都在对话自己的工作文件夹里", async () => {
 		const { faux, connect, dataDir } = await startTestServer();
 		const client = await connect();
 		const other = okValue<{ conversationId: number }>(
@@ -76,10 +76,10 @@ describe("工作文件夹", () => {
 			callTools(["write", { path: "hello.txt", content: "第二个对话" }]),
 			fauxAssistantMessage("第二个对话做完了"),
 		]);
-		// 不调用工具的请求也会建文件夹：pi-durable 每次准备请求时都建一次执行环境。所以 A-4 之前建的对话也一样。
+		// 不调用工具的请求不建文件夹：建执行环境时不做任何读写（B-2 起），写文件、执行命令时才建。
 		await submit(client, 1, "你好");
 		await waitForFinal(client, 1, "你好");
-		expect(existsSync(first)).toBe(true);
+		expect(existsSync(first)).toBe(false);
 		expect(existsSync(second)).toBe(false);
 
 		await submit(client, 1, "在工作文件夹里读写文件");
@@ -140,7 +140,13 @@ describe("环境变量", () => {
 			delete process.env.TGA_TEST_PLAIN;
 		});
 		// 直接用执行环境，不经过模型：pi 的 bash 默认不额外传变量，但别的调用方（比如 bash 的 prepare）可能会传。
-		const env = new FilteredEnv({ cwd: tmpdir() });
+		const dataDir = await mkdtemp(join(tmpdir(), "tga-env-"));
+		const execution = openExecution(dataDir, () => {});
+		onTestFinished(async () => {
+			execution.close();
+			await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
+		});
+		const env = execution.env({ conversationId: 1 as ConversationId });
 		/** 在这个执行环境里用 export -p 列出变量。 */
 		const exported = async (options: ShellExecOptions): Promise<string> => {
 			let output = "";

@@ -12,9 +12,10 @@ import {
 	ToolTask,
 	wrapTool,
 } from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
-import { workspaceDir } from "./execution-env.ts";
+import { WorkspaceEnv } from "./execution-env.ts";
 import { createEditTgaMdTool, readTgaMd, tgaMdSection } from "./tga-md.ts";
 import { createWebFetchTool, type WebFetchOptions } from "./web/web-fetch.ts";
 import { createWebSearchTool, type ExaConnection } from "./web/web-search.ts";
@@ -178,11 +179,21 @@ export function environmentText(options: {
 }
 
 /**
+ * 片段 environment：系统、工作文件夹和数据目录从这次请求的执行环境取（pi-durable 把 env 函数建的那个交给片段），
+ * 取它们不用访问守护进程。拿不到执行环境时（正常不会发生）抛错，不返回 undefined：抛错时 pi-durable 沿用这个对话
+ * 已经显示的内容，返回 undefined 会撤掉这个片段。
+ */
+function environmentSection(env: ExecutionEnv | undefined, timeZone: string): string {
+	if (!(env instanceof WorkspaceEnv)) throw new Error("这次请求没有执行环境，写不出片段 environment");
+	return environmentText({ platform: env.platform, workspace: env.cwd, dataDir: env.dataDir, timeZone });
+}
+
+/**
  * TGA 扩展：
  * - 系统提示片段 tga_md（tgaMdSection），排在 environment 前面。每次准备请求时读一次 TGA.md，所以手工改了以后，
  *   各对话的下一次请求就用新内容；内容没变时 pi-durable 不写 pi.system。读不了时抛错，pi-durable 沿用这个对话
  *   已经显示的内容（还没显示过就不放），并报告 extension_error；
- * - 系统提示片段 environment（environmentText）。每个对话的内容固定，数据目录或系统时区变了才变，变时 pi-durable
+ * - 系统提示片段 environment（environmentSection）。每个对话的内容固定，数据目录或系统时区变了才变，变时 pi-durable
  *   写一条 pi.system，平时不打乱厂商的缓存；
  * - beforeRequest 钩子：发给模型的用户消息加上发送时间，只用于这一次请求，存储不变。旧消息每次加的标记都一样；
  * - 用 wrapTool 改装 pi 的 CodingTools：写、编辑、bash 按顺序执行；bash 另外补上默认超时、限制上限，说明跟着改。
@@ -200,14 +211,7 @@ export function tgaExtension(dataDir: string, web: WebTools): Extension<ToolRegi
 		tools: [createWebSearchTool(web.exa), createWebFetchTool(web.fetch, web.log), createEditTgaMdTool(dataDir)],
 		sections: [
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
-			section("environment", ({ conversationId }) =>
-				environmentText({
-					platform: process.platform,
-					workspace: workspaceDir(dataDir, conversationId),
-					dataDir,
-					timeZone,
-				}),
-			),
+			section("environment", ({ env }) => environmentSection(env, timeZone)),
 		],
 		hooks: [
 			hook(GenerationTask, {

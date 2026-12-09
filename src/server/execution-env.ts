@@ -1,13 +1,39 @@
-// 工具的执行环境：每个对话的工作文件夹，以及执行命令时过滤环境变量。
-import { mkdir } from "node:fs/promises";
+// 工具的执行环境：读、写、编辑、bash 都交给 pi-env 的守护进程执行，后端自己不替模型打开文件、不起命令。
+// 整个后端一条连接，所有对话共用。守护进程直接在本机启动，和后端同一个账户，不隔离。
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, EnvTarget } from "@earendil-works/pi-durable";
-import type { ExecutionError, Result, ShellExecOptions, ShellExecResult } from "@earendil-works/pi-durable/env";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import {
+	ExecutionError,
+	err,
+	type Result,
+	type ShellExecOptions,
+	type ShellExecResult,
+} from "@earendil-works/pi-durable/env";
+import {
+	Connection,
+	isConnectionLost,
+	localDaemon,
+	RemoteError,
+	RemoteExecutionEnv,
+	type RemoteInfo,
+	type Reply,
+	type RequestOptions,
+} from "@earendil-works/pi-env";
+import { clip } from "./web/clip.ts";
 
 /** 名字里带这些词（不分大小写）的环境变量，不交给执行环境里起的进程。 */
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD/i;
+
+/** 守护进程启动不了、连接断了时，工具的出错说明都以它开头。 */
+export const UNAVAILABLE = "执行环境不可用：";
+
+/** pi-env 在启动失败的说明后面附上启动命令的标准错误输出，中间隔着这一行（pi-env 1.5.0 的 connection.js）。 */
+const STDERR_MARK = "\nremote stderr:\n";
+
+/** 出错说明里的原因和日志里的每一行，最多留这么多个字符。 */
+const MAX_LINE = 200;
 
 /** 对话的工作文件夹：<数据目录>/workspace/<对话编号>。每次按编号算出来，不存进 tga.db。 */
 export function workspaceDir(dataDir: string, conversationId: ConversationId): string {
@@ -24,31 +50,134 @@ function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 }
 
 /**
- * 只改了执行命令的 NodeExecutionEnv。NodeExecutionEnv 的 shellEnv 只能在后端的环境变量之上追加和覆盖，
- * 删不掉，所以在 exec 里换掉整份环境变量。文件读写照旧。
+ * 从 pi-env 连接类失败的说明里取一行原因：启动命令的输出里最后一个 Error: 开头的行（Podman 这样报错）；
+ * 没有时取输出的最后一行；没有输出时取 pi-env 自己那句的第一行。截到 200 个字符。导出给测试用。
  */
-export class FilteredEnv extends NodeExecutionEnv {
-	/** 执行命令：不继承后端的全部环境变量，改传过滤后的副本，再加上调用方自己传的变量。调用方本来就不继承时原样交给父类。 */
-	exec(
+export function lostReason(message: string): string {
+	const mark = message.indexOf(STDERR_MARK);
+	const own = (mark === -1 ? message : message.slice(0, mark)).split("\n")[0] ?? "";
+	const output = mark === -1 ? [] : message.slice(mark + STDERR_MARK.length).split("\n");
+	const lines = output.filter((line) => line.trim() !== "");
+	return clip(lines.findLast((line) => line.startsWith("Error:")) ?? lines.at(-1) ?? own, MAX_LINE);
+}
+
+/** 连接类的失败（守护进程启动不了、连接断了）换成"执行环境不可用：<原因>"，其余的错误原样返回。 */
+function unavailable(error: unknown): unknown {
+	if (!(error instanceof RemoteError) || !isConnectionLost(error)) return error;
+	if (error.message.startsWith(UNAVAILABLE)) return error;
+	return new RemoteError({ ...error.fields, message: `${UNAVAILABLE}${lostReason(error.message)}` });
+}
+
+/**
+ * pi-env 的连接，只改出错说明。守护进程启动不了时，pi-env 给的是"pi-env exited with code 255 before it was ready"
+ * 加几行启动命令的输出，模型和开发者都不容易看出是执行环境的问题。执行环境的每个操作都经过这三个方法，
+ * 所以在这里改一处，读、写、编辑、bash 的出错说明一起变。
+ */
+class EnvConnection extends Connection {
+	/** 连上守护进程（需要时启动它），返回它所在的系统的信息。 */
+	override async info(): Promise<RemoteInfo> {
+		try {
+			return await super.info();
+		} catch (error) {
+			throw unavailable(error);
+		}
+	}
+
+	/** 连上守护进程（需要时启动它），返回这次连接的编号。 */
+	override async session(): Promise<number> {
+		try {
+			return await super.session();
+		} catch (error) {
+			throw unavailable(error);
+		}
+	}
+
+	/** 向守护进程发一个请求。 */
+	override async request(op: string, json: Record<string, unknown>, options?: RequestOptions): Promise<Reply> {
+		try {
+			return await super.request(op, json, options);
+		} catch (error) {
+			throw unavailable(error);
+		}
+	}
+}
+
+/**
+ * 把 pi-env 交出的诊断输出（守护进程和启动命令写到标准错误的内容）逐行写进后端日志，开头加"执行环境："。
+ * 平时没有输出；守护进程启动不了时是启动命令的报错。这些文字来自后端以外的进程，所以去掉控制序列和控制字符，
+ * 每行截到 200 个字符。
+ */
+function logOutput(text: string, log: (line: string) => void): void {
+	for (const raw of text.split("\n")) {
+		const line = stripVTControlCharacters(raw)
+			.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")
+			.trim();
+		if (line !== "") log(`执行环境：${clip(line, MAX_LINE)}`);
+	}
+}
+
+/**
+ * 一个对话的执行环境：pi-env 的 RemoteExecutionEnv，当前目录（cwd）是这个对话的工作文件夹。
+ * 另外带着系统提示片段 environment 要写的东西，片段不用访问守护进程就能取到。
+ */
+export class WorkspaceEnv extends RemoteExecutionEnv {
+	/** 执行环境所在的系统，process.platform 的写法。 */
+	readonly platform: NodeJS.Platform;
+	/** 后端的数据目录。工具读得到它，所以片段里要写"不要读取"。 */
+	readonly dataDir: string;
+
+	constructor(connection: Connection, dataDir: string, conversationId: ConversationId) {
+		// 写和编辑按执行环境的 id 加路径排队（pi-durable 自带），所有对话的 id 都一样。
+		super({ connection, id: "tga-local", cwd: workspaceDir(dataDir, conversationId) });
+		this.platform = process.platform;
+		this.dataDir = dataDir;
+	}
+
+	/**
+	 * 执行命令。和 pi-env 默认的做法有两处不同：
+	 * - 先确保工作文件夹存在：工作目录不存在时守护进程拒绝执行。连不上守护进程时，这一步就出错。
+	 * - 不继承守护进程的环境变量（和后端的一样），改传过滤后的副本，再加上调用方自己传的变量。
+	 *   调用方本来就不继承时原样交给父类。
+	 */
+	override async exec(
 		command: string | readonly string[],
 		options: ShellExecOptions | undefined,
 		context: Context,
 	): Promise<Result<ShellExecResult, ExecutionError>> {
+		const made = await this.createDir(this.cwd, { recursive: true }, context);
+		if (!made.ok) {
+			return err(new ExecutionError(made.error.code === "aborted" ? "aborted" : "unknown", made.error.message));
+		}
 		if (options?.inheritEnv === false) return super.exec(command, options, context);
 		const env = { ...filterEnv(process.env), ...options?.env };
 		return super.exec(command, { ...options, env, inheritEnv: false }, context);
 	}
 }
 
+/** 后端的执行环境：一条 pi-env 连接，和按对话建执行环境的函数。 */
+export type Execution = {
+	/**
+	 * 交给 Harness 的 env 函数。pi-durable 每次调用工具、每次准备请求前都会调用它，它一抛错，这次调用就出错，
+	 * 连用不到执行环境的 web_search 和 edit_tga_md 也一样。所以这里只新建一个对象，不做任何读写，也不启动守护进程；
+	 * 连不上守护进程，是之后某一次操作自己的出错。每次新建没有问题（pi-durable 的 README 原文）。
+	 */
+	env(target: Pick<EnvTarget, "conversationId">): WorkspaceEnv;
+	/** 断开连接：守护进程先结束它起的所有命令，再退出。之后的操作都出错。可以重复调用。 */
+	close(): void;
+};
+
 /**
- * 交给 Harness 的 env 函数。pi-durable 每次工具调用、每次准备请求时都会调用它：先确保对话的工作文件夹存在，
- * 再建一个以它为当前目录的执行环境。每次新建执行环境没有问题（pi-durable 的 README 原文）：写和编辑按执行环境的 id
- * 和文件路径排队，所有本机执行环境的 id 都一样。
+ * 建后端的执行环境，由 startServer() 调用一次。这里不启动守护进程：第一次用到工具时才启动；
+ * 它退出了或者连接断了，下一次操作时重新启动（pi-env 自带）。log 是写后端日志的函数。
  */
-export function workspaceEnv(dataDir: string): (target: EnvTarget) => Promise<FilteredEnv> {
-	return async ({ conversationId }) => {
-		const cwd = workspaceDir(dataDir, conversationId);
-		await mkdir(cwd, { recursive: true });
-		return new FilteredEnv({ cwd });
+export function openExecution(dataDir: string, log: (line: string) => void): Execution {
+	const connection = new EnvConnection({
+		// 写成函数：这个系统没有对应的守护进程时，是用到工具时出错，不是后端启动不了。
+		command: async () => [localDaemon()],
+		onLog: (text) => logOutput(text, log),
+	});
+	return {
+		env: ({ conversationId }) => new WorkspaceEnv(connection, dataDir, conversationId),
+		close: () => connection.close(),
 	};
 }
