@@ -8,7 +8,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Connection, type RemoteInfo } from "@earendil-works/pi-env";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { type Execution, lostReason, openExecution, UNAVAILABLE } from "../src/server/execution-env.ts";
+import { type Execution, logOutput, lostReason, openExecution, UNAVAILABLE } from "../src/server/execution-env.ts";
 import { killChild, spawnServer } from "./fixtures/child-server.ts";
 import { startFakeExa } from "./fixtures/fake-exa.ts";
 import { startFakeSite, webOptions } from "./fixtures/fake-site.ts";
@@ -79,6 +79,25 @@ describe("出错说明里的原因", () => {
 		);
 		expect([...reason]).toHaveLength(201);
 		expect(reason.endsWith("…")).toBe(true);
+	});
+});
+
+describe("写进后端日志的诊断输出", () => {
+	it('每行开头加上"执行环境："，去掉控制序列和控制字符，截到 200 个字符，空行不写', () => {
+		const logs: string[] = [];
+		const text = [
+			"\u001b[31mError:\u001b[0m 容器没在运行\r",
+			"",
+			"   ",
+			"第二行\u0007带着响铃\u0085和别的控制字符",
+			"长".repeat(300),
+		].join("\n");
+		logOutput(text, (line) => logs.push(line));
+		expect(logs).toEqual([
+			"执行环境：Error: 容器没在运行",
+			"执行环境：第二行 带着响铃 和别的控制字符",
+			`执行环境：${"长".repeat(200)}…`,
+		]);
 	});
 });
 

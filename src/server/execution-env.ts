@@ -115,9 +115,9 @@ class EnvConnection extends Connection {
 /**
  * 把 pi-env 交出的诊断输出（守护进程和启动命令写到标准错误的内容）逐行写进后端日志，开头加"执行环境："。
  * 平时没有输出；守护进程启动不了时是启动命令的报错。这些文字来自后端以外的进程，所以去掉控制序列和控制字符，
- * 每行截到 200 个字符。
+ * 每行截到 200 个字符。导出给测试用。
  */
-function logOutput(text: string, log: (line: string) => void): void {
+export function logOutput(text: string, log: (line: string) => void): void {
 	for (const raw of text.split("\n")) {
 		const line = stripVTControlCharacters(raw)
 			.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")

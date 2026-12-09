@@ -73,7 +73,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
   - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。`ServerOptions.sandbox` 是容器名，给了就是容器模式。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，关闭 Harness，断开 Exa 的连接，断开执行环境的连接，关闭所有连接，释放锁。
-  - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息（最后一行写明工具在哪里执行），等 Ctrl+C 或存储出错，然后关闭。
+  - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息（最后一行写明工具在哪里执行，按 `startServer()` 实际收到、记在 `Server.sandbox` 上的容器名写，不按命令行参数写：参数没传到后端时，这一行就对不上），等 Ctrl+C 或存储出错，然后关闭。
   - `reportLine()` 把 pi-durable 的后台报告写成一行日志：种类，报告里有的任务、没有任务时的对话、扩展名、原因、重启次数、出错的宿主回调，最后是错误。导出给测试用。
 - `startup-error.ts`：`StartupError`，表示预料之中的启动失败，只打印说明。
 - `data-dir.ts`：
@@ -378,7 +378,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 守护进程被结束以后：进程没了，连接要过一小会儿才知道，这期间发出的操作会出错，所以反复执行命令直到成功，再看进程号换了。
     - 后端关闭以后守护进程不在了：经后端执行一条命令，从盯住的 `info()` 的返回值里取进程号。
     - 后端被强行结束：在子进程里启动后端（`child-server.ts` 的 `bash` 选项让假模型先执行一条命令），等命令有了输出再强行结束，之后标记文件没有出现。
-    - 出错说明里的原因（`lostReason()`）用构造好的说明测。
+    - 出错说明里的原因（`lostReason()`）用构造好的说明测。写进日志的诊断输出（`logOutput()`）也直接测：带颜色序列、响铃和超长的行，看写出来的每一行。两个函数为此导出。
+    - 普通的出错不能被改写成"执行环境不可用"：`tools.test.ts` 里读一个不存在的文件，出错说明是找不到文件。
     - 容器不可用：后端用一个不存在的容器名启动。有 Podman 的系统上是"没有这个容器"，没有 Podman 的系统上（比如 Windows）是 podman 启动不了，两种都算执行环境不可用，所以这一条在哪个系统上都跑。假模型在一轮里把七个工具都调用一遍，看哪些出错、哪些照常，本机没有建出工作文件夹。
   - 容器模式（`sandbox.test.ts`）：只在 Linux 上跑；没有 Podman 或没有构建镜像时，建容器失败，测试跟着失败，不跳过。
     - 夹具 `fixtures/sandbox.ts` 用 `deploy/sandbox/create.sh` 建一个名字随机的容器并启动，工作文件夹指向临时目录；整个测试文件共用这一个容器，每个用例开始前确保它在运行、清空工作文件夹，全部跑完后删掉。容器里的 root 对应跑测试的账户，所以里面建的文件测试进程读得到、删得掉。

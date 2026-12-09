@@ -47,6 +47,8 @@ export type Server = {
 	root: Conversation;
 	/** 访问令牌，握手时检查。 */
 	token: string;
+	/** 容器模式下的容器名，就是启动时收到的 sandbox；本机模式下没有。启动信息按它写，不按命令行参数写。 */
+	sandbox?: string;
 	/**
 	 * 存储出错时完成，值是出错的原因。这时 pi-durable 已经自己关闭，后端不能再处理任何请求，应当关闭后退出；
 	 * 重新启动会从已提交的状态恢复。正常运行时一直不完成。
@@ -98,7 +100,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		// 监听之后、这里之前收到的请求照常处理：只读的请求不启动 pi-durable 的调度，submit、abort 会顺带启动它（规范 2.2）。
 		harness.resume();
 		const close = closer(harness, exa, execution, gateway, releaseLock);
-		return { port: gateway.port, harness, root, token, failed: failed.promise, close };
+		return { port: gateway.port, harness, root, token, sandbox: options.sandbox, failed: failed.promise, close };
 	} catch (error) {
 		// 要报告的是启动失败的原因；关闭时再出的错不再抛出，免得盖住它。顺序和 closer() 一样。
 		gateway?.stopAccepting();
@@ -186,7 +188,7 @@ export async function runServer(data: string | undefined, port: number, sandbox?
 			`  数据目录：${dataDir}`,
 			`  地址：ws://127.0.0.1:${server.port}`,
 			`  根对话的模型：${model === undefined ? "未设置" : `${model.provider}/${model.modelId}`}`,
-			`  执行环境：${sandbox === undefined ? "本机，不隔离" : `容器 ${sandbox}`}`,
+			`  执行环境：${server.sandbox === undefined ? "本机，不隔离" : `容器 ${server.sandbox}`}`,
 			"",
 		].join("\n"),
 	);

@@ -10,7 +10,7 @@ import type { ShellExecOptions } from "@earendil-works/pi-durable/env";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { Result } from "../src/protocol/messages.ts";
-import { openExecution } from "../src/server/execution-env.ts";
+import { openExecution, UNAVAILABLE } from "../src/server/execution-env.ts";
 import { tgaExtension } from "../src/server/extension.ts";
 import { ExaConnection } from "../src/server/web/web-search.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
@@ -100,6 +100,23 @@ describe("工作文件夹", () => {
 		await waitForFinal(client, other, "第二个对话做完了");
 		expect(await readFile(join(second, "hello.txt"), "utf8")).toBe("第二个对话");
 		expect(existsSync(join(first, "hello.txt"))).toBe(false);
+	}, 30_000);
+});
+
+describe("普通的出错", () => {
+	it('读不存在的文件：出错说明是找不到文件，不会写成"执行环境不可用"', async () => {
+		const { faux, connect } = await startTestServer();
+		const client = await connect();
+		await watch(client, 1);
+		faux.setResponses([callTools(["read", { path: "no-such-file.txt" }]), fauxAssistantMessage("读过了")]);
+		await submit(client, 1, "读一个不存在的文件");
+		await waitForFinal(client, 1, "读过了");
+
+		const [result] = toolResults(client.views.get(1));
+		expect(result).toMatchObject({ name: "read", isError: true });
+		// 守护进程连得上，只是文件不存在：这不是执行环境的问题，说明不能被改写。
+		expect(result!.text).toContain("ENOENT");
+		expect(result!.text).not.toContain(UNAVAILABLE);
 	}, 30_000);
 });
 
