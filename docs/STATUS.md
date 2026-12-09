@@ -11,14 +11,14 @@
 - 服务器每周把数据加密备份到开发者的 GitHub 私有仓库，实际恢复过一次；
 - 测试在 Windows、WSL2 和 GitHub Actions 上都通过；全仓审阅第 9 至 12、15、20、26、28 项和 A-2 整体审查第 2 条已处理，或者有了结论（规格第 8 节）。
 
-下一步是 B-2（执行环境隔离）：开始前先和开发者讨论完它的待定问题，再写阶段文档。
+下一步：先修 B-1 整体审查发现的两个问题（见待办），再开始 B-2（执行环境隔离）：开始前先和开发者讨论完它的待定问题，再写阶段文档。
 
 已完成：
 
 - 阶段 A 的六个小阶段 A-1（最小闭环）、A-2（多对话）、A-3（模型管理）、A-4（本地工具）、A-5（网页工具）和 A-6（TGA.md）（A-1、A-2 在 2026-12-06，A-3、A-4 在 2026-12-07，A-5、A-6 在 2026-12-08），收尾修复和最后的改错检查也已做完；B-1（2026-12-09），收尾的改错检查也已做完。
 - 当前行为见 [SPEC.md](./SPEC.md)，代码怎么组织见 [ARCHITECTURE.md](./ARCHITECTURE.md)，服务器上怎么装、怎么操作见 [deploy/README.md](../deploy/README.md)。
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md)、[phases/done/phase-a-4.md](./phases/done/phase-a-4.md)、[phases/done/phase-a-5.md](./phases/done/phase-a-5.md)、[phases/done/phase-a-6.md](./phases/done/phase-a-6.md) 和 [phases/done/phase-b-1.md](./phases/done/phase-b-1.md)。
-- 整体审查报告：A-1 见 [reviews/2026-12-06-a-1.md](./reviews/2026-12-06-a-1.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)，A-3 见 [reviews/2026-12-07-a-3.md](./reviews/2026-12-07-a-3.md)，A-4 见 [reviews/2026-12-07-a-4.md](./reviews/2026-12-07-a-4.md)，A-5 见 [reviews/2026-12-08-a-5.md](./reviews/2026-12-08-a-5.md)，A-6 见 [reviews/2026-12-08-a-6.md](./reviews/2026-12-08-a-6.md)；阶段 A 全仓审阅见 [reviews/2026-12-08-phase-a.md](./reviews/2026-12-08-phase-a.md)。
+- 整体审查报告：A-1 见 [reviews/2026-12-06-a-1.md](./reviews/2026-12-06-a-1.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)，A-3 见 [reviews/2026-12-07-a-3.md](./reviews/2026-12-07-a-3.md)，A-4 见 [reviews/2026-12-07-a-4.md](./reviews/2026-12-07-a-4.md)，A-5 见 [reviews/2026-12-08-a-5.md](./reviews/2026-12-08-a-5.md)，A-6 见 [reviews/2026-12-08-a-6.md](./reviews/2026-12-08-a-6.md)，B-1 见 [reviews/2026-12-09-b-1.md](./reviews/2026-12-09-b-1.md)；阶段 A 全仓审阅见 [reviews/2026-12-08-phase-a.md](./reviews/2026-12-08-phase-a.md)。
 
 产品方向、分阶段范围和云端架构已定（见 DECISIONS.md 2026-12-03 至 2026-12-05）。
 
@@ -44,6 +44,11 @@
 这些文档里引用的旧决策和 STATUS 编号（如"DECISIONS 2026-10-31""STATUS 待决 5"）已经失效，原文见 git 历史。
 
 ## 待办
+
+B-1 整体审查（[报告](./reviews/2026-12-09-b-1.md)）发现的两个问题，现在就修，修完再开始 B-2：
+
+- 第 1 条：`--config` 指向文件夹等读不了的文件时，只打印说明"读不了这个文件（<错误代号>）"，不打印调用栈。
+- 第 2 条：`writeAtomically()` 先用 `realpath()` 找到真正的目标文件，CLI 的配置文件、models.json 和 TGA.md 是符号链接时，写入以后链接保留。
 
 阶段 B 拆成以下小阶段，按顺序进行。每个小阶段开始前，先和开发者讨论完它的待定问题（包括完成标准），再写阶段文档（`docs/phases/phase-b-N.md`）。"顺带"是以前登记、到这一步一起处理的问题；"全仓审阅第 N 项"是[阶段 A 全仓审阅](./reviews/2026-12-08-phase-a.md)里的编号。
 
