@@ -264,6 +264,43 @@ describe("找记忆：recall 的看前后文", () => {
 			"看前后文（read_history）要给 entryId：一条消息的条目编号，搜对话的结果和笔记的来源里都有",
 		);
 	});
+
+	it("前后的消息加起来超过 2 万字时，从离起点最远的一头少列，起点那条留着，开头写明少列了几条", async () => {
+		const dataDir = await tempDataDir();
+		const { server, faux } = await start(dataDir);
+		const root = server.root;
+		faux.setResponses(Array.from({ length: 8 }, (_, n) => fauxAssistantMessage(`回答 ${n + 1}`)));
+		// 8 条用户消息各 4000 字（每条截成 3000 字），加上 8 条短的回答，一共约 2.4 万字。
+		for (let n = 1; n <= 8; n++) await ask(root, `第 ${n} 条：${"长".repeat(4000)}`);
+		const list = await messageEntries(root);
+		const startAt = list[8] as Item;
+
+		const other = await newConversation(server);
+		faux.setResponses([
+			calls(["recall", { action: "read_history", entryId: startAt.id, before: 20, after: 20 }]),
+			fauxAssistantMessage("看完了"),
+		]);
+		await ask(other, "看看以前的对话");
+		const [result] = await results(other);
+		const [head = "", ...blocks] = result?.text.split("\n\n") ?? [];
+		const match =
+			/^对话 \d+「.+」，条目 (\d+) 到 (\d+)（加起来太长，前面少列了 (\d+) 条，后面少列了 (\d+) 条；要看就从两头的条目接着看前后文）：$/.exec(
+				head,
+			);
+		const [, from, to, front = "0", back = "0"] = match ?? [];
+		expect(match).not.toBeNull();
+		expect(Number(front)).toBeGreaterThan(0);
+		expect(blocks).toHaveLength(16 - Number(front) - Number(back));
+		expect([Number(from), Number(to)]).toEqual([list[Number(front)]?.id, list[15 - Number(back)]?.id]);
+		expect(blocks.join("").length).toBeLessThanOrEqual(20_000);
+		expect(
+			blocks.some(
+				(block) =>
+					block.startsWith(`[${startAt.when}] 用户（条目 ${startAt.id}）：第 5 条`) && block.endsWith(" ←"),
+			),
+		).toBe(true);
+		expect(result?.details).toMatchObject({ from: Number(from), to: Number(to), count: blocks.length });
+	});
 });
 
 describe("对话的索引", () => {

@@ -11,6 +11,9 @@ export const BACKFILL_BATCH = 50;
 /** 看前后文时，每条消息最多给这么多字（按码点数），超过的截断并注明。 */
 const MESSAGE_LIMIT = 3000;
 
+/** 看前后文时，所有消息加起来最多这么多字（按码点数）：前后各 20 条长消息可能有十几万字，会占掉大半个上下文。 */
+const STRETCH_LIMIT = 20_000;
+
 /** 在一次只读提交里读东西：后台补索引用 Harness.commit，工具里用 ToolExecutionApi.commit。 */
 export type ReadCommit = <T>(read: (tx: Tx) => Promise<T>) => Promise<T>;
 
@@ -149,6 +152,8 @@ export type HistoryStretch = {
  * 看前后文（6.5）：按编号读这个条目，得到它在哪个对话；它不在、或者不是用户消息或回答时出错。
  * 再读那个对话里它前面 before 条、后面 after 条消息（用户消息和回答，工具结果、系统提示等不算），写成：
  * 开头一行"对话 12「标题」，条目 5101 到 5140："，下面每条消息一段，段与段之间空一行。在一次只读提交里读完。
+ * 各段加起来超过 STRETCH_LIMIT 字时，从离起点最远的一头少列几条（一样远时先少列前面的），起点那条总是留着，
+ * 开头一行写明前面、后面各少列了几条。
  */
 export function readStretch(
 	read: ReadCommit,
@@ -168,14 +173,28 @@ export function readStretch(
 		const later = await nearbyMessages(tx, conversationId, entryId, "ascending", after);
 		const stretch = [...earlier.reverse(), entry, ...later];
 		const title = await conversationTitle(tx, conversationId);
-		const blocks = stretch.flatMap((item) => {
+		const blocks = stretch.map((item) => {
 			const parts = messageParts(item);
-			return parts === undefined ? [] : [messageLines(item, parts, timeZone, item.id === entryId)];
+			return parts === undefined ? "" : messageLines(item, parts, timeZone, item.id === entryId);
 		});
-		const from = stretch[0]?.id ?? entryId;
-		const to = stretch.at(-1)?.id ?? entryId;
-		const head = `对话 ${conversationId}「${title}」，条目 ${from} 到 ${to}：`;
-		return { conversationId, from, to, count: stretch.length, text: [head, ...blocks].join("\n\n") };
+		const start = earlier.length;
+		let first = 0;
+		let last = blocks.length - 1;
+		let total = blocks.reduce((sum, block) => sum + charCount(block), 0);
+		while (total > STRETCH_LIMIT && (first < start || last > start)) {
+			if (start - first >= last - start) total -= charCount(blocks[first++] ?? "");
+			else total -= charCount(blocks[last--] ?? "");
+		}
+		const from = stretch[first]?.id ?? entryId;
+		const to = stretch[last]?.id ?? entryId;
+		const left = stretch.length - 1 - last;
+		const omitted =
+			first > 0 || left > 0
+				? `（加起来太长，前面少列了 ${first} 条，后面少列了 ${left} 条；要看就从两头的条目接着看前后文）`
+				: "";
+		const head = `对话 ${conversationId}「${title}」，条目 ${from} 到 ${to}${omitted}：`;
+		const text = [head, ...blocks.slice(first, last + 1)].join("\n\n");
+		return { conversationId, from, to, count: last - first + 1, text };
 	});
 }
 
