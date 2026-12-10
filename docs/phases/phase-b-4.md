@@ -1,6 +1,6 @@
 # 阶段 B-4：浏览器（不登录）
 
-状态：草稿，待开发者审阅。讨论和决定见 DECISIONS 2026-12-10"浏览器（B-4）：容器里装 agent-browser，不做登录，确认推后"，调研见 [research/agent-browser.md](../research/agent-browser.md)。
+状态：进行中，第 1 步已完成（2026-12-10）。讨论和决定见 DECISIONS 2026-12-10"浏览器（B-4）：容器里装 agent-browser，不做登录，确认推后"，调研见 [research/agent-browser.md](../research/agent-browser.md)。
 
 ## 1. 目标
 
@@ -87,9 +87,14 @@ Containerfile 在现有的 apt 安装之后加一层：
 RUN npm install -g agent-browser@0.45.0 \
  && agent-browser install --with-deps \
  && rm -rf /var/lib/apt/lists/*
+ENV AGENT_BROWSER_NO_VERSION_CHECK=1 \
+    AGENT_BROWSER_IDLE_TIMEOUT_MS=600000
 ```
 
-- 版本固定 0.45.0，不更新。Chrome 的版本由 `agent-browser install` 决定，试用时是 160.0.8195.19；它是不是跟着 agent-browser 的版本固定，第 1 步核实。不固定的话，重建镜像时可能下载到新一些的 Chrome，不专门处理。
+- 版本固定 0.45.0，不更新。Chrome 不跟着它固定：`agent-browser install` 下载构建那一刻最新的稳定版（第 1 步核实，试用时是 160.0.8195.19），所以重建镜像时会下到新一些的 Chrome，不专门处理。
+- `AGENT_BROWSER_NO_VERSION_CHECK=1`：关掉"Chrome 是否过时"的检查。它每次启动时读 Google 的 Chrome 发布博客，Chrome 落后于最新稳定版时，每条命令的结果都带一句"浏览器过时、有已修复的漏洞"，手册让 agent 告诉用户去更新。我们定了不更新，这句话只会每次重复。
+- `AGENT_BROWSER_IDLE_TIMEOUT_MS=600000`：后台进程闲置 10 分钟就退出，它启动的 Chrome 一起退出（默认 1 小时）。每个对话一个浏览器，忘了关的少占内存；隔了 10 分钟再用时重新打开，多约 6 秒，之前开着的页面没了，反正不登录，没有要保留的。
+- 两个变量放在安装那一层后面：构建时安装这一层能用上缓存。容器里经 `podman exec` 执行的命令都带着镜像里设的变量。
 - 不另装 Node 22：试用时 Node 18 一切正常。
 - 不另加浏览器参数：以 root 运行时它自己加 `--no-sandbox`，用临时配置文件夹。
 - 镜像从 459 MB 变成约 1.4 GB，放在 20 GiB 的磁盘映像里。
@@ -102,8 +107,8 @@ RUN npm install -g agent-browser@0.45.0 \
 - 两种模式都加：只改一处，Windows 上也能测；本机没装 agent-browser，这个变量不起作用。
   - 容器模式：叠加在容器自己的环境变量上（pi-env 默认继承守护进程的环境，再叠加调用方给的，见 pi-env 的 `docs/semantics.md`）。
   - 本机模式：叠加在过滤后的那份副本上。
-- bash 工具调用时自己传了同名的变量，或者模型在命令里写了 `--session`，以它们为准。
-- 浏览器开着不关时会不会自己退出、多久，第 1 步核实，结果写进第 8 节。
+- bash 工具调用时自己传了同名的变量，或者模型在命令里写了 `--session`，以它们为准（第 1 步核实过 `--session`）。
+- 浏览器不关时，闲置 10 分钟自己退出（6.1）。
 
 ### 6.3 系统提示
 
@@ -132,8 +137,9 @@ RUN npm install -g agent-browser@0.45.0 \
 |---|---|
 | 内存 | 容器上限维持 2 GiB，不调。重网页一页就是 1 GiB 上下；网页开着不关、或者两个对话同时开重网页，会顶到上限，内核结束一个网页的进程，那个页面卡住，agent-browser 换成空白页。后端不在这个上限里，不受影响。靠系统提示要求用完关掉 |
 | 进程数 | 一个浏览器约 200 个线程，都算在 1024 的上限里。同时开着三四个浏览器就可能用满，这时新的命令执行不了 |
-| 不关的浏览器 | 对话没运行 `close` 时，浏览器一直占着内存，直到 agent-browser 自己退出（第 1 步核实多久）或者容器重启 |
-| 不更新 | agent-browser 和 Chrome 固定在装进镜像时的版本，浏览器的安全漏洞不修。恶意网页利用漏洞，最多拿到容器里的 root，和 agent 本来的权限一样 |
+| 不关的浏览器 | 对话没运行 `close` 时，浏览器继续占着内存，闲置 10 分钟后自己退出（6.1）；容器重启时也会退出 |
+| 不更新 | agent-browser 和 Chrome 固定在装进镜像时的版本（重建镜像时 Chrome 会换成当时最新的），浏览器的安全漏洞不修，"Chrome 是否过时"的检查也关了。恶意网页利用漏洞，最多拿到容器里的 root，和 agent 本来的权限一样 |
+| Chrome 自己联网 | Chrome 会连几个 Google 的服务：第 1 步跟踪到 `clients2.google.com`、`play.google.com`、`www.google.com`，还用 Google 的加密域名解析服务查过地址。agent-browser 启动它时已经关了后台联网，仍然挡不全。这是 Chrome 本身的行为，不是 agent-browser 收集使用统计。不专门处理：服务器上这些连接走代理或者连不上，都不影响打开网页 |
 | 浏览器自带的沙箱关着 | 以 root 运行必须加 `--no-sandbox`。边界是容器，和上一条一样 |
 | 反爬 | 百度出验证码、知乎返回 403（WSL2 试用）；服务器的出口 IP 可能更容易被拦。不想办法绕开 |
 | 不能登录 | 要登录才看得到的内容读不到；系统提示要求遇到时告诉开发者，不在对话里要密码 |
@@ -151,10 +157,28 @@ RUN npm install -g agent-browser@0.45.0 \
 
 | 步 | 内容 | 验证 | 这一步完成的标准 |
 |---|---|---|---|
-| 1 | 核实（WSL2 的临时容器，不改仓库）：`AGENT_BROWSER_SESSION` 生效，两个会话是两个浏览器；浏览器不关时会不会自己退出、多久；Chrome 的版本是不是固定；agent-browser 有没有往外发使用统计（有就在镜像里关掉）；用改过的 Containerfile 构建镜像，记大小和时间 | 逐项实测 | 每项有结论，回填本文；和第 6 节不一样的地方先问开发者 |
+| 1（已完成） | 核实（WSL2 的临时容器，不改仓库）：`AGENT_BROWSER_SESSION` 生效，两个会话是两个浏览器；浏览器不关时会不会自己退出、多久；Chrome 的版本是不是固定；agent-browser 有没有往外发使用统计（有就在镜像里关掉）；用改过的 Containerfile 构建镜像，记大小和时间 | 逐项实测 | 每项有结论，回填本文；和第 6 节不一样的地方先问开发者。结果见 9.1 |
 | 2 | 镜像、执行环境的变量、系统提示、测试；规格和架构说明 | 第 10 节第 1 至 3、6 条 | Windows、WSL2、GitHub Actions 上测试都通过 |
 | 3 | 部署：服务器上更新代码、重建镜像和容器、重启后端 | 第 10 节第 4、5 条 | 服务器上的两条都符合 |
 | 4 | 收尾：改错检查；STATUS；本文移到 `docs/phases/done/` | 第 10 节全部 | 全部满足 |
+
+### 9.1 第 1 步的结果
+
+2026-12-10，在 WSL2 里。把 Containerfile 复制到临时目录，加上 6.1 的安装那一层，构建测试用的镜像，再用它起一个临时容器（和服务器一样的上限），用 `podman exec -e AGENT_BROWSER_SESSION=…` 模拟执行环境加的变量。试完删掉容器，仓库没动。
+
+| 核实的事 | 结果 |
+|---|---|
+| 会话变量 | 生效。`tga-1`、`tga-2` 各起一套后台进程和 Chrome，各开一个 `data:` 网页，取标题各是各的；`agent-browser session list` 列出两个会话；变量是 `tga-1`、命令里写 `--session tga-2` 时取到的是 `tga-2` 的；关掉 `tga-1` 不影响 `tga-2`；都关掉以后容器里没有 Chrome 和后台进程 |
+| 不关会不会自己退出 | 会。帮助和手册写明：后台进程闲置 1 小时退出（`AGENT_BROWSER_IDLE_TIMEOUT_MS`，0 是不退出），它启动的 Chrome 跟着退出，后台进程被强行结束时也一样 |
+| Chrome 的版本 | 不固定。程序里没有写死版本号，安装时读 Chrome for Testing 的"最新可用版本"清单 |
+| 使用统计 | agent-browser 没有：帮助和手册不提；程序里的 telemetry、analytics、amplitude 字样分别来自打包进去的监控库接口、网页请求的分类词表和一张 SVG 属性表。打开一个本地的 `data:` 网页时跟踪了 15 秒的网络连接：agent-browser 的后台进程连过一次外网，是"Chrome 是否过时"的检查（读 `chromereleases.googleblog.com`），`AGENT_BROWSER_NO_VERSION_CHECK=1` 可以关；其余的连接都是 Chrome 自己的（第 8 节"Chrome 自己联网"） |
+| 构建镜像 | 新加的这一层 208 秒（底下几层用缓存），镜像 1.41 GB；npm 照样提示要 Node 22，安装正常 |
+
+和第 6 节原来写的不同的三处，开发者 2026-12-10 同意按建议改，已经写进上文：
+
+- 关掉"Chrome 是否过时"的检查（6.1）；
+- 浏览器闲置 10 分钟就退出，原来是默认的 1 小时（6.1）；
+- Chrome 自己连 Google 的服务，接受、不专门处理（第 8 节）。
 
 ## 10. 完成标准
 
