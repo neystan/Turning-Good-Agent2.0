@@ -401,6 +401,20 @@ tar -xf tga-workspace.tar
    - 上限：内存 2 GiB、CPU 1.5 核、进程 1024 个。
    - 网络：挡住发往内网（10.0.0.0/8、172.16.0.0/12、192.168.0.0/16）、100.64.0.0/10（阿里云的元数据服务 100.100.100.200 在这一段）和链路本地地址的连接，其余放行。容器本来就连不到服务器的 127.0.0.1。
    - 限制只看连接的目标地址。服务器上系统层面的代理如果按域名转发，一个解析到内网地址的域名可能绕过去（[SPEC.md](../docs/SPEC.md) 第 8 节）。
+   - 域名解析：容器把请求发给 slirp4netns（10.0.2.3，已放行），它再转发给服务器 `/etc/resolv.conf` 里的地址，这一步也受上面的限制。先看一眼：
+
+     ```bash
+     grep nameserver /etc/resolv.conf
+     ```
+
+     是 127.0.0.53（Ubuntu 默认）就不用管，再往外转发的是系统自己的 systemd-resolved，不受这里的限制。是上面挡住的网段里的地址时，单独放行它，不然容器里解析不了域名，第 10 步的外网检查会失败：
+
+     ```bash
+     printf '%s\n' '[Service]' 'IPAddressAllow=<那个地址>' | sudo tee /etc/systemd/system/user@$(id -u tga).service.d/dns.conf
+     sudo systemctl daemon-reload
+     ```
+
+     放在单独的文件里，以后重装 `user-limits.conf` 时不会被盖掉。
 
 5. 让 tga 的用户级 systemd 随开机启动：
 
