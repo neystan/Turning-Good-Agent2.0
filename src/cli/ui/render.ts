@@ -253,10 +253,22 @@ function noteLine(fields: Record<string, unknown>, conversationId: number): stri
 	return undefined;
 }
 
-/** recall 成功时的结果行（6.7），取自 details：搜笔记写找到几条。拿不到要用的字段时为 undefined。 */
-function recallLine(fields: Record<string, unknown>): string | undefined {
-	if (fields.action === "search_notes" && typeof fields.count === "number") {
-		return fields.count === 0 ? "没有找到笔记" : `找到 ${fields.count} 条笔记`;
+/**
+ * recall 成功时的结果行（6.7），取自 details：搜笔记、搜对话写找到几条；看前后文写看的是哪个对话的哪一段，
+ * 这个对话的写"本对话"。拿不到要用的字段时为 undefined。
+ */
+function recallLine(fields: Record<string, unknown>, conversationId: number): string | undefined {
+	const { action, count, from, to } = fields;
+	if (action === "search_notes" && typeof count === "number") {
+		return count === 0 ? "没有找到笔记" : `找到 ${count} 条笔记`;
+	}
+	if (action === "search_history" && typeof count === "number") {
+		return count === 0 ? "没有找到消息" : `找到 ${count} 条消息`;
+	}
+	if (action === "read_history" && typeof fields.conversationId === "number") {
+		if (typeof from !== "number" || typeof to !== "number") return undefined;
+		const where = fields.conversationId === conversationId ? "本对话" : `对话 ${fields.conversationId} `;
+		return `${where}的条目 ${from} 到 ${to}`;
 	}
 	return undefined;
 }
@@ -267,7 +279,7 @@ function recallLine(fields: Record<string, unknown>): string | undefined {
  * 截断时第二行写全文文件，没存成时写"全文没能保存"；edit_tga_md 见 tgaMdChangeLines()；note 见 noteLine()，
  * recall 见 recallLine()。拿不到要用的字段（edit_tga_md 是两种行都没有）时，和读、写、编辑一样写"完成"。
  * 标题来自网页，和其他来自后端的文字一样去掉控制序列。结果开头的外部内容提示在 output 里，不显示。
- * conversationId 是这条结果所在的对话，note 的范围按它说"本对话"。
+ * conversationId 是这条结果所在的对话，note 的范围、recall 看前后文的对话按它说"本对话"。
  */
 function doneLines(name: string, details: unknown, conversationId: number): string[] {
 	const fields = (typeof details === "object" && details !== null ? details : {}) as Record<string, unknown>;
@@ -275,7 +287,12 @@ function doneLines(name: string, details: unknown, conversationId: number): stri
 		const changes = tgaMdChangeLines(fields);
 		if (changes.length > 0) return changes;
 	}
-	const line = name === "note" ? noteLine(fields, conversationId) : name === "recall" ? recallLine(fields) : undefined;
+	const line =
+		name === "note"
+			? noteLine(fields, conversationId)
+			: name === "recall"
+				? recallLine(fields, conversationId)
+				: undefined;
 	if (line !== undefined) return [line];
 	if (name === "web_search" && typeof fields.results === "number") return [`${fields.results} 条结果`];
 	const heading = typeof fields.title === "string" ? fields.title : fields.url;

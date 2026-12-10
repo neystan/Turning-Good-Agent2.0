@@ -162,3 +162,68 @@ describe("全文索引", () => {
 		rebuilt.close();
 	});
 });
+
+describe("对话的索引", () => {
+	/** 一条对话消息，时间按条目编号造。 */
+	const message = (entryId: number, conversationId: number, content: string, role: "user" | "assistant" = "user") => ({
+		entryId,
+		conversationId,
+		role,
+		time: 1_000 * entryId,
+		content,
+	});
+	const ids = (found: readonly { entryId: number }[]) => found.map((item) => item.entryId);
+
+	it("收消息，记下补到了哪个条目和标题；同一个条目只收一次；标题有了就不再换", async () => {
+		const { index } = await openIndex();
+		expect(index.historyProgress(3)).toBe(0);
+		expect(index.historyTitle(3)).toBe("");
+		index.addMessages([message(10, 3, "车险快到期了"), message(11, 3, "要不要比价", "assistant")], {
+			conversationId: 3,
+			lastEntryId: 12,
+			title: "车险快到期了",
+		});
+		index.addMessages([message(11, 3, "重复的条目，不收")], {
+			conversationId: 3,
+			lastEntryId: 20,
+			title: "别的标题",
+		});
+		expect(index.historyProgress(3)).toBe(20);
+		expect(index.historyTitle(3)).toBe("车险快到期了");
+		expect(index.searchMessages(queryTerms("比价"), {}, 5)).toEqual([message(11, 3, "要不要比价", "assistant")]);
+		expect(index.searchMessages(queryTerms("重复"), {}, 5)).toEqual([]);
+
+		// 还没有标题的对话（比如第一批里没有用户消息），以后补上。
+		index.addMessages([], { conversationId: 4, lastEntryId: 30, title: "" });
+		index.addMessages([message(31, 4, "第一句")], { conversationId: 4, lastEntryId: 31, title: "第一句" });
+		expect(index.historyTitle(4)).toBe("第一句");
+	});
+
+	it("按 BM25 查、按字面查；只搜一个对话；去掉一个对话里从某个条目起的消息；最多 limit 条", async () => {
+		const { index } = await openIndex();
+		index.addMessages([message(1, 1, "家里的猫叫豆豆"), message(2, 1, "豆豆三岁了", "assistant")], {
+			conversationId: 1,
+			lastEntryId: 2,
+			title: "家里的猫叫豆豆",
+		});
+		index.addMessages([message(3, 2, "豆豆的猫粮快吃完了"), message(4, 2, "豆豆今天打疫苗")], {
+			conversationId: 2,
+			lastEntryId: 4,
+			title: "豆豆的猫粮快吃完了",
+		});
+		expect(ids(index.searchMessages(queryTerms("豆豆"), {}, 10)).sort()).toEqual([1, 2, 3, 4]);
+		expect(ids(index.searchMessages(queryTerms("豆豆"), { conversationId: 2 }, 10)).sort()).toEqual([3, 4]);
+		const cutoff = { conversationId: 2, fromEntryId: 4 };
+		expect(ids(index.searchMessages(queryTerms("豆豆"), { cutoff }, 10)).sort()).toEqual([1, 2, 3]);
+		expect(index.searchMessages(queryTerms("豆豆"), {}, 2)).toHaveLength(2);
+		expect(index.searchMessages([], {}, 10)).toEqual([]);
+
+		// 按字面：单个的字也找得到；按命中几个排序，一样多的新的在前；% 当普通字符。
+		expect(ids(index.literalMessages(["猫", "粮"], {}, 10))).toEqual([3, 1]);
+		expect(ids(index.literalMessages(["豆豆"], {}, 10))).toEqual([4, 3, 2, 1]);
+		expect(ids(index.literalMessages(["猫"], { cutoff: { conversationId: 2, fromEntryId: 3 } }, 10))).toEqual([1]);
+		expect(ids(index.literalMessages(["猫"], { conversationId: 1 }, 10))).toEqual([1]);
+		expect(index.literalMessages(["100%"], {}, 10)).toEqual([]);
+		expect(index.literalMessages([], {}, 10)).toEqual([]);
+	});
+});

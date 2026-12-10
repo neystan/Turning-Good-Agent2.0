@@ -1,12 +1,23 @@
-// 记忆（阶段文档 B-5）：把笔记文件（notes.ts）、全文索引（search-index.ts）和附上记录（recall.ts）合成一个 Memory。
-// 后端启动时建一个，交给 TGA 扩展（工具和发请求前的钩子）和网关（附上记录的请求和推送）。
-// 改笔记文件、附上记录和笔记索引的操作排一个队，一个做完再做下一个，不同对话之间也是。
+// 记忆（阶段文档 B-5）：把笔记文件（notes.ts）、全文索引（search-index.ts）、附上记录（recall.ts）和对话的原话
+// （history.ts）合成一个 Memory。后端启动时建一个，交给 TGA 扩展（工具和发请求前的钩子）和网关（附上记录的请求和推送）。
+// 改笔记文件、附上记录和笔记索引的操作排一个队，一个做完再做下一个，不同对话之间也是；对话的索引另排一个队。
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { Message } from "@earendil-works/pi-ai";
-import type { Cursor, EntryRecord, Page } from "@earendil-works/pi-durable";
+import type { Cursor, EntryId, EntryRecord, Page } from "@earendil-works/pi-durable";
 import { removeLeftoverTempsIn } from "../../shared/atomic-write.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
+import {
+	BACKFILL_BATCH,
+	entryTitle,
+	type HistoryStretch,
+	indexedMessage,
+	latestEntries,
+	type ReadCommit,
+	readStretch,
+	snippet,
+} from "./history.ts";
 import {
 	byScope,
 	minuteText,
@@ -31,7 +42,14 @@ import {
 	userText,
 	withAttached,
 } from "./recall.ts";
-import { MAX_QUERY_TERMS, type NoteHit, queryTerms, SearchIndex } from "./search-index.ts";
+import {
+	type HistoryFilter,
+	type IndexedMessage,
+	MAX_QUERY_TERMS,
+	type NoteHit,
+	queryTerms,
+	SearchIndex,
+} from "./search-index.ts";
 
 /** 记一条笔记后，最多列出这么多条相似的旧笔记。 */
 const SIMILAR_LIMIT = 3;
@@ -60,6 +78,14 @@ export type AttachedEvent = {
 	readonly conversationId: number;
 	readonly entryId: number;
 	readonly notes: readonly AttachedNoteView[];
+};
+
+/** 搜对话的一条结果：消息、它所在对话的标题、时间（按系统时区写到分钟）、一段原文。 */
+export type HistoryHit = {
+	readonly message: IndexedMessage;
+	readonly title: string;
+	readonly when: string;
+	readonly snippet: string;
 };
 
 /** 从新到旧读一页这个对话的条目（发请求前的钩子用 pi-durable 的 HookApi.entries 实现）。 */
@@ -111,7 +137,7 @@ async function entryIdsByTime(pages: EntryPages, times: ReadonlySet<number>): Pr
 }
 
 /**
- * 记忆：笔记文件、全文索引、附上记录和写入的队列。用 Memory.open() 建。
+ * 记忆：笔记文件、全文索引、附上记录、对话的索引和两个队列。用 Memory.open() 建。
  * 每个操作开始前先看一眼要用到的笔记文件有没有被手工改过（refresh），改过的重新读、重建它的索引；
  * 手工删掉的笔记，同时从附上记录里清掉。
  */
@@ -123,6 +149,12 @@ export class Memory {
 	readonly #log: (line: string) => void;
 	readonly #listeners = new Set<(event: AttachedEvent) => void>();
 	#queue: Promise<unknown> = Promise.resolve();
+	/** 对话的索引（补索引、搜对话）另排一个队：第一次补可能要一阵子，不挡自动附上和记笔记。 */
+	#historyQueue: Promise<unknown> = Promise.resolve();
+	/** 后台补对话的索引；没在补时是已完成的 Promise。 */
+	#background: Promise<void> = Promise.resolve();
+	/** 后端在关闭：补对话的索引补完这一批就停。 */
+	#closing = false;
 
 	private constructor(dir: string, index: SearchIndex, log: (line: string) => void) {
 		this.#files = new NoteFiles(dir, log);
@@ -155,7 +187,99 @@ export class Memory {
 
 	/** 关掉全文索引。可以重复调用；之后不能再用这个 Memory。 */
 	close(): void {
+		this.#closing = true;
 		this.#index.close();
+	}
+
+	/**
+	 * 在后台补一次对话的索引（后端启动后调用，read 用 Harness 的只读提交）。补进了消息时记一行日志，写明多少条、
+	 * 用了多久；出错时记一行（后端正在关闭时不记）。不等它补完就返回。
+	 */
+	startBackfill(read: ReadCommit): void {
+		const started = performance.now();
+		this.#background = this.backfill(read).then(
+			(added) => {
+				if (added === 0) return;
+				const seconds = ((performance.now() - started) / 1000).toFixed(1);
+				this.#log(`对话的索引补好了：收进 ${added} 条消息，用了 ${seconds} 秒`);
+			},
+			(error: unknown) => {
+				if (!this.#closing) {
+					this.#log(`补对话的索引时出错：${error instanceof Error ? error.message : String(error)}`);
+				}
+			},
+		);
+	}
+
+	/** 后端开始关闭时调用：正在补的对话索引补完这一批就停，等它停下。之后再搜对话，只搜已经补进来的。 */
+	async stopBackground(): Promise<void> {
+		this.#closing = true;
+		await this.#background;
+	}
+
+	/**
+	 * 补对话的索引（6.3）：所有对话里还没收进来的用户消息和回答，收进索引。同一时间只补一次，后来的等前面的补完。
+	 * 先在一次只读提交里读出每个对话最新的条目编号，和补到的位置一样的不扫；要补的每次读 BACKFILL_BATCH 条（一次只读提交），
+	 * 写进索引（连同补到的位置，在一个事务里），再让出事件循环。条目按它自己的对话编号收，别的对话的不收。
+	 * 返回这次收进了多少条消息。
+	 */
+	backfill(read: ReadCommit): Promise<number> {
+		return this.#historyQueued(async () => {
+			let added = 0;
+			for (const { conversationId, latest } of await read((tx) => latestEntries(tx))) {
+				if (this.#closing) break;
+				let progress = this.#index.historyProgress(conversationId);
+				while (progress < latest && !this.#closing) {
+					const page = await read((tx) =>
+						tx.scanEntries(
+							{ conversationId, minEntryId: (progress + 1) as EntryId, order: "ascending" },
+							BACKFILL_BATCH,
+						),
+					);
+					const last = page.items.at(-1);
+					if (last === undefined) break;
+					const own = page.items.filter((entry) => entry.conversationId === conversationId);
+					const messages = own.flatMap((entry) => indexedMessage(entry) ?? []);
+					const title =
+						this.#index.historyTitle(conversationId) === ""
+							? (own.map(entryTitle).find((item) => item !== undefined) ?? "")
+							: "";
+					this.#index.addMessages(messages, { conversationId, lastEntryId: last.id, title });
+					added += messages.length;
+					progress = last.id;
+					await setImmediate();
+				}
+			}
+			return added;
+		});
+	}
+
+	/**
+	 * 搜对话（recall 的 search_history）：先补索引，再切词按 BM25 查；一条也没有时按字面再查一次（关键词按空白拆开）。
+	 * filter 是只搜一个对话、去掉正在回答的这一问；最多 limit 条。每条带上对话的标题、按系统时区写的时间和一段原文。
+	 */
+	async searchHistory(query: string, filter: HistoryFilter, limit: number, read: ReadCommit): Promise<HistoryHit[]> {
+		await this.backfill(read);
+		return this.#historyQueued(async () => {
+			const terms = queryTerms(query);
+			let found = this.#index.searchMessages(terms, filter, limit);
+			let needles = terms;
+			if (found.length === 0) {
+				needles = literalKeywords(query);
+				found = this.#index.literalMessages(needles, filter, limit);
+			}
+			return found.map((message) => ({
+				message,
+				title: this.#index.historyTitle(message.conversationId),
+				when: minuteText(message.time, this.#timeZone),
+				snippet: snippet(message.content, needles),
+			}));
+		});
+	}
+
+	/** 看前后文（recall 的 read_history），见 history.ts 的 readStretch()；时间按系统时区写。 */
+	readHistory(read: ReadCommit, entryId: number, before: number, after: number): Promise<HistoryStretch> {
+		return readStretch(read, entryId, before, after, this.#timeZone);
 	}
 
 	/** 有新的附上记录、或者删笔记让某条记录变了时调用 listener（网关推送给 CLI）。返回取消的函数。 */
@@ -390,6 +514,13 @@ export class Memory {
 	#queued<T>(work: () => Promise<T>): Promise<T> {
 		const run = this.#queue.then(work);
 		this.#queue = run.catch(() => {});
+		return run;
+	}
+
+	/** 对话的索引那边的队列，同 #queued()。 */
+	#historyQueued<T>(work: () => Promise<T>): Promise<T> {
+		const run = this.#historyQueue.then(work);
+		this.#historyQueue = run.catch(() => {});
 		return run;
 	}
 }

@@ -177,7 +177,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
   - 自己加一条，只写 `- 内容` 一行，算手写的。删掉一条，把它的两行都删掉。
   - 后端每次用到笔记之前，看一眼文件的大小和修改时间，变了就重新读，所以改完马上生效，不用重启（[SPEC.md](../docs/SPEC.md) 3.14）。文件不是合法的 UTF-8 时，后端日志写一行"读不了笔记文件"，这个文件的笔记先不用，往里记笔记会出错，改好就恢复。
   - 手工删掉的笔记，后端发现时也从附上记录（`memory/attached/<对话编号>.jsonl`，每条用户消息附上了哪几条笔记）里清掉，以后不再附上。手工改了内容（没删）的，以前附上的仍是旧的原文。附上记录由后端维护，不用手工改。
-- 全文索引 `memory/index.db` 是从笔记文件派生的，不进备份；删掉它，后端下次启动时重建。
+- 全文索引 `memory/index.db` 是从笔记文件和 tga.db 派生的（笔记、以及搜对话用的所有对话的消息），不进备份；删掉它，后端下次启动时重建：笔记马上建好，对话的消息在后台补，补完时日志里有一行 `对话的索引补好了：收进 N 条消息，用了 X 秒`，补完之前搜对话要等。
 
 ## 6. 常用检查
 
@@ -205,7 +205,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 每周一服务器时间 0 点，服务器把数据目录加密后上传到你的 GitHub 私有仓库，每次一个 Release，旧的不删；服务器关机错过了，开机后补跑。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）""备份改为每周一次，旧备份不删"和"备份分成两个包，工作文件夹单独打、有上限"。
 
 - 一次备份是一个 Release，标签是 `backup-<UTC 时间>`，里面两个加密的包：
-  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、笔记（`memory/` 里的文件）和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，笔记的全文索引 `memory/index.db`（派生的，后端启动时重建），以及没写完的临时文件。
+  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、笔记（`memory/` 里的文件）和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，全文索引 `memory/index.db`（派生的，后端启动时重建），以及没写完的临时文件。
   - `tga-workspace-<UTC 时间>.tar.age`：工作文件夹 workspace/。
 - 分成两个包、先传第一个，是为了工作文件夹的包传不成时不连累 tga.db。工作文件夹的包加密后超过 2000 MiB 就不传（GitHub 要求每个附件小于 2 GiB）：这一次的 Release 里只有第一个包，备份的服务显示失败，日志里写着原因。这时让 agent 清理工作文件夹，或者自己清理（9.4）；不清理的话，工作文件夹就一直不进备份。
 - 不备份容器本身：agent 在容器里装的软件、`/workspace` 以外的文件都不在备份里，重建容器以后要重新装。

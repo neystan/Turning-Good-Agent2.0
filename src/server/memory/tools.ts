@@ -3,6 +3,7 @@
 import type { Context } from "@earendil-works/chord";
 import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { ReadCommit } from "./history.ts";
 import type { Memory, Writer } from "./memory.ts";
 import { charCount, NOTE_LIMIT, type Note, normalizeContent, noteLine, scopeLabel } from "./notes.ts";
 
@@ -21,7 +22,11 @@ Forgetting: when the user asks you to forget something, search all scopes with r
 Arguments: add needs scope and content; edit needs id and the full new content; delete needs id. Content is one line of at most ${NOTE_LIMIT} characters. The backend records where and when each note was written or edited; you cannot set that.`;
 
 /** recall 的说明（6.5）。 */
-const RECALL_DESCRIPTION = `Search your memory. search_notes: search notes by keywords (query) in scope all (default: global notes and the notes of every conversation), global, or conversation (the notes of one conversation: conversationId, default this one). Use keywords such as nouns, names, and places, separated by spaces. Results show each note's ID, scope, and where it came from; a note may be outdated.`;
+const RECALL_DESCRIPTION = `Search your memory.
+search_notes: search notes by keywords (query) in scope all (default: global notes and the notes of every conversation), global, or conversation (the notes of one conversation: conversationId, default this one).
+search_history: search what the user and you said in all past conversations (query; conversationId limits it to one conversation). Each result shows the conversation, the entry ID, the time, who said it, and a snippet.
+read_history: read the messages before and after one message (entryId, with before and after, default 5 each). Entry IDs come from search_history results and from note sources.
+Use keywords such as nouns, names, and places, separated by spaces. When the attached notes are not enough or the user mentions something from before, search notes first, then search_history and read_history. What you find was said or written at the time and may be outdated.`;
 
 /** 每个动作缺参数时的说明。 */
 const NOTE_USAGE = {
@@ -32,8 +37,13 @@ const NOTE_USAGE = {
 
 /** recall 搜笔记默认最多几条。 */
 const DEFAULT_NOTE_RESULTS = 5;
+/** recall 搜对话默认最多几条。 */
+const DEFAULT_HISTORY_RESULTS = 10;
 /** recall 每次最多返回几条。 */
 const MAX_RESULTS = 20;
+/** 看前后文时默认往前、往后各几条消息，最多几条。 */
+const DEFAULT_AROUND = 5;
+const MAX_AROUND = 20;
 
 /** 一段给模型的文字。 */
 function text(value: string) {
@@ -155,8 +165,8 @@ export function createNoteTool(memory: Memory) {
 }
 
 /**
- * 建 recall 工具（6.5）。只读，可以和别的只读工具同时执行；声明可以重跑（后端重启后重新执行）。
- * limit 超过 MAX_RESULTS 时按 MAX_RESULTS。
+ * 建 recall 工具（6.5）：搜笔记、搜对话、看前后文。只读，可以和别的只读工具同时执行；声明可以重跑（后端重启后重新执行）。
+ * limit、before、after 超过上限时按上限。读条目都用这次调用的只读提交（api.commit）。
  */
 export function createRecallTool(memory: Memory) {
 	return defineTool({
@@ -164,8 +174,11 @@ export function createRecallTool(memory: Memory) {
 		description: RECALL_DESCRIPTION,
 		parameters: obj(
 			{
-				action: oneOf(["search_notes"], { description: "search_notes: search notes by keywords" }),
-				query: opt(str({ description: "Keywords separated by spaces" })),
+				action: oneOf(["search_notes", "search_history", "read_history"], {
+					description:
+						"search_notes: search notes; search_history: search what was said in past conversations; read_history: read the messages around one message",
+				}),
+				query: opt(str({ description: "For search_notes and search_history: keywords separated by spaces" })),
 				scope: opt(
 					oneOf(["all", "global", "conversation"], {
 						description:
@@ -175,13 +188,33 @@ export function createRecallTool(memory: Memory) {
 				conversationId: opt(
 					int({
 						minimum: 1,
-						description: "For search_notes with scope conversation: which conversation; default this one",
+						description:
+							"For search_notes with scope conversation: whose notes, default this conversation. For search_history: search only this conversation",
 					}),
 				),
 				limit: opt(
 					int({
 						minimum: 1,
-						description: `At most this many results: default ${DEFAULT_NOTE_RESULTS}, at most ${MAX_RESULTS}`,
+						description: `At most this many results: default ${DEFAULT_NOTE_RESULTS} notes or ${DEFAULT_HISTORY_RESULTS} messages, at most ${MAX_RESULTS}`,
+					}),
+				),
+				entryId: opt(
+					int({
+						minimum: 1,
+						description:
+							"For read_history: the entry ID of a message, from search_history results or a note's source",
+					}),
+				),
+				before: opt(
+					int({
+						minimum: 0,
+						description: `For read_history: how many messages before it, default ${DEFAULT_AROUND}, at most ${MAX_AROUND}`,
+					}),
+				),
+				after: opt(
+					int({
+						minimum: 0,
+						description: `For read_history: how many messages after it, default ${DEFAULT_AROUND}, at most ${MAX_AROUND}`,
 					}),
 				),
 			},
@@ -189,9 +222,51 @@ export function createRecallTool(memory: Memory) {
 		),
 		executionMode: "parallel",
 		replay: "safe",
-		execute: async (args, api) => {
+		execute: async (args, api, context) => {
 			const current = api.conversationId;
+			const read: ReadCommit = (work) => api.commit(work, context);
+			if (args.action === "read_history") {
+				if (args.entryId === undefined) {
+					throw new Error(
+						"看前后文（read_history）要给 entryId：一条消息的条目编号，搜对话的结果和笔记的来源里都有",
+					);
+				}
+				const before = Math.min(args.before ?? DEFAULT_AROUND, MAX_AROUND);
+				const after = Math.min(args.after ?? DEFAULT_AROUND, MAX_AROUND);
+				const stretch = await memory.readHistory(read, args.entryId, before, after);
+				return {
+					output: text(stretch.text),
+					details: {
+						action: args.action,
+						entryId: args.entryId,
+						conversationId: stretch.conversationId,
+						from: stretch.from,
+						to: stretch.to,
+						count: stretch.count,
+					},
+				};
+			}
 			const query = args.query?.trim() ?? "";
+			if (args.action === "search_history") {
+				if (query === "") throw new Error("搜对话（search_history）要给 query：几个关键词，用空格隔开");
+				const limit = Math.min(args.limit ?? DEFAULT_HISTORY_RESULTS, MAX_RESULTS);
+				// 正在回答的这一问和它以后的不返回：它们就是这次的问题本身。
+				const asking = await latestUserEntry(api, context);
+				const filter = {
+					...(args.conversationId === undefined ? {} : { conversationId: args.conversationId }),
+					...(asking === undefined ? {} : { cutoff: { conversationId: current, fromEntryId: asking } }),
+				};
+				const found = await memory.searchHistory(query, filter, limit, read);
+				const details = { action: args.action, query, count: found.length };
+				if (found.length === 0) {
+					return { output: text("没有找到相关的消息；换几个词再试，或者用 search_notes 搜笔记"), details };
+				}
+				const lines = found.map(
+					({ message, title, when, snippet }, index) =>
+						`${index + 1}. 对话 ${message.conversationId}「${title}」· 条目 ${message.entryId} · ${when} · ${message.role === "user" ? "用户" : "TGA"}：${snippet}`,
+				);
+				return { output: text([`找到 ${found.length} 条消息：`, ...lines].join("\n")), details };
+			}
 			if (query === "") throw new Error("搜笔记（search_notes）要给 query：几个关键词，用空格隔开");
 			const scopes =
 				args.scope === "global"

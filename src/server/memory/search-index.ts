@@ -1,5 +1,6 @@
 // 全文索引 memory/index.db（阶段文档 B-5 的 6.3）：用 Node 自带的 node:sqlite 打开，只有后端用。
-// 它是派生的：内容都能从笔记文件重建，删掉、打不开、版本不对时，启动时删掉重建，也不进备份。
+// 里面是笔记和对话消息两张全文表。它是派生的：内容都能从笔记文件和 tga.db 重建，删掉、打不开、版本不对时，
+// 启动时删掉重建，也不进备份。
 // 切词在这里（indexTerms()）：汉字按相邻两字，其他文字用 Intl.Segmenter；写入和查询用同一个函数。
 import { existsSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -8,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 export const TOKENIZER_VERSION = 1;
 
 /** 表结构的版本号，存在 SQLite 的 user_version 里；改了表结构就加一。 */
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 /** 查询最多用这么多个词：很长的消息只看前面的部分。 */
 export const MAX_QUERY_TERMS = 100;
@@ -170,6 +171,36 @@ export type NoteHit = { readonly id: string; readonly score: number };
 /** 索引里的一条笔记：编号和原文。 */
 export type IndexedNote = { readonly id: string; readonly content: string };
 
+/** 索引里的一条对话消息：条目编号、所在的对话、谁说的、时间（毫秒）和原文。 */
+export type IndexedMessage = {
+	readonly entryId: number;
+	readonly conversationId: number;
+	readonly role: "user" | "assistant";
+	readonly time: number;
+	readonly content: string;
+};
+
+/** 搜对话时要去掉的：这个对话里从这个条目起（含）的消息，就是正在回答的问题本身和它以后的。 */
+export type HistoryCutoff = { readonly conversationId: number; readonly fromEntryId: number };
+
+/** 搜对话的范围：只搜一个对话（undefined 表示所有对话），去掉的部分。 */
+export type HistoryFilter = { readonly conversationId?: number; readonly cutoff?: HistoryCutoff };
+
+/** 按 HistoryFilter 拼出的 SQL 条件（以 AND 开头，可以为空）和它的参数。 */
+function historyCondition(filter: HistoryFilter): { sql: string; params: number[] } {
+	const parts: string[] = [];
+	const params: number[] = [];
+	if (filter.conversationId !== undefined) {
+		parts.push("AND conversation = ?");
+		params.push(filter.conversationId);
+	}
+	if (filter.cutoff !== undefined) {
+		parts.push("AND NOT (conversation = ? AND rowid >= ?)");
+		params.push(filter.cutoff.conversationId, filter.cutoff.fromEntryId);
+	}
+	return { sql: parts.join(" "), params };
+}
+
 /**
  * 全文索引。node:sqlite 是同步的：每个操作都在当前线程里做完，笔记只有几千条时都在毫秒级。
  * 不排队、不检查谁在调用：写入的先后由 memory.ts 的队列保证。
@@ -299,6 +330,88 @@ export class SearchIndex {
 		return rows.map((row) => ({ id: row.id, score: row.hits }));
 	}
 
+	/** 一个对话补到了哪个条目（含）；还没补过时为 0。 */
+	historyProgress(conversationId: number): number {
+		const row = this.#db.prepare("SELECT last_entry FROM history WHERE conversation = ?").get(conversationId) as
+			| { last_entry: number }
+			| undefined;
+		return row?.last_entry ?? 0;
+	}
+
+	/** 对话的标题（第一条用户消息的开头，和 /list 一样）；还没收到用户消息时为空字符串。 */
+	historyTitle(conversationId: number): string {
+		const row = this.#db.prepare("SELECT title FROM history WHERE conversation = ?").get(conversationId) as
+			| { title: string }
+			| undefined;
+		return row?.title ?? "";
+	}
+
+	/**
+	 * 收一批对话消息，记下 conversationId 这个对话补到了 lastEntryId（含）；title 不为空、这个对话还没有标题时记下标题。
+	 * 在一个事务里做完。同一个条目只收一次（按条目编号）。
+	 */
+	addMessages(
+		messages: readonly IndexedMessage[],
+		progress: { readonly conversationId: number; readonly lastEntryId: number; readonly title: string },
+	): void {
+		this.#transaction(() => {
+			const exists = this.#db.prepare("SELECT 1 FROM messages WHERE rowid = ?");
+			const insert = this.#db.prepare(
+				"INSERT INTO messages (rowid, words, conversation, role, time, content) VALUES (?, ?, ?, ?, ?, ?)",
+			);
+			for (const message of messages) {
+				if (exists.get(message.entryId) !== undefined) continue;
+				insert.run(
+					message.entryId,
+					indexTerms(message.content).join(" "),
+					message.conversationId,
+					message.role,
+					message.time,
+					message.content,
+				);
+			}
+			this.#db
+				.prepare(
+					`INSERT INTO history (conversation, last_entry, title) VALUES (?, ?, ?)
+					ON CONFLICT (conversation) DO UPDATE SET last_entry = excluded.last_entry,
+					title = CASE WHEN history.title = '' THEN excluded.title ELSE history.title END`,
+				)
+				.run(progress.conversationId, progress.lastEntryId, progress.title);
+		});
+	}
+
+	/** 按 BM25 搜对话消息：terms 是 queryTerms() 切好的词，范围见 HistoryFilter，最多 limit 条，分数从高到低。 */
+	searchMessages(terms: readonly string[], filter: HistoryFilter, limit: number): IndexedMessage[] {
+		if (terms.length === 0) return [];
+		const condition = historyCondition(filter);
+		const rows = this.#db
+			.prepare(
+				`SELECT rowid AS entryId, conversation AS conversationId, role, time, content, bm25(messages) AS rank
+				FROM messages WHERE messages MATCH ? ${condition.sql} ORDER BY rank LIMIT ?`,
+			)
+			.all(matchExpression(terms), ...condition.params, limit) as (IndexedMessage & { rank: number })[];
+		return rows.map(({ rank: _rank, ...message }) => message);
+	}
+
+	/**
+	 * 按字面搜对话消息：每个关键词在原文里找（不分英文大小写），按命中了几个排序，一样多的新的在前；一个也没命中的不要。
+	 * 用于 BM25 一条也查不到的时候。范围和 limit 同 searchMessages()。要把所有消息扫一遍，比 BM25 慢。
+	 */
+	literalMessages(keywords: readonly string[], filter: HistoryFilter, limit: number): IndexedMessage[] {
+		if (keywords.length === 0) return [];
+		const hits = keywords.map(() => "(content LIKE ? ESCAPE '\\')").join(" + ");
+		const condition = historyCondition(filter);
+		const rows = this.#db
+			.prepare(
+				`SELECT entryId, conversationId, role, time, content FROM (
+					SELECT rowid AS entryId, conversation AS conversationId, role, time, content, ${hits} AS hits
+					FROM messages WHERE 1 ${condition.sql}
+				) WHERE hits > 0 ORDER BY hits DESC, entryId DESC LIMIT ?`,
+			)
+			.all(...keywords.map(likePattern), ...condition.params, limit) as IndexedMessage[];
+		return rows;
+	}
+
 	/** 记下（或删掉）一个范围的文件的大小和修改时间。 */
 	#setStamp(scope: string, stamp: string | undefined): void {
 		if (stamp === undefined) this.#db.prepare("DELETE FROM note_files WHERE scope = ?").run(scope);
@@ -370,8 +483,9 @@ function removeIndexFiles(path: string): void {
 
 /**
  * 建表：meta 记切法和 ICU 的版本；notes 是笔记的全文表（切好的词、编号、范围、原文，只有词参与检索），
- * 打开 FTS5 的 secure-delete，删掉的笔记不留在索引里；note_files 记每个笔记文件索引时的大小和修改时间。
- * 最后写 user_version，表示建好了。
+ * 打开 FTS5 的 secure-delete，删掉的笔记不留在索引里；note_files 记每个笔记文件索引时的大小和修改时间；
+ * messages 是对话消息的全文表（rowid 是条目编号；切好的词、对话、谁说的、时间、原文，只有词参与检索），
+ * history 记每个对话补到了哪个条目和它的标题。最后写 user_version，表示建好了。
  */
 function createSchema(db: DatabaseSync): void {
 	db.exec(`
@@ -379,6 +493,9 @@ function createSchema(db: DatabaseSync): void {
 		CREATE VIRTUAL TABLE notes USING fts5(words, id UNINDEXED, scope UNINDEXED, content UNINDEXED, tokenize = 'porter unicode61');
 		INSERT INTO notes (notes, rank) VALUES ('secure-delete', 1);
 		CREATE TABLE note_files (scope TEXT PRIMARY KEY, stamp TEXT NOT NULL) STRICT;
+		CREATE VIRTUAL TABLE messages USING fts5(words, conversation UNINDEXED, role UNINDEXED, time UNINDEXED, content UNINDEXED, tokenize = 'porter unicode61');
+		INSERT INTO messages (messages, rank) VALUES ('secure-delete', 1);
+		CREATE TABLE history (conversation INTEGER PRIMARY KEY, last_entry INTEGER NOT NULL, title TEXT NOT NULL) STRICT;
 	`);
 	const insert = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)");
 	insert.run("tokenizer", String(TOKENIZER_VERSION));

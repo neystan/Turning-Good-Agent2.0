@@ -365,7 +365,7 @@ describe("工具调用的显示", () => {
 		for (const line of lines) expect(line).not.toMatch(/\x1b\]0;|\x07/);
 	});
 
-	it("recall：调用行写关键词，看前后文时写条目几前后；结果行写找到几条笔记", () => {
+	it("recall：调用行写关键词，看前后文时写条目几前后；结果行写找到几条笔记、几条消息，看前后文写哪个对话的哪一段", () => {
 		const shown = (args: CallArgs, details?: unknown) =>
 			textOf(entryView(resultEntry({ name: "recall", output: ["……"], details }), argsAre(args)), 60);
 		const search = { action: "search_notes", query: "车险 报价" };
@@ -377,7 +377,27 @@ describe("工具调用的显示", () => {
 			"▸ recall  车险 报价",
 			"  没有找到笔记",
 		]);
-		expect(shown({ action: "read_history", entryId: 5123 })).toEqual(["▸ recall  条目 5123 前后", "  完成"]);
+		const history = { action: "search_history", query: "紫金山" };
+		expect(shown(history, { action: "search_history", query: "紫金山", count: 3 })).toEqual([
+			"▸ recall  紫金山",
+			"  找到 3 条消息",
+		]);
+		expect(shown(history, { action: "search_history", query: "紫金山", count: 0 })).toEqual([
+			"▸ recall  紫金山",
+			"  没有找到消息",
+		]);
+		const read = { action: "read_history", entryId: 5123 };
+		const stretch = { action: "read_history", entryId: 5123, from: 5101, to: 5140, count: 11 };
+		// 测试的条目都在对话 1。
+		expect(shown(read, { ...stretch, conversationId: 12 })).toEqual([
+			"▸ recall  条目 5123 前后",
+			"  对话 12 的条目 5101 到 5140",
+		]);
+		expect(shown(read, { ...stretch, conversationId: 1 })).toEqual([
+			"▸ recall  条目 5123 前后",
+			"  本对话的条目 5101 到 5140",
+		]);
+		expect(shown(read)).toEqual(["▸ recall  条目 5123 前后", "  完成"]);
 	});
 
 	it("edit_tga_md 出错和正在运行：和其他工具一样，红色的原因，灰色的运行中，调用行都不写参数", () => {
