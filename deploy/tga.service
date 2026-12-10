@@ -29,7 +29,8 @@ RestartSec=5
 # 后端和它起的进程不能靠带特权位的程序提权。容器里的进程也继承这一条：容器里的普通用户用不了 sudo，root 不受影响。
 # 有了它，后端也建不了 Podman 的命名空间：容器还没启动时后端先调用 Podman，只会出错，不会把 Podman 的状态弄乱。
 NoNewPrivileges=yes
-# 整个文件系统对后端只读，只有数据目录可写；/tmp 和 /dev 是它自己的。
+# 文件系统对后端只读，数据目录可写；/tmp 和 /dev 是它自己的。ProtectSystem 不管 /home、/root 和 /run/user
+# （它们归 ProtectHome，没加），tga 在那里本来能写的地方后端照样能写（实测，docs/SPEC.md 9.1）。
 ProtectSystem=strict
 ReadWritePaths=/home/tga/.tgagent/server
 PrivateTmp=yes
