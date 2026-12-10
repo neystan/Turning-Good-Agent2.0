@@ -175,6 +175,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 | 工具在容器里执行 | `sudo journalctl -u tga \| grep 执行环境： \| tail -3` | 最近一次启动写的是 `执行环境：容器 tga-sandbox`；写着"本机，不隔离"就是服务文件漏了 `--sandbox`。之后有 `执行环境：Error: …` 的行，是容器不可用时 Podman 的报错 |
 | 容器的服务 | `sudo systemctl --user -M tga@ status tga-sandbox` | `active (running)` |
 | 容器的日志 | `sudo journalctl _UID=$(id -u tga) _SYSTEMD_USER_UNIT=tga-sandbox.service -n 20` | 容器什么时候启动、停止 |
+| 容器里开着的浏览器 | `(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman exec tga-sandbox agent-browser session list)` | 没有对话在用浏览器时是 `No active sessions`；有的话列出会话名，闲置 10 分钟后自己退出 |
 | 容器的上限和网络限制 | `systemctl show user@$(id -u tga) -p MemoryMax -p TasksMax -p CPUQuotaPerSecUSec -p IPAddressDeny` | 2147483648、1024、1.5s 和七个网段 |
 | 工作文件夹在磁盘映像上 | `findmnt /home/tga/.tgagent/server/workspace` | 来源是 `/dev/loop…[/workspace]` |
 | 磁盘映像用了多少 | `df -h /var/lib/tga-sandbox` | 没满；快满了照 9.4 清理 |
@@ -341,6 +342,7 @@ tar -xf tga-workspace.tar
 - 各个对话的工作文件夹挂在容器的 `/workspace`，是唯一挂进去的可写目录。
 - 容器和工作文件夹都放在一个 20 GiB 的磁盘映像上，写满了也不影响系统盘和后端。
 - 内存、CPU、进程数有上限；连不到内网、云厂商的元数据服务和服务器本机，其余的外网照常。
+- 装好了浏览器：agent 经 bash 用 agent-browser 操作一个没有界面的 Chrome，每个对话一个，不登录网站，闲置 10 分钟自己退出（[SPEC.md](../docs/SPEC.md) 3.10）。浏览器很占内存，算在上面的上限里。
 - 容器停了、坏了，后端照常回复，四个工具出错并说明"执行环境不可用"；容器恢复以后自动连上，不用重启后端。
 
 容器由 tga 账户自己的 systemd（用户级 systemd）管，不是系统服务，所以操作它的命令和 `tga.service` 不一样：
@@ -433,7 +435,7 @@ tar -xf tga-workspace.tar
    printf '%s\n' '[storage]' 'driver = "overlay"' 'graphroot = "/var/lib/tga-sandbox/storage"' | sudo -u tga tee /home/tga/.config/containers/storage.conf
    ```
 
-7. 镜像：用 `deploy/sandbox/Containerfile` 构建，要几分钟，四百多 MB。
+7. 镜像：用 `deploy/sandbox/Containerfile` 构建，要几分钟，约 1.4 GB，其中浏览器约 1 GB。浏览器那一层要从 storage.googleapis.com 下载约 200 MB 的 Chrome，服务器上约 2.5 分钟；服务器连不上 Google 的网站时这一步会失败。
 
    ```bash
    (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman build -t tga-sandbox /opt/tgagent/deploy/sandbox)
@@ -478,16 +480,19 @@ tar -xf tga-workspace.tar
 容器被改坏了，或者改了 `Containerfile`、`create.sh`，就删掉重建。重建以后，agent 装的软件、家目录、`/tmp` 和它登录过的账号都没有了，回到镜像的样子；`/workspace` 里的文件都在。常用的软件想在重建后还在，就加进 `Containerfile`。
 
 ```bash
+# 改了 Containerfile 时才要这一条：先构建新镜像。要几分钟，这期间旧容器照常运行，构建失败也不影响它
+(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman build -t tga-sandbox /opt/tgagent/deploy/sandbox)
 sudo systemctl --user -M tga@ stop tga-sandbox
 (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman rm tga-sandbox)
-# 改了 Containerfile 时才要这两条：重新构建镜像，再删掉没用了的旧镜像
-(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman build -t tga-sandbox /opt/tgagent/deploy/sandbox)
+# 删掉没用了的旧镜像（构建过新镜像时才有）
 (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman image prune -f)
 (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) bash /opt/tgagent/deploy/sandbox/create.sh tga-sandbox /var/lib/tga-sandbox/workspace)
 sudo systemctl --user -M tga@ start tga-sandbox
 ```
 
 后端不用重启：下一次工具调用自动连上新容器。
+
+重新构建镜像时，没改的那几层用上次的缓存。浏览器那一层用不上缓存时（比如它前面装常用工具的那一层改了），下载的是当时最新的 Chrome。
 
 ### 9.4 磁盘映像写满了
 

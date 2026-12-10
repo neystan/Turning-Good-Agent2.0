@@ -868,7 +868,7 @@ type Push =
 | 容器里的普通用户进不了 `/workspace` | `/workspace` 在容器里归 root、权限 0o700，agent 另建的普通用户在里面什么都做不了（WSL2 实测）。有的程序不肯以 root 运行（比如 PostgreSQL 的 `initdb`），agent 要自己放开权限或改归属，放开以后这个用户就能用（实测）。放开以后服务器上别的账户还是进不去：磁盘映像的顶层 `/var/lib/tga-sandbox` 归 root:tga、权限 0o750（9.1） |
 | 更新要重启容器 | 更新代码后容器也要重启（9.1），agent 在里面运行着的进程会被结束 |
 | 服务文件漏了 `--sandbox` | 工具就在服务器上直接执行，不隔离。后端的启动信息和常用检查表里看得出来（deploy/README.md 第 6 节） |
-| 服务器在中国内地 | Claude、GPT、Gemini 的 API 用不了；访问境外网站靠开发者在系统层面配的网络，网络出问题时 Exa、Jina、部分网站和备份上传都会失败，国内的模型不受影响。容器里的 apt、pip、curl 走的也是这套网络；构建容器的镜像要访问 docker.io |
+| 服务器在中国内地 | Claude、GPT、Gemini 的 API 用不了；访问境外网站靠开发者在系统层面配的网络，网络出问题时 Exa、Jina、部分网站和备份上传都会失败，国内的模型不受影响。容器里的 apt、pip、curl 走的也是这套网络；构建容器的镜像要访问 docker.io 和 storage.googleapis.com（下载 Chrome） |
 | 账号或实例出问题 | 服务器整个不可用；GitHub 上的备份还在，可以恢复到别的机器（第 9 节） |
 | 服务启动失败 | models.json 写坏时 systemd 每 5 秒重启一次，日志一直报同一条错，改好就起来 |
 | 大的初始视图 | watch 的初始视图经隧道传输。实测隧道约 5 MB/s；本机最大的对话最近 50 条约 377 KB，按上限估最多约 3.2 MB，50 条都是 1 MB 的消息时约 50 MB、约 10 秒，都在 45 秒的心跳期限内，不修（全仓审阅第 10 项） |
@@ -952,7 +952,7 @@ type Push =
 - 读、写、编辑、bash 在容器 `tga-sandbox` 里执行（3.10 的容器模式）：`tga.service` 用 `tga serve --sandbox tga-sandbox` 启动后端。
   - 容器：rootless Podman 的容器，容器里的 root 对应服务器上的 tga 账户，不是服务器的 root。它由 tga 账户自己的 systemd（用户级 systemd）管：给 tga 开了 linger，这个 systemd 随服务器开机启动，容器的服务 `tga-sandbox.service` 在它名下，开机自启，容器退出了 5 秒后重启。tga 仍然不能登录、不能 sudo。
   - 保留和重建：服务启动和停止的是同一个容器，agent 装的软件、家目录和 `/tmp` 在容器重启、服务器重启后都在。重建（删掉容器，再用 `create.sh` 建）以后回到镜像的样子，`/workspace` 里的文件保留。
-  - 磁盘：系统盘上一个预先占好的 20 GiB 映像文件 `/var/lib/tga-sandbox.img`，开机时挂到 `/var/lib/tga-sandbox`；里面的 `storage/` 是 Podman 的镜像和容器，`workspace/` 是各个对话的工作文件夹。映像的顶层归 root:tga、权限 0o750，服务器上别的账户进不去，agent 在容器里放开了 `/workspace` 的权限也一样。容器挂的是映像里的 `workspace/`；它另外用绑定挂载挂到 `/home/tga/.tgagent/server/workspace`，路径和没有容器时一样，备份从这里读。映像挂不上时，服务器照常开机，后端照常回复，tga 的用户级 systemd 和容器不启动，工具出错，不会写到系统盘上。
+  - 磁盘：系统盘上一个预先占好的 20 GiB 映像文件 `/var/lib/tga-sandbox.img`，开机时挂到 `/var/lib/tga-sandbox`；里面的 `storage/` 是 Podman 的镜像（约 1.4 GB，其中浏览器约 1 GB）和容器，`workspace/` 是各个对话的工作文件夹。映像的顶层归 root:tga、权限 0o750，服务器上别的账户进不去，agent 在容器里放开了 `/workspace` 的权限也一样。容器挂的是映像里的 `workspace/`；它另外用绑定挂载挂到 `/home/tga/.tgagent/server/workspace`，路径和没有容器时一样，备份从这里读。映像挂不上时，服务器照常开机，后端照常回复，tga 的用户级 systemd 和容器不启动，工具出错，不会写到系统盘上。
   - 上限：加在 `user@<tga 的用户编号>.service`（tga 的用户级 systemd 这个服务）上，容器、容器的网络进程、后端用 `podman exec` 启动的守护进程和它起的命令都在它名下。内存 2 GiB、不用交换分区、CPU 1.5 核、进程 1024 个。这个服务归 root 的 systemd 管，tga 和容器里的 root 都改不了。后端自己不在这个范围里。
   - 网络：容器用 slirp4netns 联网，有自己的回环地址，连不到服务器的 127.0.0.1。同一个服务上另加地址限制：发往 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、100.64.0.0/10（阿里云的元数据服务 100.100.100.200 在这一段）、169.254.0.0/16、fc00::/7、fe80::/10 的连接一律挡住，只放行容器域名解析用的 10.0.2.3；其余放行，不做域名白名单。限度见第 8 节"容器的网络限制"。
   - 后端和容器谁先启动不固定：后端第一次用到工具时才连容器，连不上时工具出错，下一次再连（3.10）。
