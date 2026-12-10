@@ -133,25 +133,38 @@ function oneLine(text: string): string {
 }
 
 /**
- * 各工具在调用行上显示哪个参数；null 表示不显示参数（edit_tga_md 的参数是修改的列表，就算模型多给了 path 也不显示）。
- * 没列出的工具（读、写、编辑）显示 path。
+ * 各工具在调用行上显示哪个参数：按顺序取第一个是文字的（note 显示内容，没有内容时显示编号）；
+ * null 表示不显示参数（edit_tga_md 的参数是修改的列表，就算模型多给了 path 也不显示）。没列出的工具（读、写、编辑）显示 path。
  */
-const CALL_ARGUMENTS: ReadonlyMap<string, string | null> = new Map([
-	["bash", "command"],
-	["web_search", "query"],
-	["web_fetch", "url"],
+const CALL_ARGUMENTS: ReadonlyMap<string, readonly string[] | null> = new Map([
+	["bash", ["command"]],
+	["web_search", ["query"]],
+	["web_fetch", ["url"]],
 	["edit_tga_md", null],
+	["note", ["content", "id"]],
+	["recall", ["query"]],
 ]);
 
+/** 调用行上显示的参数（见 CALL_ARGUMENTS）；recall 看前后文时没有 query，写"条目 5123 前后"。没有时为 undefined。 */
+function callArgument(name: string, args: CallArgs | undefined): string | undefined {
+	const keys = CALL_ARGUMENTS.get(name);
+	if (keys === null) return undefined;
+	for (const key of keys ?? ["path"]) {
+		const value = args?.[key];
+		if (typeof value === "string") return value;
+	}
+	if (name === "recall" && typeof args?.entryId === "number") return `条目 ${args.entryId} 前后`;
+	return undefined;
+}
+
 /**
- * 调用行：▸ 工具名  参数。参数是 bash 的命令、web_search 的查询、web_fetch 的网址，其他工具的 path；
- * 只取第一行，后面还有时加"…"。没有参数或不显示参数时只写工具名。
+ * 调用行：▸ 工具名  参数。参数见 callArgument()：bash 的命令、web_search 的查询、web_fetch 的网址、note 的内容、
+ * recall 的关键词，其他工具的 path；只取第一行，后面还有时加"…"。没有参数或不显示参数时只写工具名。
  */
 function callLine(name: string, args: CallArgs | undefined): string {
 	const tool = oneLine(name);
-	const key = CALL_ARGUMENTS.get(name);
-	const value = key === null ? undefined : args?.[key ?? "path"];
-	if (typeof value !== "string") return `▸ ${tool}`;
+	const value = callArgument(name, args);
+	if (value === undefined) return `▸ ${tool}`;
 	const [first = "", ...rest] = safeLines(value.trim());
 	return `▸ ${tool}  ${first}${rest.length > 0 ? "…" : ""}`;
 }
@@ -206,18 +219,53 @@ function tgaMdChangeLines(fields: Record<string, unknown>): string[] {
 	return [...changes.slice(0, TGA_MD_CHANGE_LINES), `……共 ${changes.length} 行`];
 }
 
+/** 笔记的范围在结果行上的说法：全局；这个对话的写"本对话"，别的对话写"对话 12"。认不出时为 undefined。 */
+function noteScope(scope: unknown, conversationId: number): string | undefined {
+	if (scope === "global") return "全局";
+	if (typeof scope !== "number") return undefined;
+	return scope === conversationId ? "本对话" : `对话 ${scope}`;
+}
+
 /**
- * 读、写、编辑、网页工具和 edit_tga_md 成功时的结果行（阶段文档 A-5 的 7.2、A-6 的第 7 节），网页工具和 edit_tga_md 的内容
- * 取自 details：web_search 写结果条数；web_fetch 写标题，没有标题时写网址，经 Jina 时注明，截断时第二行写全文文件，
- * 没存成时写"全文没能保存"；edit_tga_md 见 tgaMdChangeLines()。拿不到要用的字段（edit_tga_md 是两种行都没有）时，
- * 和读、写、编辑一样写"完成"。标题来自网页，和其他来自后端的文字一样去掉控制序列。结果开头的外部内容提示在 output 里，不显示。
+ * note 成功时的结果行（阶段文档 B-5 的 6.7），取自 details：记一条是"记下了 n5130（全局）"或"已有相同的 n5130，没有再记"，
+ * 改一条是"改了 n5130（全局）"或"n5130 没有变化"，删一条是"删了 n5130（对话 12）"。拿不到要用的字段时为 undefined。
  */
-function doneLines(name: string, details: unknown): string[] {
+function noteLine(fields: Record<string, unknown>, conversationId: number): string | undefined {
+	const { action, id } = fields;
+	const scope = noteScope(fields.scope, conversationId);
+	if (typeof id !== "string" || scope === undefined) return undefined;
+	const note = oneLine(id);
+	if (action === "add")
+		return fields.duplicate === true ? `已有相同的 ${note}，没有再记` : `记下了 ${note}（${scope}）`;
+	if (action === "edit") return fields.unchanged === true ? `${note} 没有变化` : `改了 ${note}（${scope}）`;
+	if (action === "delete") return `删了 ${note}（${scope}）`;
+	return undefined;
+}
+
+/** recall 成功时的结果行（6.7），取自 details：搜笔记写找到几条。拿不到要用的字段时为 undefined。 */
+function recallLine(fields: Record<string, unknown>): string | undefined {
+	if (fields.action === "search_notes" && typeof fields.count === "number") {
+		return fields.count === 0 ? "没有找到笔记" : `找到 ${fields.count} 条笔记`;
+	}
+	return undefined;
+}
+
+/**
+ * 读、写、编辑、网页工具、edit_tga_md、note 和 recall 成功时的结果行（阶段文档 A-5 的 7.2、A-6 的第 7 节、B-5 的 6.7），
+ * 除了读、写、编辑，内容都取自 details：web_search 写结果条数；web_fetch 写标题，没有标题时写网址，经 Jina 时注明，
+ * 截断时第二行写全文文件，没存成时写"全文没能保存"；edit_tga_md 见 tgaMdChangeLines()；note 见 noteLine()，
+ * recall 见 recallLine()。拿不到要用的字段（edit_tga_md 是两种行都没有）时，和读、写、编辑一样写"完成"。
+ * 标题来自网页，和其他来自后端的文字一样去掉控制序列。结果开头的外部内容提示在 output 里，不显示。
+ * conversationId 是这条结果所在的对话，note 的范围按它说"本对话"。
+ */
+function doneLines(name: string, details: unknown, conversationId: number): string[] {
 	const fields = (typeof details === "object" && details !== null ? details : {}) as Record<string, unknown>;
 	if (name === "edit_tga_md") {
 		const changes = tgaMdChangeLines(fields);
 		if (changes.length > 0) return changes;
 	}
+	const line = name === "note" ? noteLine(fields, conversationId) : name === "recall" ? recallLine(fields) : undefined;
+	if (line !== undefined) return [line];
 	if (name === "web_search" && typeof fields.results === "number") return [`${fields.results} 条结果`];
 	const heading = typeof fields.title === "string" ? fields.title : fields.url;
 	if (name === "web_fetch" && typeof heading === "string") {
@@ -246,7 +294,9 @@ function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: Args
 		const text = reason === undefined ? output.at(-1) : safeLines(reason.trim())[0];
 		lines.push(resultLine(red(`出错：${text ?? "原因不明"}`)));
 	} else if (message.toolName !== "bash") {
-		lines.push(...doneLines(message.toolName, message.details).map((line) => resultLine(gray(line))));
+		lines.push(
+			...doneLines(message.toolName, message.details, entry.conversationId).map((line) => resultLine(gray(line))),
+		);
 	}
 	return new ToolCallView(lines);
 }

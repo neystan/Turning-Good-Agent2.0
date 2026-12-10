@@ -1,4 +1,4 @@
-// 整份替换文件的写法：先写临时文件并落盘，再改名替换原文件。后端的 models.json、TGA.md 和 CLI 的配置文件共用。
+// 整份替换文件的写法：先写临时文件并落盘，再改名替换原文件。后端的 models.json、TGA.md、笔记文件和 CLI 的配置文件共用。
 // 只用 Node 自带的模块，server/ 和 cli/ 都可以引入。
 // 临时文件名是 <文件名>.<UUID>.tmp；进程在写入中途被强行结束时它会留下，后端启动时用 removeLeftoverTemps() 清理。
 // 给的路径是符号链接时，写的是它指向的文件，链接保留（见 resolveTarget()）。
@@ -83,8 +83,35 @@ export async function removeLeftoverTemps(path: string, log: (line: string) => v
 		log(`清理残留的临时文件时读不了 ${dir}（${(error as NodeJS.ErrnoException).code ?? "原因不明"}）`);
 		return;
 	}
+	await removeMatching(dir, entries, (base) => base === name, log);
+}
+
+/**
+ * 删掉目录 dir 里所有上次没写完的临时文件（不管是哪个文件的），不进子目录。用于里面有很多文件的目录，比如笔记的
+ * memory/ 和它下面的 conversations/、attached/。目录不存在时什么也不做；其他规则和 removeLeftoverTemps() 一样。
+ */
+export async function removeLeftoverTempsIn(dir: string, log: (line: string) => void): Promise<void> {
+	let entries: string[];
+	try {
+		entries = await readdir(dir);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ENOENT") log(`清理残留的临时文件时读不了 ${dir}（${code ?? "原因不明"}）`);
+		return;
+	}
+	await removeMatching(dir, entries, () => true, log);
+}
+
+/** 删掉 entries 里是临时文件、而且原文件名满足 match 的那些；删不掉的记一行日志。 */
+async function removeMatching(
+	dir: string,
+	entries: readonly string[],
+	match: (base: string) => boolean,
+	log: (line: string) => void,
+): Promise<void> {
 	for (const entry of entries) {
-		if (TEMP_NAME.exec(entry)?.[1] !== name) continue;
+		const base = TEMP_NAME.exec(entry)?.[1];
+		if (base === undefined || !match(base)) continue;
 		try {
 			await rm(join(dir, entry), { force: true });
 		} catch (error) {

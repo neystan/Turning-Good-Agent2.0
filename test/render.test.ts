@@ -314,6 +314,55 @@ describe("工具调用的显示", () => {
 		expect(textOf(hostile)).toEqual(["▸ edit_tga_md", "  + 红色的一行"]);
 	});
 
+	it("note：调用行写内容，没有内容时写编号；结果行写记下了、已有相同的、改了、没有变化、删了，范围按这个对话说本对话", () => {
+		const shown = (args: CallArgs, details?: unknown) =>
+			textOf(entryView(resultEntry({ name: "note", output: ["……"], details }), argsAre(args)), 60);
+		const add = { action: "add", scope: "global", content: "用户的车险 2027-03-15 到期\n第二行" };
+		expect(shown(add, { action: "add", id: "n5130", scope: "global", content: "……" })).toEqual([
+			"▸ note  用户的车险 2027-03-15 到期…",
+			"  记下了 n5130（全局）",
+		]);
+		expect(shown(add, { action: "add", id: "n5130", scope: "global", duplicate: true })).toEqual([
+			"▸ note  用户的车险 2027-03-15 到期…",
+			"  已有相同的 n5130，没有再记",
+		]);
+		const edit = { action: "edit", id: "n5130", content: "换到 B 公司" };
+		// 测试的条目都在对话 1。
+		expect(shown(edit, { action: "edit", id: "n5130", scope: 1 })).toEqual([
+			"▸ note  换到 B 公司",
+			"  改了 n5130（本对话）",
+		]);
+		expect(shown(edit, { action: "edit", id: "n5130", scope: 1, unchanged: true })).toEqual([
+			"▸ note  换到 B 公司",
+			"  n5130 没有变化",
+		]);
+		expect(shown({ action: "delete", id: "n5131" }, { action: "delete", id: "n5131", scope: 12 })).toEqual([
+			"▸ note  n5131",
+			"  删了 n5131（对话 12）",
+		]);
+		// 拿不到要用的字段时写完成。
+		expect(shown({ action: "delete", id: "n5131" }, { action: "delete", id: "n5131" })).toEqual([
+			"▸ note  n5131",
+			"  完成",
+		]);
+		expect(shown({ action: "delete", id: "n5131" })).toEqual(["▸ note  n5131", "  完成"]);
+	});
+
+	it("recall：调用行写关键词，看前后文时写条目几前后；结果行写找到几条笔记", () => {
+		const shown = (args: CallArgs, details?: unknown) =>
+			textOf(entryView(resultEntry({ name: "recall", output: ["……"], details }), argsAre(args)), 60);
+		const search = { action: "search_notes", query: "车险 报价" };
+		expect(shown(search, { action: "search_notes", query: "车险 报价", count: 2 })).toEqual([
+			"▸ recall  车险 报价",
+			"  找到 2 条笔记",
+		]);
+		expect(shown(search, { action: "search_notes", query: "车险 报价", count: 0 })).toEqual([
+			"▸ recall  车险 报价",
+			"  没有找到笔记",
+		]);
+		expect(shown({ action: "read_history", entryId: 5123 })).toEqual(["▸ recall  条目 5123 前后", "  完成"]);
+	});
+
 	it("edit_tga_md 出错和正在运行：和其他工具一样，红色的原因，灰色的运行中，调用行都不写参数", () => {
 		const reason = "第 1 处修改的 oldText 在 TGA.md 里找不到";
 		const failed = entryView(

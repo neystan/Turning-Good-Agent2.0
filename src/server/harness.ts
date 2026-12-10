@@ -7,16 +7,17 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { Execution } from "./execution-env.ts";
 import { tgaExtension, type WebTools } from "./extension.ts";
+import type { Memory } from "./memory/memory.ts";
 
 /**
  * 打开数据目录下的 tga.db 和 Harness。不调用 resume()：上次没做完的工作（比如没答完的回答）等调用方开始监听以后
  * 再接着做（startServer()），免得启动失败时已经把模型请求和网页请求重新发出去了。
  * 注册表依次装上 pi 的 CodingTools（读、写、编辑、bash）和 TGA 扩展（系统提示片段、时间标记、改装其中三个工具、
- * 网页工具和外部内容提示）。对话不另外选择扩展，所以所有对话都用这两个，包括装上之前建的。
+ * 网页工具和外部内容提示、TGA.md 和笔记的工具）。对话不另外选择扩展，所以所有对话都用这两个，包括装上之前建的。
  * 工具的执行环境由 env 按对话建（execution-env.ts 的 Execution.env）。其余设置用 pi-durable 的默认值。
  * models 是函数：Harness 每次用到模型时调用它取当前的 Models，换了模型配置不用重新打开 Harness。
  * onReport 收到 pi-durable 的后台报告：任务出错、存储出错等，这些问题不会出现在任何请求的回应里。
- * web 是网页工具要用的东西（Exa 的连接、测试参数和写日志的函数），交给 TGA 扩展。
+ * web 是网页工具要用的东西（Exa 的连接、测试参数和写日志的函数），memory 是笔记和全文索引，都交给 TGA 扩展。
  */
 export async function openHarness(
 	dataDir: string,
@@ -24,10 +25,11 @@ export async function openHarness(
 	onReport: (report: Report) => void,
 	web: WebTools,
 	env: Execution["env"],
+	memory: Memory,
 ): Promise<Harness> {
 	const registry = createRegistry();
 	registry.install(CodingTools);
-	registry.install(tgaExtension(dataDir, web));
+	registry.install(tgaExtension(dataDir, web, memory));
 	const storage = await openNodeSqliteStorage(join(dataDir, "tga.db"));
 	let harness: Harness;
 	try {

@@ -168,9 +168,12 @@ describe("系统提示片段的内容", () => {
 	});
 
 	it("片段拿不到 TGA 的执行环境时抛错，不返回空：这样 pi-durable 沿用已经显示的内容", () => {
-		const section = tgaExtension("data", { exa: new ExaConnection(), log: () => {} }).sections?.find(
-			(item) => item.key === "environment",
-		);
+		// 片段 environment 用不到记忆。
+		const section = tgaExtension(
+			"data",
+			{ exa: new ExaConnection(), log: () => {} },
+			undefined as never,
+		).sections?.find((item) => item.key === "environment");
 		if (section === undefined) throw new Error("TGA 扩展没有片段 environment");
 		// 没有执行环境，或者是别的执行环境（没有系统和数据目录可取）。
 		for (const env of [undefined, new NodeExecutionEnv({ cwd: "." })]) {

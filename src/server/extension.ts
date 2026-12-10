@@ -1,5 +1,5 @@
-// TGA 自己的扩展 tga：系统提示里的 TGA.md 和运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash，
-// 网页工具，网页工具结果开头的外部内容提示，以及修改 TGA.md 的工具。
+// TGA 自己的扩展 tga：系统提示里的 TGA.md、笔记的说明和运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash，
+// 网页工具，网页工具结果开头的外部内容提示，修改 TGA.md 的工具，以及记笔记、找记忆的工具。
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	defineExtension,
@@ -16,6 +16,8 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { WorkspaceEnv } from "./execution-env.ts";
+import type { Memory } from "./memory/memory.ts";
+import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools.ts";
 import { createEditTgaMdTool, readTgaMd, tgaMdSection } from "./tga-md.ts";
 import { createWebFetchTool, type WebFetchOptions } from "./web/web-fetch.ts";
 import { createWebSearchTool, type ExaConnection } from "./web/web-search.ts";
@@ -213,9 +215,10 @@ function environmentSection(env: ExecutionEnv | undefined, timeZone: string): st
 
 /**
  * TGA 扩展：
- * - 系统提示片段 tga_md（tgaMdSection），排在 environment 前面。每次准备请求时读一次 TGA.md，所以手工改了以后，
+ * - 系统提示片段 tga_md（tgaMdSection），排在最前面。每次准备请求时读一次 TGA.md，所以手工改了以后，
  *   各对话的下一次请求就用新内容；内容没变时 pi-durable 不写 pi.system。读不了时抛错，pi-durable 沿用这个对话
  *   已经显示的内容（还没显示过就不放），并报告 extension_error；
+ * - 系统提示片段 memory（MEMORY_SECTION），讲笔记和自动附上的笔记，内容固定；
  * - 系统提示片段 environment（environmentSection）。每个对话的内容固定，数据目录或系统时区变了才变，变时 pi-durable
  *   写一条 pi.system，平时不打乱厂商的缓存；
  * - beforeRequest 钩子：发给模型的用户消息加上发送时间，只用于这一次请求，存储不变。旧消息每次加的标记都一样；
@@ -224,16 +227,24 @@ function environmentSection(env: ExecutionEnv | undefined, timeZone: string): st
  *   读保持 pi 的默认，只有读的一轮照常同时执行；
  * - 网页工具 web_search（经 web.exa 调用 Exa）和 web_fetch，以及 afterTool 钩子 markExternal：
  *   网页工具成功的结果开头加上外部内容提示；
- * - 修改 TGA.md 的工具 edit_tga_md（createEditTgaMdTool），排在工具清单的最后，所以对已有的对话只是加上这一个。
+ * - 修改 TGA.md 的工具 edit_tga_md（createEditTgaMdTool），以及记笔记的 note、找记忆的 recall（都经 memory），
+ *   按这个顺序排在工具清单的最后，所以对已有的对话只是加上新的工具。
  * 系统时区在建扩展时（后端启动时）读一次，片段和时间标记都用它，所以改了系统时区要重启后端才生效。
  */
-export function tgaExtension(dataDir: string, web: WebTools): Extension<ToolRegistration> {
+export function tgaExtension(dataDir: string, web: WebTools, memory: Memory): Extension<ToolRegistration> {
 	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	return defineExtension<ToolRegistration>({
 		name: "tga",
-		tools: [createWebSearchTool(web.exa), createWebFetchTool(web.fetch, web.log), createEditTgaMdTool(dataDir)],
+		tools: [
+			createWebSearchTool(web.exa),
+			createWebFetchTool(web.fetch, web.log),
+			createEditTgaMdTool(dataDir),
+			createNoteTool(memory),
+			createRecallTool(memory),
+		],
 		sections: [
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
+			section("memory", () => MEMORY_SECTION),
 			section("environment", ({ env }) => environmentSection(env, timeZone)),
 		],
 		hooks: [

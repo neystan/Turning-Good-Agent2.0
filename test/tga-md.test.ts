@@ -177,7 +177,7 @@ describe("注入", () => {
 		await ask(client, 1, "你好", 1);
 		await ask(client, other, "你好", 1);
 		for (const request of requests) {
-			expect(sectionKeys(request)).toEqual(["tga_md", "environment"]);
+			expect(sectionKeys(request)).toEqual(["tga_md", "memory", "environment"]);
 			expect(sectionsOf(request).get("tga_md")).toBe(tagged("## 用户\n称呼：小林\n"));
 		}
 		expect(systemCount(client, 1)).toBe(1);
@@ -188,7 +188,7 @@ describe("注入", () => {
 		await ask(client, 1, "再问一个", 2);
 		await ask(client, other, "再问一个", 2);
 		for (const request of requests.slice(2)) {
-			expect(sectionKeys(request)).toEqual(["tga_md", "environment"]);
+			expect(sectionKeys(request)).toEqual(["tga_md", "memory", "environment"]);
 			expect(sectionsOf(request).get("tga_md")).toBe(tagged("## 用户\n称呼：小林\n喜欢简短的回答\n"));
 			expect(lastSystemKeys(request)).toEqual(["tga_md"]);
 		}
@@ -205,18 +205,18 @@ describe("注入", () => {
 		await watch(client, 1);
 
 		await ask(client, 1, "第 1 个问题", 1);
-		expect(sectionKeys(requests[0]!)).toEqual(["environment"]);
+		expect(sectionKeys(requests[0]!)).toEqual(["memory", "environment"]);
 		expect(systemCount(client, 1)).toBe(1);
 
 		await writeFile(path, " \n\n");
 		await ask(client, 1, "第 2 个问题", 2);
-		expect(sectionKeys(requests[1]!)).toEqual(["environment"]);
+		expect(sectionKeys(requests[1]!)).toEqual(["memory", "environment"]);
 		expect(systemCount(client, 1)).toBe(1);
 
-		// 第一次出现：要排在已经显示的 environment 前面，pi-durable 先撤掉已显示的片段，再按顺序全部重加。
+		// 第一次出现：要排在已经显示的 memory、environment 前面，pi-durable 先撤掉已显示的片段，再按顺序全部重加。
 		await writeFile(path, "## 做事规范\n先说结论。\n");
 		await ask(client, 1, "第 3 个问题", 3);
-		expect(sectionKeys(requests[2]!)).toEqual(["tga_md", "environment"]);
+		expect(sectionKeys(requests[2]!)).toEqual(["tga_md", "memory", "environment"]);
 		expect(sectionsOf(requests[2]!).get("tga_md")).toBe(tagged("## 做事规范\n先说结论。\n"));
 		expect(systemCount(client, 1)).toBe(3);
 
@@ -226,7 +226,7 @@ describe("注入", () => {
 
 		await rm(path);
 		await ask(client, 1, "第 5 个问题", 5);
-		expect(sectionKeys(requests[4]!)).toEqual(["environment"]);
+		expect(sectionKeys(requests[4]!)).toEqual(["memory", "environment"]);
 		expect(lastSystemKeys(requests[4]!)).toEqual(["tga_md"]);
 		expect(systemCount(client, 1)).toBe(4);
 	});
@@ -243,7 +243,7 @@ describe("注入", () => {
 		// 被换成了文件夹，这个对话还没显示过 TGA.md：不放这个片段。
 		await mkdir(path);
 		await ask(client, 1, "第 1 个问题", 1);
-		expect(sectionKeys(requests[0]!)).toEqual(["environment"]);
+		expect(sectionKeys(requests[0]!)).toEqual(["memory", "environment"]);
 		expect(reports()).toHaveLength(1);
 
 		await rm(path, { recursive: true });
@@ -257,7 +257,7 @@ describe("注入", () => {
 		await rm(path);
 		await mkdir(path);
 		await ask(client, 1, "第 3 个问题", 3);
-		expect(sectionKeys(requests[2]!)).toEqual(["tga_md", "environment"]);
+		expect(sectionKeys(requests[2]!)).toEqual(["tga_md", "memory", "environment"]);
 		expect(sectionsOf(requests[2]!).get("tga_md")).toBe(shown);
 		expect(systemCount(client, 1)).toBe(count);
 		expect(reports()).toHaveLength(2);

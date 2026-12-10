@@ -154,17 +154,29 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 
    第一次同样会建好文件、提示没有 token。`server` 保持默认的 `ws://127.0.0.1:7420`，`token` 填本机 `~/.tgagent/server/token` 的内容。两份配置各自记着当前对话，可以同时开两个 CLI。本机的后端不带 `--sandbox`，工具直接在你的电脑上执行，不隔离。
 
-## 5. 查看和修改 TGA.md、models.json
+## 5. 查看和修改 TGA.md、笔记、models.json
 
-- 可以直接问 TGA：让它把 TGA.md 的内容告诉你，或者让它改（`edit_tga_md`）。
+- 可以直接问 TGA：让它把 TGA.md 的内容告诉你，或者让它改（`edit_tga_md`）；笔记也一样，让它搜（`recall`），记、改、删（`note`）。
 - 也可以在服务器上改。`sudoedit` 先把文件复制一份给你编辑，保存时以 tga 的身份写回去，归属和权限不变：
 
   ```bash
   sudoedit -u tga /home/tga/.tgagent/server/TGA.md
+  sudoedit -u tga /home/tga/.tgagent/server/memory/global.md
   sudoedit -u tga /home/tga/.tgagent/server/models.json
   ```
 
 - 改了 TGA.md，各对话的下一次请求就用新内容；改了 models.json，在 CLI 里用一次 `/model` 才生效（[SPEC.md](../docs/SPEC.md) 3.13、4.2）。
+- 笔记在数据目录的 `memory/` 里：全局的在 `memory/global.md`，对话独享的在 `memory/conversations/<对话编号>.md`（有哪些：`sudo ls /home/tga/.tgagent/server/memory/conversations`）。每条笔记占两行：
+
+  ```
+  - 用户的车险 2027-03-15 到期，打算换一家保险公司。
+    〔n5130｜记：对话 12 · 条目 5123 · 2026-12-10 20:15〕
+  ```
+
+  - 第一行是内容，可以改。第二行〔〕里是编号和来源（哪个对话、对着哪条用户消息、什么时候），由后端写，不要动：改坏了，这条就当作你手写的，编号跟着变。
+  - 自己加一条，只写 `- 内容` 一行，算手写的。删掉一条，把它的两行都删掉。
+  - 后端每次用到笔记之前，看一眼文件的大小和修改时间，变了就重新读，所以改完马上生效，不用重启（[SPEC.md](../docs/SPEC.md) 3.14）。文件不是合法的 UTF-8 时，后端日志写一行"读不了笔记文件"，这个文件的笔记先不用，往里记笔记会出错，改好就恢复。
+- 全文索引 `memory/index.db` 是从笔记文件派生的，不进备份；删掉它，后端下次启动时重建。
 
 ## 6. 常用检查
 
@@ -192,7 +204,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 每周一服务器时间 0 点，服务器把数据目录加密后上传到你的 GitHub 私有仓库，每次一个 Release，旧的不删；服务器关机错过了，开机后补跑。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）""备份改为每周一次，旧备份不删"和"备份分成两个包，工作文件夹单独打、有上限"。
 
 - 一次备份是一个 Release，标签是 `backup-<UTC 时间>`，里面两个加密的包：
-  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md 和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，以及没写完的临时文件。
+  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、笔记（`memory/` 里的文件）和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，笔记的全文索引 `memory/index.db`（派生的，后端启动时重建），以及没写完的临时文件。
   - `tga-workspace-<UTC 时间>.tar.age`：工作文件夹 workspace/。
 - 分成两个包、先传第一个，是为了工作文件夹的包传不成时不连累 tga.db。工作文件夹的包加密后超过 2000 MiB 就不传（GitHub 要求每个附件小于 2 GiB）：这一次的 Release 里只有第一个包，备份的服务显示失败，日志里写着原因。这时让 agent 清理工作文件夹，或者自己清理（9.4）；不清理的话，工作文件夹就一直不进备份。
 - 不备份容器本身：agent 在容器里装的软件、`/workspace` 以外的文件都不在备份里，重建容器以后要重新装。
@@ -273,7 +285,7 @@ tar -xf tga-backup.tar
 tar -xf tga-workspace.tar
 ```
 
-得到一个 `server/` 目录：TGA.md、models.json 和 workspace/ 里的文件可以直接看；tga.db 用 sqlite3 或 DB Browser for SQLite 打开。
+得到一个 `server/` 目录：TGA.md、models.json、`memory/` 里的笔记和 workspace/ 里的文件可以直接看；tga.db 用 sqlite3 或 DB Browser for SQLite 打开。备份里没有全文索引 `memory/index.db`，还原以后后端启动时重建。
 
 只有 `tga-backup-…` 一个附件的 Release 有两种，解开就分得出来：`server/` 里有 `workspace/` 的，是早先的备份，那时只打一个包；没有的，是那一次工作文件夹没备份成（第 7 节）。
 
