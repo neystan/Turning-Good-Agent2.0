@@ -494,3 +494,27 @@ B-2 整体审查后我定下的。开发者要求审查发现的中等及以上�
 不包括 STATUS 里等开发者决定的"要不要给 `tga.service` 加 `ProtectHome=`"。
 
 理由：开发者看过各条的理由，认为可以。
+
+## 2026-12-10 敏感操作确认只管对外、收不回来的操作，并入 B-4
+
+- 人工确认要很轻，只有以开发者的名义对外、做了就收不回来的操作才确认：发出去的消息（邮件、私信、发帖、评论）、花钱（下单、付款、订阅）、改开发者在外部账户里的东西（删邮件、改设置）。现在还没有这类工具，B-4 的浏览器、B-11 的 MCP 才会有。
+- 要问就在任务开头问：开发者刚交代任务、还看着的时候一次问完，批了以后中途不打断；没人看着的提醒、后台任务，在建的时候批好。
+- 其余操作都不确认：读、写、编辑、bash、web_search、web_fetch 和 `edit_tga_md`。本机模式不另做规则。
+- 这一条改掉 2026-12-08 的两句：A-5 的"靠阶段 B 的敏感操作确认……解决"提示注入，A-6 的"阶段 B 的敏感操作确认要覆盖 TGA.md 的写入"。这两种风险改为接受（见理由）。
+- B-3 不单独做，并入 B-4，确认机制和浏览器的对外操作一起做，编号不重排。B-3 还没谈的"怎么做"（开头怎么问、批准怎么记下和核对、中途或后台碰到没批过的怎么办、CLI 上怎么显示和批准）和它顺带的几项，并进 B-4 开始前要定的问题。
+
+理由：
+
+- 很轻：TGA 一直在运行，提醒、后台任务大多在开发者不看着的时候进行，中途停下来等确认，事情就做不完。开发者的原话是"不可能说跑一下就要问用户确认，这肯定是不行的"。
+- 在开头问：Claude in Chrome 的 Manually approve 模式先列出要去的网站和要做的事，批了以后在这个范围里自己做；Claude Code 的 plan 模式先批计划再动手（[Claude in Chrome](https://support.claude.com/en/articles/12902446-claude-in-chrome-permissions-guide)、[Claude Code](https://code.claude.com/docs/en/permission-modes)）。ChatGPT agent（已下线）是做到有实际后果的那一步才问，TGA 做到那一步时开发者多半不在。
+- 容器里平时做事不问，和主流一致：Claude Code 可以让沙箱里的 bash 自动放行，Codex 默认在沙箱里做事、越过沙箱才问，Hermes 用容器执行时跳过危险命令的审批（[Claude Code](https://code.claude.com/docs/en/sandboxing)、[Codex](https://developers.openai.com/codex/agent-approvals-security)、[Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/security/)）。
+- 不按 Rule of Two 收紧：我推荐过照 Meta 的 Agents Rule of Two（[Meta](https://ai.meta.com/blog/practical-ai-agent-security/)），一次回答读过网页以后，bash 和模型自己拼的网址要确认。开发者没有采纳：查完资料再装软件、跑脚本的任务，中途都要停下来问。这个做法也挡不严：上一次回答读进来的网页还在上下文里，curl、git clone 下来的内容认不出来。
+- 接受的风险：
+  - 网页里藏的指令能让模型把对话内容、TGA.md 里开发者的画像和工作文件夹里的文件发到别的网站（bash 的 curl、web_fetch 的网址），发出去就收不回来；也能让它往 TGA.md 里写进指令，之后每个对话都带着，直到开发者发现。
+  - 服务器上密钥、令牌和 tga.db 在容器外，发不出去。本机模式没有隔离，诱导出来的命令能读到 models.json 里的密钥再发出去；本机只用来试新代码，试的时候不让它读不熟的网页。
+  - 以后要加强又不打扰开发者，可以加"另一个模型先看一眼"：Claude in Chrome 的 Automatically approve 和 Claude Code 的 auto 模式先自动审查每个动作，只拦明显不安全的；Grok Bot、Hermes 的 smart 模式也用审查模型。代价是多花模型调用，需要时再定。
+- 并入 B-4：
+  - 浏览器里发邮件是在网页上点"发送"，点的是什么、有什么后果要看页面，不能由工具自己声明；B-4 还没定对外操作走浏览器还是走服务的接口，"怎么问、怎么核对"随之不同。现在先做，到 B-4 多半要返工。
+  - 没有真实的对外操作，只能用测试里的假工具验证，做不到"每个小阶段完成后都能端到端运行"（AGENTS.md）。
+  - 2026-12-09 把 B-3 排在浏览器前面，是为了浏览器能对外操作之前先有确认。并进去以后两者同时上线，这一点不变。
+  - 不重排编号：重排的话，规格和阶段文档里引用的编号都要跟着改。
