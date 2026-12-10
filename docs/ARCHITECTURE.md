@@ -232,7 +232,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 改了 `backup.sh` 或这两个 systemd 文件，在 WSL2 里验证：建 tga 账户、数据目录、`/etc/tga/backup.env` 和 `/opt/tgagent`，换上一个记下参数、把附件复制出来的假 gh，经 systemd 跑一次，再解密检查两个包里的内容；另用 shellcheck 检查脚本。工作文件夹里放一个归别的用户编号、权限 0700 的目录（容器里解开带归属的压缩包以后的样子），看它进了第二个包；再放一个 3 GiB 的稀疏文件（`truncate -s 3G`，不占盘），看超过上限时只传了第一个包、服务显示失败。恢复的步骤照部署说明 8.2 走：没有磁盘映像时，工作文件夹用 `mount --bind` 挂到数据目录里。`PrivateTmp` 同时管 `/tmp` 和 `/var/tmp`，假 gh 要把东西复制到别处。
 
-改了 `sandbox/` 下的文件、`tga.service`，或者部署说明里和容器有关的步骤，也在 WSL2 里验证：照 `deploy/README.md` 第 2 节和 9.1 从头装一遍（代码用工作区的副本，models.json 用虚构的），再试更新、重建、写满映像、恢复和重启。几件只有 WSL2 才要注意的事：
+改了 `sandbox/` 下的文件、`tga.service`，或者部署说明里和容器有关的步骤，也在 WSL2 里验证：照 `deploy/README.md` 第 2 节和 9.1 从头装一遍（代码用工作区的副本，models.json 用虚构的），再试更新、重建、写满映像、恢复和重启。说明里的命令以一个能 sudo 的普通账户执行，不要用 root：带通配符的路径由执行命令的账户自己的 shell 展开，以 root 执行时，普通账户进不了的目录出的问题看不出来。几件只有 WSL2 才要注意的事：
 
 - WSL2 里宿主的域名解析服务在 10.255.255.254，在要挡的网段里。要在 `user@<编号>.service.d/` 下多放一个只有 `IPAddressAllow=10.255.255.254` 的补充配置，容器才解析得了域名。服务器上是 127.0.0.53，不用。
 - WSL2 里根目录的挂载传播方式是 private（服务器上是 shared）。rootless Podman 一直留着它第一次运行时的那个挂载命名空间，之后在宿主上新挂的东西，它在 private 时看不到。恢复步骤里重新挂的绑定挂载就是这样，所以容器挂的是映像里的路径，不经过那个挂载点。

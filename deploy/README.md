@@ -334,7 +334,9 @@ tar -xf tga-workspace.tar
 读、写、编辑、bash 四个工具不在服务器上直接执行，在一个 Podman 容器里执行。这个容器是 agent 自己的电脑：
 
 - 它在里面是 root，可以装软件；看不到 models.json、tga.db、令牌和 TGA.md，也看不到后端进程。
-- 有一处和普通的电脑不一样：agent 在容器里另建的普通用户用不了 sudo（`tga.service` 的加固选项连带的，root 不受影响）。你自己照 9.2 进去时没有这个限制。
+- 有两处和普通的电脑不一样，都只管 agent 在容器里另建的普通用户，root 不受影响：
+  - 用不了 sudo（`tga.service` 的加固选项连带的）。你自己照 9.2 进去时没有这个限制。
+  - 进不了 `/workspace`：它归 root、权限 0700。agent 要让这个用户用，得自己放开权限；放开以后，服务器上别的账户还是进不去（9.1 第 3 步）。
 - 容器里的 root 对应服务器上的 tga 账户，不是服务器的 root（rootless Podman）。
 - 各个对话的工作文件夹挂在容器的 `/workspace`，是唯一挂进去的可写目录。
 - 容器和工作文件夹都放在一个 20 GiB 的磁盘映像上，写满了也不影响系统盘和后端。
@@ -377,6 +379,8 @@ tar -xf tga-workspace.tar
    echo '/var/lib/tga-sandbox/workspace /home/tga/.tgagent/server/workspace none bind,nofail,x-systemd.requires-mounts-for=/var/lib/tga-sandbox 0 0' | sudo tee -a /etc/fstab
    sudo systemctl daemon-reload
    sudo mount /var/lib/tga-sandbox
+   sudo chown root:tga /var/lib/tga-sandbox
+   sudo chmod 750 /var/lib/tga-sandbox
    sudo install -d -o tga -g tga -m 700 /var/lib/tga-sandbox/storage /var/lib/tga-sandbox/workspace
    sudo mount /home/tga/.tgagent/server/workspace
    findmnt /var/lib/tga-sandbox; findmnt /home/tga/.tgagent/server/workspace   # 两个都列得出来
@@ -385,6 +389,7 @@ tar -xf tga-workspace.tar
    - `-E nodiscard` 和 `X-fstrim.notrim`：不加的话，格式化和每周的 fstrim 会把映像里没用到的部分还给系统盘，这 20 GiB 就不是预先占好的了。
    - `-m 0`：ext4 默认留 5% 只给 root 用，这里用不上。
    - `nofail`：映像挂不上时服务器照常开机，不进救援模式。
+   - 映像的顶层归 root:tga、权限 0750，只有 tga 和 root 进得去。agent 在容器里是 root，能放开 `/workspace` 的权限；放开以后，服务器上别的账户还是挡在这一层外面。要挂上以后再改：改的是映像里的根目录，挂载点本身被它盖住了。
 
 4. 上限和网络限制：加在 tga 的用户级 systemd 这个服务上，容器和容器里的所有进程都在它名下。
 
@@ -478,8 +483,10 @@ sudo systemctl --user -M tga@ start tga-sandbox
 
 ```bash
 df -h /var/lib/tga-sandbox
-sudo du -xsh /var/lib/tga-sandbox/workspace/* /var/lib/tga-sandbox/storage | sort -h | tail
+sudo sh -c 'du -xsh /var/lib/tga-sandbox/workspace/* /var/lib/tga-sandbox/storage' | sort -h | tail
 ```
+
+`du` 那条整个交给 root 的 shell：你自己的账户进不了这些目录，`*` 要由 root 来展开。
 
 - `workspace/<对话编号>` 大：以 root 删掉里面不要的文件。
 - `storage` 大：多半是 agent 在容器里装的软件和缓存，照 9.3 重建容器就清掉了。
