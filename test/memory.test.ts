@@ -1,5 +1,6 @@
 // 记笔记（note）和找记忆（recall）经过后端的测试：假模型调用工具，再看笔记文件、结果和全文索引。
-import { readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
@@ -429,6 +430,42 @@ describe("找记忆：recall 的搜笔记", () => {
 		expect(language?.text).toMatch(/^找到 1 条笔记：\n- 用户在学 C 语言（h[0-9a-f]{8}，全局，手写）$/);
 		expect(none?.text).toBe("没有找到相关的笔记；换几个词再试，或者用 search_history 搜对话原文");
 		expect(none?.details).toEqual({ action: "search_notes", query: "鹦鹉", count: 0 });
+	});
+
+	it("limit 超过 20 时按 20", async () => {
+		const dataDir = await tempDataDir();
+		const { server, faux } = await start(dataDir);
+		const notes = Array.from({ length: 25 }, (_, n) => `- 火锅店候选第 ${n + 1} 家\n`).join("");
+		await writeFile(join(dataDir, "memory", "global.md"), `# 全局笔记\n\n${notes}`);
+		faux.setResponses([
+			calls(["recall", { action: "search_notes", query: "火锅", limit: 100 }]),
+			fauxAssistantMessage("查完了"),
+		]);
+		await ask(server.root, "火锅店");
+		const [found] = await results(server.root);
+		expect(found?.text.split("\n")[0]).toBe("找到 20 条笔记：");
+		expect(found?.details).toEqual({ action: "search_notes", query: "火锅", count: 20 });
+	});
+});
+
+describe("启动", () => {
+	it("删掉 memory/ 和它下面 conversations/、attached/ 里上次没写完的临时文件，别的文件不动", async () => {
+		const dataDir = await tempDataDir();
+		const memory = join(dataDir, "memory");
+		await mkdir(join(memory, "conversations"), { recursive: true });
+		await mkdir(join(memory, "attached"), { recursive: true });
+		const uuid = "0b8c2f1e-1234-4abc-8def-0123456789ab";
+		const leftovers = [
+			join(memory, `global.md.${uuid}.tmp`),
+			join(memory, "conversations", `12.md.${uuid}.tmp`),
+			join(memory, "attached", `12.jsonl.${uuid}.tmp`),
+		];
+		for (const path of leftovers) await writeFile(path, "没写完");
+		const kept = join(memory, "conversations", "12.md");
+		await writeFile(kept, "# 对话 12 的笔记\n\n- 留着\n");
+		await start(dataDir);
+		for (const path of leftovers) expect(existsSync(path)).toBe(false);
+		expect(existsSync(kept)).toBe(true);
 	});
 });
 

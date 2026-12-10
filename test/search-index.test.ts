@@ -103,10 +103,12 @@ describe("全文索引", () => {
 		expect(index.fileStamp("7")).toBeUndefined();
 	});
 
-	it("删掉的笔记，原文不留在索引文件里（按字节查）", async () => {
+	it("删掉的笔记，原文和切好的词都不留在索引文件里（按字节查）", async () => {
 		const dir = await tempDir();
 		const { index, path } = await openIndex(dir);
-		const secret = "紫罗兰色的旧密码提示";
+		// 英文的词在 FTS5 的索引里整个存着，查得出切好的词还在不在；原文另存，查得出原文。
+		const word = "zebraquartz";
+		const secret = `紫罗兰色的旧密码提示 ${word}`;
 		index.replaceScope(
 			"global",
 			Array.from({ length: 200 }, (_, n) => ({ id: `n${n}`, content: `第 ${n} 条普通的笔记，记一点日常的事情` })),
@@ -115,7 +117,9 @@ describe("全文索引", () => {
 		index.putNote("global", { id: "secret", content: secret }, "2:2");
 		expect((await readFile(path)).includes(Buffer.from(secret))).toBe(true);
 		index.deleteNote("global", "secret", "3:3");
-		expect((await readFile(path)).includes(Buffer.from(secret))).toBe(false);
+		const after = await readFile(path);
+		expect(after.includes(Buffer.from(secret))).toBe(false);
+		expect(after.includes(Buffer.from(word))).toBe(false);
 		expect(index.searchNotes(queryTerms("紫罗兰"), undefined, 5)).toEqual([]);
 	});
 

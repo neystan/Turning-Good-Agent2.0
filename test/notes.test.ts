@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
+	charCount,
 	formatNoteFile,
 	minuteText,
 	type Note,
@@ -58,10 +59,12 @@ describe("笔记文件的解析和写回", () => {
 		expect(formatNoteFile(file)).toBe(GLOBAL);
 	});
 
-	it("来源行改坏了、编号被占了：那条当作手写的，来源行当作认不出的行原样保留", () => {
+	it("来源行改坏了、编号的格式不对、编号被占了：那条当作手写的，来源行当作认不出的行原样保留", () => {
 		const text = [
 			"- 坏了的来源行",
 			"  〔n5130｜记：对话 12 · 条目 · 2026-12-10 20:15〕",
+			"- 编号的格式不对",
+			"  〔n51ab｜记：对话 12 · 条目 5123 · 2026-12-10 20:15〕",
 			"- 编号重了",
 			"  〔n7｜记：对话 3 · 2026-12-10 20:15〕",
 			"- 第一项是改",
@@ -75,6 +78,7 @@ describe("笔记文件的解析和写回", () => {
 		const file = parseNoteFile(text, 3, new Set(["n7"]));
 		expect(notesOf(file).map((note) => [note.id, note.content, note.sources])).toEqual([
 			[hashId("坏了的来源行"), "坏了的来源行", [{ kind: "手写" }]],
+			[hashId("编号的格式不对"), "编号的格式不对", [{ kind: "手写" }]],
 			[hashId("编号重了"), "编号重了", [{ kind: "手写" }]],
 			[hashId("第一项是改"), "第一项是改", [{ kind: "手写" }]],
 			[hashId("n 开头的写了手写"), "n 开头的写了手写", [{ kind: "手写" }]],
@@ -142,8 +146,9 @@ describe("笔记文件的解析和写回", () => {
 		expect(formatNoteFile(withoutNote(file, handwritten.id))).toBe(GLOBAL.replace("-  老婆对花生过敏。  \n", ""));
 	});
 
-	it("内容：换行和连续的空白合成一个空格，去掉首尾空白", () => {
+	it("内容：换行和连续的空白合成一个空格，去掉首尾空白；字数按码点数", () => {
 		expect(normalizeContent("  第一行\n第二行\t\t第三行　 ")).toBe("第一行 第二行 第三行");
+		expect(charCount("😀车险 a")).toBe(5);
 	});
 });
 

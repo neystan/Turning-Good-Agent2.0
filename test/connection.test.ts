@@ -578,6 +578,55 @@ describe("出错的情况（简易后端）", () => {
 	});
 });
 
+describe("附上的笔记（简易后端）", () => {
+	it("问视图里还没问过的用户消息；重新订阅以后再问一遍；推送比回应新时以推送为准；推送空的就去掉", async () => {
+		/** 测试用的用户消息条目。 */
+		const user = (id: number) => ({
+			id,
+			conversationId: 1,
+			kind: "pi.user",
+			model: [{ role: "user", content: `第 ${id} 条`, timestamp: id }],
+		});
+		/** 一条附上的笔记。 */
+		const note = (id: string, content: string) => ({ id, content });
+		const asked: number[][] = [];
+		let reply: FakeReply | Promise<FakeReply> = {
+			ok: true,
+			value: { items: [{ entryId: 10, notes: [note("n1", "旧的")] }] },
+		};
+		const backend = await startFakeBackend((request) => {
+			if (request.type !== "attachedNotes") return { ok: true, value: null };
+			asked.push([...request.entryIds]);
+			return reply;
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+		/** 在第 index 个连接上推送一条消息。 */
+		const push = (index: number, message: object) => backend.sockets[index]?.send(JSON.stringify(message));
+		const view = { conversation: { id: 1 }, entries: [user(10)], docs: {} };
+		push(0, { type: "watch.value", conversationId: 1, value: view });
+		await probe.waitFor((state) => (state.attachedNotes.get(10)?.[0]?.content === "旧的" ? true : undefined));
+		expect(asked).toEqual([[10]]);
+
+		// 断线重连：重新订阅以后，视图里的用户消息再问一遍。这次的回应先扣住，期间来了一条推送：以推送为准。
+		const held = Promise.withResolvers<FakeReply>();
+		reply = held.promise;
+		backend.sockets[0]?.close(1001);
+		await probe.waitFor(statusIs("reconnecting"));
+		await probe.waitFor(statusIs("connected"));
+		await vi.waitFor(() => expect(asked).toEqual([[10], [10]]));
+		push(1, { type: "notes.attached", conversationId: 1, entryId: 10, notes: [note("n2", "推送的")] });
+		await probe.waitFor((state) => (state.attachedNotes.get(10)?.[0]?.content === "推送的" ? true : undefined));
+		held.resolve({ ok: true, value: { items: [{ entryId: 10, notes: [note("n3", "回应的")] }] } });
+		await realSleep(200);
+		expect(probe.connection.state.attachedNotes.get(10)).toEqual([note("n2", "推送的")]);
+
+		// 推送空的：这条消息后面不再附任何笔记。
+		push(1, { type: "notes.attached", conversationId: 1, entryId: 10, notes: [] });
+		await probe.waitFor((state) => (state.attachedNotes.has(10) ? undefined : true));
+	});
+});
+
 describe("新建、列出和切换对话", () => {
 	/** 已经收到当前对话的视图时满足，返回展开后的视图。 */
 	function viewed(state: ConnectionState): ConversationView | undefined {

@@ -93,6 +93,24 @@ describe("自动附上", () => {
 		expect(text).not.toContain("卡罗拉");
 	});
 
+	it("附上记录的文件末尾没有换行（上次写到一半）：新的记录另起一行，半截的那行跳过、记一行日志", async () => {
+		const dataDir = await tempDataDir();
+		const { server, faux, logs } = await start(dataDir);
+		await writeGlobal(dataDir, ["用户常去的火锅店在城东"]);
+		await mkdir(join(dataDir, "memory", "attached"), { recursive: true });
+		const path = join(dataDir, "memory", "attached", `${server.root.id}.jsonl`);
+		const half = '{"time":1,"entryId":1,"notes":[';
+		await writeFile(path, half);
+		faux.setResponses([fauxAssistantMessage("好的")]);
+		await ask(server.root, "想吃火锅");
+		const lines = (await readFile(path, "utf8")).split("\n");
+		expect(lines[0]).toBe(half);
+		const record = JSON.parse(lines[1] ?? "") as { notes: { content: string }[] };
+		expect(record.notes.map((note) => note.content)).toEqual(["用户常去的火锅店在城东"]);
+		expect(lines.slice(2)).toEqual([""]);
+		expect(logs).toContain(`附上记录 ${path} 有 1 行认不出，跳过`);
+	});
+
 	it("最多附 5 条", async () => {
 		const dataDir = await tempDataDir();
 		const { server, faux } = await start(dataDir);
