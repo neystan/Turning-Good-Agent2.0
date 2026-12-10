@@ -29,6 +29,14 @@
    sudo timedatectl set-timezone <你所在的时区，比如 Asia/Shanghai>
    ```
 
+   以后换时区也用这条命令，改完重启容器的服务和后端：
+
+   ```bash
+   sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
+   ```
+
+   容器的时区是它启动时定下的。只重启后端的话，发给模型的时间换了时区，容器里 `date` 还是旧的，两边对不上。
+
 2. 软件：git，以及 NodeSource 的 Node 24（Ubuntu 24.04 自带的是 Node 18）。
 
    ```bash

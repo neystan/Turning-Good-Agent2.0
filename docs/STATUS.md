@@ -1,6 +1,6 @@
 # 项目状态
 
-最后更新：2026-12-09。本文只记当前进度、待办和等待决定的问题；已经定下的事见 [DECISIONS.md](./DECISIONS.md)。
+最后更新：2026-12-10。本文只记当前进度、待办和等待决定的问题；已经定下的事见 [DECISIONS.md](./DECISIONS.md)。
 
 ## 当前阶段
 
@@ -25,7 +25,7 @@ B-2（执行环境隔离）已在 2026-12-09 完成。开发者说明这一阶�
 
 已完成：
 
-- 阶段 A 的六个小阶段 A-1（最小闭环）、A-2（多对话）、A-3（模型管理）、A-4（本地工具）、A-5（网页工具）和 A-6（TGA.md）（A-1、A-2 在 2026-12-06，A-3、A-4 在 2026-12-07，A-5、A-6 在 2026-12-08），收尾修复和最后的改错检查也已做完；B-1（2026-12-09），收尾的改错检查、整体审查和审查后的两处修复也已做完（另外两条开发者决定不处理，见审查报告）；B-2（2026-12-09），收尾的改错检查和整体审查已做完；审查发现的 2 条 M 级问题（都在备份上）已修，4 条 L 级问题等开发者决定（见待办末尾）。
+- 阶段 A 的六个小阶段 A-1（最小闭环）、A-2（多对话）、A-3（模型管理）、A-4（本地工具）、A-5（网页工具）和 A-6（TGA.md）（A-1、A-2 在 2026-12-06，A-3、A-4 在 2026-12-07，A-5、A-6 在 2026-12-08），收尾修复和最后的改错检查也已做完；B-1（2026-12-09），收尾的改错检查、整体审查和审查后的两处修复也已做完（另外两条开发者决定不处理，见审查报告）；B-2（2026-12-09），收尾的改错检查和整体审查已做完；审查发现的 2 条 M 级问题（都在备份上）已修，4 条 L 级问题开发者决定也修，正在逐条修（见待办末尾）。
 - 当前行为见 [SPEC.md](./SPEC.md)，代码怎么组织见 [ARCHITECTURE.md](./ARCHITECTURE.md)，服务器上怎么装、怎么操作见 [deploy/README.md](../deploy/README.md)。
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md)、[phases/done/phase-a-4.md](./phases/done/phase-a-4.md)、[phases/done/phase-a-5.md](./phases/done/phase-a-5.md)、[phases/done/phase-a-6.md](./phases/done/phase-a-6.md) 、[phases/done/phase-b-1.md](./phases/done/phase-b-1.md) 和 [phases/done/phase-b-2.md](./phases/done/phase-b-2.md)。
 - 整体审查报告：A-1 见 [reviews/2026-12-06-a-1.md](./reviews/2026-12-06-a-1.md)，A-2 见 [reviews/2026-12-06-a-2.md](./reviews/2026-12-06-a-2.md)，A-3 见 [reviews/2026-12-07-a-3.md](./reviews/2026-12-07-a-3.md)，A-4 见 [reviews/2026-12-07-a-4.md](./reviews/2026-12-07-a-4.md)，A-5 见 [reviews/2026-12-08-a-5.md](./reviews/2026-12-08-a-5.md)，A-6 见 [reviews/2026-12-08-a-6.md](./reviews/2026-12-08-a-6.md)，B-1 见 [reviews/2026-12-09-b-1.md](./reviews/2026-12-09-b-1.md)，B-2 见 [reviews/2026-12-09-b-2.md](./reviews/2026-12-09-b-2.md)；阶段 A 全仓审阅见 [reviews/2026-12-08-phase-a.md](./reviews/2026-12-08-phase-a.md)。
@@ -139,8 +139,7 @@ B-2（执行环境隔离）已在 2026-12-09 完成。开发者说明这一阶�
 其他：
 
 - 改到对应代码时补测试（全仓审阅第 30 项）。
-- [B-2 整体审查](./reviews/2026-12-09-b-2.md)第 3 至 6 条（L 级）没有处理，开发者决定修不修：
-  - 改了服务器的时区，容器也要重启，规格和部署说明没写；
+- [B-2 整体审查](./reviews/2026-12-09-b-2.md)第 3 至 6 条（L 级），开发者决定照审查的建议修，还没修完的：
   - 容器里的普通用户进不了 `/workspace`；agent 自己放开权限以后，服务器上别的账户读得到工作文件夹；
   - 服务器的域名解析服务在被挡的网段里时，容器解析不了域名，部署说明没写；
   - 服务器上 models.json、TGA.md 是指到数据目录外面的符号链接时写不进去，规格没写。
