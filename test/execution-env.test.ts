@@ -145,8 +145,13 @@ describe("本机的执行环境", () => {
 		expect(existsSync(join(dataDir, "workspace", "3", "made.txt"))).toBe(true);
 	}, 20_000);
 
-	it("执行命令时带上这个对话的浏览器会话名 tga-<编号>；调用方自己传了同名的变量时以调用方的为准", async () => {
+	it("执行命令时带上这个对话的浏览器会话名 tga-<编号>，后端自己设了同名的变量也一样；调用方自己传了同名的变量时以调用方的为准", async () => {
 		const { execution, dataDir } = await openTestExecution();
+		// 后端进程自己也设了这个变量（比如开发者的终端里设过）：本机模式下它会进环境变量的副本，不能盖过对话的会话名。
+		vi.stubEnv("AGENT_BROWSER_SESSION", "backend-own");
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
 		/** 在这个对话的工作文件夹里把命令看到的 AGENT_BROWSER_SESSION 写进 session.txt，再读出来。 */
 		const seen = async (id: number, env?: Record<string, string>): Promise<string> => {
 			const result = await execution

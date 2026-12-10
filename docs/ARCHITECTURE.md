@@ -113,7 +113,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 带着 `place`（执行环境在哪里），片段 `environment` 按它写；带着 `browserSession`（`tga-<对话编号>`），执行命令时用。
     - 只覆写 `exec()`：
       - 先让守护进程递归建好工作文件夹（工作目录不存在时守护进程拒绝执行）。
-      - 给命令加上 `AGENT_BROWSER_SESSION=<browserSession>`，调用方自己传了同名的变量时以调用方的为准。agent-browser 按它分会话，所以每个对话用自己的浏览器（B-4）。由执行环境加而不靠模型写 `--session`：每条 bash 是新的 shell，模型设的变量留不到下一条。
+      - 给命令加上 `AGENT_BROWSER_SESSION=<browserSession>`，调用方自己传了同名的变量时以调用方的为准。agent-browser 按它分会话，所以每个对话用自己的浏览器（B-4）。由执行环境加而不靠模型写 `--session`：每条 bash 是新的 shell，模型设的变量留不到下一条。容器模式的系统提示写明会话已经分好，不然模型会照 agent-browser 的手册自己生成会话名（`extension.ts`）。
       - 本机模式下再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上前一条的变量和调用方传的，用 `inheritEnv: false` 交给父类；调用方本来就不继承时不加副本。本机的守护进程带着后端的全部环境变量，所以不能让命令继承它；容器里的守护进程只有容器自己的，照常继承，前一条的变量叠加在上面。
   - `EnvConnection` 是 pi-env 的 `Connection` 的子类，只改出错说明：`info()`、`session()`、`request()` 抛出连接类的失败（`isConnectionLost()`）时，换成"执行环境不可用：<原因>"。执行环境的每个操作都经过这三个方法，所以读、写、编辑、bash 的说明一起变。`lostReason()` 从 pi-env 的说明里取出一行原因，导出给测试用；它认 pi-env 1.5.0 在启动命令的输出前面加的那一行 `remote stderr:`。
   - `logOutput()` 把 pi-env 交出的诊断输出逐行写进后端日志：去掉控制序列和控制字符，开头加"执行环境："，截到 200 个字符。
@@ -391,7 +391,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 接着读：假模型的回答写成函数，从上一个工具结果里取出全文文件名、完整输出的路径，再用 read 去读。
     - 容器停掉再启动：先执行一条命令让守护进程连上，再 `podman stop`，这时工具出错、web_search 照常、日志里有 Podman 的报错；`podman start` 以后下一条命令成功。
     - 浏览器不共用：新建第二个对话，两个对话的假模型先后用 agent-browser 打开标题不同的 `data:` 网页（不联网），再各取标题、关掉；最后等浏览器进程退出，数还剩几个（`pgrep` 的模式写成 `agent-browse[r]/browsers`，免得匹配到这条命令自己）。镜像里要有浏览器，所以 CI 每次构建镜像时都下载一次 Chrome。
-  - 浏览器的会话名：`execution-env.test.ts` 在本机模式下让命令把看到的 `AGENT_BROWSER_SESSION` 写进文件，各平台都跑：两个对话各是 `tga-<编号>`，调用方自己传的同名变量优先。
+  - 浏览器的会话名：`execution-env.test.ts` 在本机模式下让命令把看到的 `AGENT_BROWSER_SESSION` 写进文件，各平台都跑：两个对话各是 `tga-<编号>`，后端进程自己设了同名变量（`vi.stubEnv`）也一样；调用方自己传的同名变量优先。
   - 环境变量：测试进程里临时设几个虚构的变量，bash 用内置的 `export -p` 列出变量。不用 `env`：PATH 里可能有同名的脚本挡住它（比如 uv 放在 `~/.local/bin` 里的 env）。
   - 执行顺序：同一轮里先让 bash 慢慢写文件（`sleep 1`）、再读它，同时执行的话读会找不到文件。先写再用 bash 读测不出来：写文件比启动 bash 快得多。另外检查装好以后各工具的顺序、`executionMode` 和 `replay`：后端重启后重新执行由 pi-durable 负责，测试只检查网页工具声明了可以重跑，不真的在调用中途重启后端。
   - 超时和中止：命令过 2 秒会写一个标记文件；超时（1 秒）或中止以后再等 2.5 秒，标记文件没有出现，说明命令被结束了，不只是回答停了。中止前先等输出里出现 started，确保命令真的在运行。
