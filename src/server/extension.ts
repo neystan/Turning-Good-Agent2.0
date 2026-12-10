@@ -180,14 +180,16 @@ export function environmentText(options: {
 
 /**
  * 容器模式下片段 environment 的内容：这台容器是 agent 自己的电脑、可以装软件，重建时保留什么；工作文件夹；
- * 一条软约束（别的对话的工作文件夹）；浏览器（镜像里装的 agent-browser：什么时候用、先读手册、用完关掉、不登录）；
+ * 一条软约束（别的对话的工作文件夹）；浏览器（镜像里装的 agent-browser：会话已经分好、什么时候用、先读手册、用完关掉、不登录）；
  * 时间标记的含义。容器里看不到后端的数据目录，不用写"不要读取"。本机模式没装浏览器，片段里不提。
+ * 写明会话已经分好，是因为 agent-browser 的手册让模型自己生成会话名、每条命令都加 --session（它假定 agent 框架留不住环境变量），
+ * 不写的话模型会照做，用不上执行环境给的 AGENT_BROWSER_SESSION。
  */
 export function sandboxEnvironmentText(options: { workspace: string; timeZone: string }): string {
 	return [
 		"系统：Linux。这是专门给你用的一台电脑（容器），你是 root，可以自己安装软件（apt、pip、npm 等）。这台电脑重建时，装过的软件和 /workspace 以外的文件都会清掉，/workspace 里的文件保留。",
 		`工作文件夹：${options.workspace}。bash 在这里执行，读写文件时的相对路径也从这里算起。/workspace 下的其他文件夹是别的对话的工作文件夹，改动或删除它们之前，先问用户。`,
-		"浏览器：这台电脑装了 agent-browser，经 bash 使用，每个对话有自己的浏览器。web_fetch 读不到的网页（比如要运行脚本才显示内容的），或者要在网页上点击、填写时，才用它。第一次用之前先运行 agent-browser skills get core 读使用手册；用完运行 agent-browser close，这台电脑的内存有限。现在不支持登录网站：遇到要登录的，告诉用户，不要在对话里向用户要密码。",
+		"浏览器：这台电脑装了 agent-browser，经 bash 使用。每个对话有自己的浏览器，每条命令都已经带着这个对话的会话名（环境变量 AGENT_BROWSER_SESSION），不用自己生成会话名，也不用加 --session。web_fetch 读不到的网页（比如要运行脚本才显示内容的），或者要在网页上点击、填写时，才用它。第一次用之前先运行 agent-browser skills get core 读使用手册；用完运行 agent-browser close，这台电脑的内存有限。现在不支持登录网站：遇到要登录的，告诉用户，不要在对话里向用户要密码。",
 		timeLine(options.timeZone),
 	].join("\n");
 }
