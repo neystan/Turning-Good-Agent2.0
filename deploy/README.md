@@ -176,17 +176,20 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 | 数据目录的权限 | `sudo stat -c '%a %U %n' /home/tga/.tgagent/server /home/tga/.tgagent/server/models.json` | `700 tga`、`600 tga` |
 | 服务的环境变量里没有密钥 | `sudo cat /proc/$(systemctl show -p MainPID --value tga)/environ \| tr '\0' '\n'` | 只有 systemd 设的几个变量和 `XDG_RUNTIME_DIR`、`PWD` |
 | 备份的定时器 | `systemctl list-timers tga-backup` | 下一次在周一 0 点 |
-| 最近一次备份 | `sudo journalctl -u tga-backup -n 20` | 最后是"已上传 backup-……"；失败时写着原因 |
+| 最近一次备份 | `sudo journalctl -u tga-backup -n 20` | 最后是"已上传 backup-……"和"已上传工作文件夹"；失败时写着原因 |
 
 ## 7. 备份
 
-每周一服务器时间 0 点，服务器把数据目录加密后上传到你的 GitHub 私有仓库，每次一个 Release，旧的不删；服务器关机错过了，开机后补跑。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）"和"备份改为每周一次，旧备份不删"。
+每周一服务器时间 0 点，服务器把数据目录加密后上传到你的 GitHub 私有仓库，每次一个 Release，旧的不删；服务器关机错过了，开机后补跑。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）""备份改为每周一次，旧备份不删"和"备份分成两个包，工作文件夹单独打、有上限"。
 
-- 备份的：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、令牌和 workspace/。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，以及没写完的临时文件。
+- 一次备份是一个 Release，标签是 `backup-<UTC 时间>`，里面两个加密的包：
+  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md 和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，以及没写完的临时文件。
+  - `tga-workspace-<UTC 时间>.tar.age`：工作文件夹 workspace/。
+- 分成两个包、先传第一个，是为了工作文件夹的包传不成时不连累 tga.db。工作文件夹的包加密后超过 2000 MiB 就不传（GitHub 要求每个附件小于 2 GiB）：这一次的 Release 里只有第一个包，备份的服务显示失败，日志里写着原因。这时让 agent 清理工作文件夹，或者自己清理（9.4）；不清理的话，工作文件夹就一直不进备份。
 - 不备份容器本身：agent 在容器里装的软件、`/workspace` 以外的文件都不在备份里，重建容器以后要重新装。
-- 怎么做：`deploy/backup.sh` 以 tga 身份生成副本、打包，经管道用 age 加密（服务器上只有公钥），再用 gh 建一个 Release，标签是 `backup-<UTC 时间>`。
+- 怎么做：`deploy/backup.sh` 以 tga 身份生成 tga.db 的副本、打第一个包；以 root 打工作文件夹的包，因为里面可能有 tga 读不了的文件（比如 agent 解压出来的、归容器里别的用户的）。两个包都经管道用 age 加密（服务器上只有公钥），再用 gh 传到同一个 Release 里。
 - 删除会话不管备份：删掉的数据仍留在已有的备份里。
-- 备份失败时不提醒：偶尔看一眼 Releases 页面上最新一个的日期。
+- 备份失败时不提醒：偶尔看一眼 Releases 页面上最新一个的日期，和它是不是有两个附件。
 
 ### 7.1 准备（在你的电脑上，只做一次）
 
@@ -241,10 +244,10 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 
    ```bash
    sudo systemctl start tga-backup
-   sudo journalctl -u tga-backup -n 20   # 看到"已上传 backup-……"
+   sudo journalctl -u tga-backup -n 20   # 看到"已上传 backup-……"和"已上传工作文件夹"
    ```
 
-   私有仓库的 Releases 页面上会多一个 `backup-<UTC 时间>`。以后做大改动之前，也可以这样手动备份一次。
+   私有仓库的 Releases 页面上会多一个 `backup-<UTC 时间>`，里面两个附件。以后做大改动之前，也可以这样手动备份一次。
 
 换令牌：`sudoedit /etc/tga/backup.env` 改 `GH_TOKEN` 那一行，再手动备份一次确认。
 
@@ -252,14 +255,18 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 
 ### 8.1 看看备份里有什么
 
-在你的电脑上（PowerShell）：在私有仓库的 Releases 页面下载附件 `tga-backup-<时间>.tar.age`，解密、解开：
+在你的电脑上（PowerShell）：在私有仓库的 Releases 页面下载这次备份的两个附件，`tga-backup-<时间>.tar.age` 和 `tga-workspace-<时间>.tar.age`，解密、解开：
 
 ```powershell
-age -d -i $env:USERPROFILE\tga-backup-key.txt -o tga-backup.tar <下载的文件>
+age -d -i $env:USERPROFILE\tga-backup-key.txt -o tga-backup.tar <下载的 tga-backup-….tar.age>
+age -d -i $env:USERPROFILE\tga-backup-key.txt -o tga-workspace.tar <下载的 tga-workspace-….tar.age>
 tar -xf tga-backup.tar
+tar -xf tga-workspace.tar
 ```
 
 得到一个 `server/` 目录：TGA.md、models.json 和 workspace/ 里的文件可以直接看；tga.db 用 sqlite3 或 DB Browser for SQLite 打开。
+
+只有 `tga-backup-…` 一个附件的 Release 有两种，解开就分得出来：`server/` 里有 `workspace/` 的，是早先的备份，那时只打一个包；没有的，是那一次工作文件夹没备份成（第 7 节）。
 
 ### 8.2 把服务器还原成某一份备份
 
@@ -267,10 +274,10 @@ tar -xf tga-backup.tar
 
 工作文件夹不在数据目录所在的系统盘上，在磁盘映像里（9.1 第 3 步），所以分两处还原：数据目录还原到原处，备份里的 `workspace/` 搬进映像。
 
-1. 在你的电脑上：照 8.1 解密，得到 `tga-backup.tar`，传到服务器。
+1. 在你的电脑上：照 8.1 解密，得到 `tga-backup.tar` 和 `tga-workspace.tar`，传到服务器。
 
    ```powershell
-   scp tga-backup.tar tga:tga-backup.tar
+   scp tga-backup.tar tga-workspace.tar tga:
    ```
 
 2. 在服务器上：停掉后端和容器，卸下工作文件夹，把现在的数据目录和工作文件夹各自改名留着。
@@ -283,15 +290,20 @@ tar -xf tga-backup.tar
    sudo mv /var/lib/tga-sandbox/workspace /var/lib/tga-sandbox/workspace.before-restore
    ```
 
-3. 解开备份，把里面的工作文件夹搬进映像，原处留一个空目录给它挂，改好归属和权限。
+3. 解开两个包，把里面的工作文件夹搬进映像，原处留一个空目录给它挂，改好归属和权限。
 
    ```bash
    sudo tar -C /home/tga/.tgagent -xf ~/tga-backup.tar
+   sudo tar -C /home/tga/.tgagent -xf ~/tga-workspace.tar
    sudo mv /home/tga/.tgagent/server/workspace /var/lib/tga-sandbox/workspace
    sudo install -d -o tga -g tga -m 700 /home/tga/.tgagent/server/workspace
-   sudo chown -R tga:tga /home/tga/.tgagent/server /var/lib/tga-sandbox/workspace
+   sudo chown -R tga:tga /home/tga/.tgagent/server
+   sudo chown tga:tga /var/lib/tga-sandbox/workspace
    sudo chmod 700 /home/tga/.tgagent/server /var/lib/tga-sandbox/workspace
    ```
+
+   - 工作文件夹里的文件，归属照备份里记的还原，不统一改成 tga：容器里别的用户的文件还归那个用户。
+   - 这份备份只有一个包时（8.1 末尾）：早先的备份，跳过第二条 `tar`，其余照做；工作文件夹没备份成的那种，工作文件夹只能留着现在的，跳过第二条 `tar`，第三条改成 `sudo mv /var/lib/tga-sandbox/workspace.before-restore /var/lib/tga-sandbox/workspace`。
 
 4. 重新挂上，启动容器和后端。
 
@@ -306,7 +318,7 @@ tar -xf tga-backup.tar
 6. 确认没问题以后，删掉改名留着的两个旧目录和传上去的包：
 
    ```bash
-   sudo rm -rf /home/tga/.tgagent/server.before-restore /var/lib/tga-sandbox/workspace.before-restore ~/tga-backup.tar
+   sudo rm -rf /home/tga/.tgagent/server.before-restore /var/lib/tga-sandbox/workspace.before-restore ~/tga-backup.tar ~/tga-workspace.tar
    ```
 
 ## 9. 执行环境的容器

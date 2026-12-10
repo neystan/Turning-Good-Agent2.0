@@ -226,11 +226,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `sandbox/user-limits.conf`：加在 `user@<tga 的用户编号>.service` 上的补充配置（装在 `/etc/systemd/system/user@<编号>.service.d/`）。内存、CPU、进程数的上限和 `IPAddressDeny=` 的网段都在这里；另有一条 `RequiresMountsFor=`，让 tga 的用户级 systemd 等映像和工作文件夹挂上以后再启动。容器、容器的网络进程（slirp4netns）、`podman exec` 和它在容器里起的进程都在这个服务的 cgroup 里，所以一处就管住了。
 - `tga.service`：后端的 systemd 服务。以 tga 账户运行 `/opt/tgagent/src/main.ts serve --sandbox tga-sandbox`，开机自启，出错退出时 5 秒后重启。`ExecStart` 外面套了一层 `sh -c`，现算出 `XDG_RUNTIME_DIR=/run/user/<tga 的用户编号>`：rootless Podman 靠它找到运行状态和 tga 的用户级 systemd，systemd 不给系统服务设这个变量。不声明和容器的先后。带一组加固选项（SPEC 9.1）：不能提权，文件系统只读、只有数据目录可写，自己的 `/tmp` 和 `/dev`，碰不了内核参数、模块、日志、cgroup、时钟和主机名。
   - 给它加选项前要先想清楚一件事：后端用 `podman exec` 起的进程（守护进程和它在容器里执行的命令）是后端的子孙进程，`NoNewPrivileges`、系统调用过滤（seccomp）和 `oom_score_adj` 都会被它们继承；挂载命名空间的限制、cgroup 上的限制和权能上限不会（进程进了容器的命名空间和 cgroup，权能在进入用户命名空间时重置）。所以新加的选项要在容器里实测有没有连带的影响，办法见下面"在 WSL2 里验证"。
-- `backup.sh`：备份脚本，由 `tga-backup.service` 以 root 运行。读 `/etc/tga/backup.env`（要归 root、权限 600），以 tga 身份用 `VACUUM INTO` 生成 tga.db 的副本、打包，经管道用 age 加密，再用 gh 建一个 Release。配置里的变量不导出，令牌只交给 gh，以 tga 身份运行的命令继承不到。
+- `backup.sh`：备份脚本，由 `tga-backup.service` 以 root 运行。读 `/etc/tga/backup.env`（要归 root、权限 600），一次备份是一个 Release，里面两个包，都经管道用 age 加密：先以 tga 身份用 `VACUUM INTO` 生成 tga.db 的副本，和数据目录里工作文件夹以外的文件打成第一个包，用 gh 建 Release 传上去；再以 root 把工作文件夹打成第二个包（里面可能有 tga 读不了的文件），边打边量，超过 2000 MiB 就不传、以失败结束，否则传到同一个 Release。工作文件夹的包传不成，不连累第一个包。配置里的变量不导出，令牌只交给 gh，以 tga 身份运行的命令继承不到。
 - `tga-backup.service`、`tga-backup.timer`：每周一 0 点备份一次，关机错过了开机补跑。服务设了 `PrivateTmp`，临时文件后端看不到；设了 `HOME=/root`：systemd 不给 root 的服务设 `HOME`，gh 要用它找配置目录。
 - `README.md`：服务器的准备、安装、更新、连接、查看和修改、常用检查、备份、恢复，以及执行环境的容器（安装、进容器看看、重建、映像写满、映像没挂上）。
 
-改了 `backup.sh` 或这两个 systemd 文件，在 WSL2 里验证：建 tga 账户、数据目录、`/etc/tga/backup.env` 和 `/opt/tgagent`，换上一个记下参数、把附件复制出来的假 gh，经 systemd 跑一次，再解密检查包里的内容；另用 shellcheck 检查脚本。`PrivateTmp` 同时管 `/tmp` 和 `/var/tmp`，假 gh 要把东西复制到别处。
+改了 `backup.sh` 或这两个 systemd 文件，在 WSL2 里验证：建 tga 账户、数据目录、`/etc/tga/backup.env` 和 `/opt/tgagent`，换上一个记下参数、把附件复制出来的假 gh，经 systemd 跑一次，再解密检查两个包里的内容；另用 shellcheck 检查脚本。工作文件夹里放一个归别的用户编号、权限 0700 的目录（容器里解开带归属的压缩包以后的样子），看它进了第二个包；再放一个 3 GiB 的稀疏文件（`truncate -s 3G`，不占盘），看超过上限时只传了第一个包、服务显示失败。恢复的步骤照部署说明 8.2 走：没有磁盘映像时，工作文件夹用 `mount --bind` 挂到数据目录里。`PrivateTmp` 同时管 `/tmp` 和 `/var/tmp`，假 gh 要把东西复制到别处。
 
 改了 `sandbox/` 下的文件、`tga.service`，或者部署说明里和容器有关的步骤，也在 WSL2 里验证：照 `deploy/README.md` 第 2 节和 9.1 从头装一遍（代码用工作区的副本，models.json 用虚构的），再试更新、重建、写满映像、恢复和重启。几件只有 WSL2 才要注意的事：
 
