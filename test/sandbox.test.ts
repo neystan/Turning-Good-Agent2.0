@@ -38,15 +38,23 @@ function callTools(...calls: [name: string, args: Parameters<typeof fauxToolCall
 
 let nextRequest = 0;
 
-/** 在根对话里发一条消息，等到对话空闲、最后一条回答是 final。 */
-async function ask(client: TestClient, text: string, final: string): Promise<void> {
+/** 在一个对话（默认根对话）里发一条消息，等到对话空闲、最后一条回答是 final。 */
+async function ask(client: TestClient, text: string, final: string, conversationId = 1): Promise<void> {
 	nextRequest++;
-	okValue(await client.request({ type: "submit", conversationId: 1, requestId: `r-${nextRequest}`, text }));
+	okValue(await client.request({ type: "submit", conversationId, requestId: `r-${nextRequest}`, text }));
 	await client.waitFor(() => {
-		const view = client.views.get(1);
+		const view = client.views.get(conversationId);
 		return isIdle(view) && answers(view).at(-1)?.text === final ? true : undefined;
 	}, 20_000);
 }
+
+/**
+ * 等容器里的浏览器进程都退出（最多约 10 秒），再打印还剩几个。[r] 让 pgrep 匹配不到这条命令自己。
+ * 浏览器都装在 /root/.agent-browser/browsers/ 下，Chrome 和它的崩溃报告进程都算。
+ */
+const COUNT_BROWSERS =
+	"for i in $(seq 40); do pgrep -f 'agent-browse[r]/browsers' > /dev/null || break; sleep 0.25; done; " +
+	"echo \"浏览器进程：$(pgrep -c -f 'agent-browse[r]/browsers')\"";
 
 /** 在这次请求的消息里找 pattern 的第一个捕获组；找不到时抛错。用来让假模型接着用上一个工具结果里的路径。 */
 function found(messages: readonly Message[], pattern: RegExp): string {
@@ -157,6 +165,42 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 		const expected = sandboxEnvironmentText({ workspace: "/workspace/1", timeZone: systemZone });
 		expect(section).toBe(`<environment>\n${expected}\n</environment>`);
 	}, 60_000);
+
+	it("每个对话用自己的浏览器：两个对话各开一个网页，取标题各是各的；都关掉以后没有留下浏览器", async () => {
+		const { faux, connect } = await startTestServer({ sandbox: sandbox.name });
+		/** 标题是 title 的本地网页（data: 网址），不用联网。 */
+		const page = (title: string) => `'data:text/html,<title>${title}</title>'`;
+		faux.setResponses([
+			callTools(["bash", { command: `agent-browser open ${page("alpha")}` }]),
+			fauxAssistantMessage("甲开好了"),
+			callTools(["bash", { command: `agent-browser open ${page("beta")}` }]),
+			fauxAssistantMessage("乙开好了"),
+			callTools(["bash", { command: "agent-browser get title && agent-browser close" }]),
+			fauxAssistantMessage("甲看完了"),
+			callTools(["bash", { command: `agent-browser get title && agent-browser close && ${COUNT_BROWSERS}` }]),
+			fauxAssistantMessage("乙看完了"),
+		]);
+		const client = await connect();
+		const second = okValue<{ conversationId: number }>(
+			await client.request({ type: "create", modelFrom: 1 }),
+		).conversationId;
+		okValue(await client.request({ type: "watch", conversationId: 1 }));
+		okValue(await client.request({ type: "watch", conversationId: second }));
+		await ask(client, "打开甲", "甲开好了");
+		await ask(client, "打开乙", "乙开好了", second);
+		await ask(client, "看甲的标题", "甲看完了");
+		await ask(client, "看乙的标题", "乙看完了", second);
+
+		const [openedA, titleA] = toolResults(client.views.get(1));
+		const [openedB, titleB] = toolResults(client.views.get(second));
+		for (const result of [openedA, titleA, openedB, titleB]) {
+			expect(result).toMatchObject({ name: "bash", isError: false });
+		}
+		// 第二个对话打开乙以后，第一个对话的浏览器里还是甲：两个对话不共用浏览器。
+		expect(titleA!.text).toMatch(/^alpha\n/);
+		expect(titleB!.text).toMatch(/^beta\n/);
+		expect(titleB!.text).toContain("浏览器进程：0");
+	}, 120_000);
 
 	it("web_fetch 存的全文和 bash 超长输出的完整文件，都能用 read 接着读", async () => {
 		const site = await startFakeSite();

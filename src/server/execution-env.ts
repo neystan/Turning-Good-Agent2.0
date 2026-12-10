@@ -45,6 +45,12 @@ const SANDBOX_DAEMON = "/opt/pi-env/pi-env";
 /** 容器里放各个对话工作文件夹的目录：创建容器时挂进去的。 */
 const SANDBOX_WORKSPACE = "/workspace";
 
+/**
+ * agent-browser 认的会话名变量（B-4）。执行命令时带上这个对话的会话名，同一个对话的命令用同一个浏览器，
+ * 不同对话的互不干扰。由执行环境加，不靠模型每次写 --session：每条 bash 是新的 shell，模型设的变量留不到下一条。
+ */
+const BROWSER_SESSION = "AGENT_BROWSER_SESSION";
+
 /** 对话的工作文件夹：<数据目录>/workspace/<对话编号>。每次按编号算出来，不存进 tga.db。 */
 export function workspaceDir(dataDir: string, conversationId: ConversationId): string {
 	return join(dataDir, "workspace", String(conversationId));
@@ -137,21 +143,27 @@ export type Place =
 
 /**
  * 一个对话的执行环境：pi-env 的 RemoteExecutionEnv，当前目录（cwd）是这个对话的工作文件夹（执行环境里的路径）。
- * 另外带着它在哪里（place），片段 environment 不用访问守护进程就能取到要写的东西。
+ * 另外带着它在哪里（place），片段 environment 不用访问守护进程就能取到要写的东西；
+ * 以及这个对话的浏览器会话名（browserSession），执行命令时带上。
  */
 export class WorkspaceEnv extends RemoteExecutionEnv {
 	readonly place: Place;
+	/** 这个对话的浏览器会话名 tga-<对话编号>，执行命令时作为 AGENT_BROWSER_SESSION 传进去。 */
+	readonly browserSession: string;
 
-	constructor(options: RemoteExecutionEnvOptions, place: Place) {
+	constructor(options: RemoteExecutionEnvOptions, place: Place, conversationId: ConversationId) {
 		super(options);
 		this.place = place;
+		this.browserSession = `tga-${conversationId}`;
 	}
 
 	/**
-	 * 执行命令。和 pi-env 默认的做法有两处不同：
+	 * 执行命令。和 pi-env 默认的做法有三处不同：
 	 * - 先确保工作文件夹存在：工作目录不存在时守护进程拒绝执行。连不上守护进程时，这一步就出错。
-	 * - 本机模式下不继承守护进程的环境变量（和后端的一样），改传过滤后的副本，再加上调用方自己传的变量；
-	 *   调用方本来就不继承时原样交给父类。容器里的守护进程只有容器自己的环境变量，没有后端的，照常继承。
+	 * - 带上 AGENT_BROWSER_SESSION=<这个对话的会话名>；调用方自己传了同名的变量时以调用方的为准。
+	 * - 本机模式下不继承守护进程的环境变量（和后端的一样），改传过滤后的副本，再加上前一条的变量；
+	 *   调用方本来就不继承时不加副本。容器里的守护进程只有容器自己的环境变量，没有后端的，照常继承，
+	 *   前一条的变量叠加在上面（pi-env 默认先继承守护进程的环境，再叠加调用方给的）。
 	 */
 	override async exec(
 		command: string | readonly string[],
@@ -162,9 +174,15 @@ export class WorkspaceEnv extends RemoteExecutionEnv {
 		if (!made.ok) {
 			return err(new ExecutionError(made.error.code === "aborted" ? "aborted" : "unknown", made.error.message));
 		}
-		if (this.place.kind === "sandbox" || options?.inheritEnv === false) return super.exec(command, options, context);
-		const env = { ...filterEnv(process.env), ...options?.env };
-		return super.exec(command, { ...options, env, inheritEnv: false }, context);
+		const env = { [BROWSER_SESSION]: this.browserSession, ...options?.env };
+		if (this.place.kind === "sandbox" || options?.inheritEnv === false) {
+			return super.exec(command, { ...options, env }, context);
+		}
+		return super.exec(
+			command,
+			{ ...options, env: { ...filterEnv(process.env), ...env }, inheritEnv: false },
+			context,
+		);
 	}
 }
 
@@ -202,7 +220,11 @@ export function openExecution(options: ExecutionOptions): Execution {
 		const place: Place = { kind: "local", platform: process.platform, dataDir };
 		return {
 			env: ({ conversationId }) =>
-				new WorkspaceEnv({ connection, id: "tga-local", cwd: workspaceDir(dataDir, conversationId) }, place),
+				new WorkspaceEnv(
+					{ connection, id: "tga-local", cwd: workspaceDir(dataDir, conversationId) },
+					place,
+					conversationId,
+				),
 			close: () => connection.close(),
 		};
 	}
@@ -216,6 +238,7 @@ export function openExecution(options: ExecutionOptions): Execution {
 			new WorkspaceEnv(
 				{ connection, id: `tga-sandbox:${sandbox}`, cwd: `${SANDBOX_WORKSPACE}/${conversationId}` },
 				{ kind: "sandbox" },
+				conversationId,
 			),
 		close: () => connection.close(),
 	};

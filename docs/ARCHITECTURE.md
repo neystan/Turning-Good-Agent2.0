@@ -110,8 +110,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - `env()` 是交给 Harness 的 `env` 函数：只新建一个 `WorkspaceEnv`，不做任何读写。
     - `close()` 断开连接。
   - `WorkspaceEnv` 是 pi-env 的 `RemoteExecutionEnv` 的子类，当前目录是对话的工作文件夹。
-    - 带着 `place`（执行环境在哪里），片段 `environment` 按它写。
-    - 只覆写 `exec()`：先让守护进程递归建好工作文件夹（工作目录不存在时守护进程拒绝执行）。本机模式下再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上调用方传的变量，用 `inheritEnv: false` 交给父类；调用方本来就不继承时原样交给父类。本机的守护进程带着后端的全部环境变量，所以不能让命令继承它；容器里的守护进程只有容器自己的，照常继承。
+    - 带着 `place`（执行环境在哪里），片段 `environment` 按它写；带着 `browserSession`（`tga-<对话编号>`），执行命令时用。
+    - 只覆写 `exec()`：
+      - 先让守护进程递归建好工作文件夹（工作目录不存在时守护进程拒绝执行）。
+      - 给命令加上 `AGENT_BROWSER_SESSION=<browserSession>`，调用方自己传了同名的变量时以调用方的为准。agent-browser 按它分会话，所以每个对话用自己的浏览器（B-4）。由执行环境加而不靠模型写 `--session`：每条 bash 是新的 shell，模型设的变量留不到下一条。
+      - 本机模式下再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上前一条的变量和调用方传的，用 `inheritEnv: false` 交给父类；调用方本来就不继承时不加副本。本机的守护进程带着后端的全部环境变量，所以不能让命令继承它；容器里的守护进程只有容器自己的，照常继承，前一条的变量叠加在上面。
   - `EnvConnection` 是 pi-env 的 `Connection` 的子类，只改出错说明：`info()`、`session()`、`request()` 抛出连接类的失败（`isConnectionLost()`）时，换成"执行环境不可用：<原因>"。执行环境的每个操作都经过这三个方法，所以读、写、编辑、bash 的说明一起变。`lostReason()` 从 pi-env 的说明里取出一行原因，导出给测试用；它认 pi-env 1.5.0 在启动命令的输出前面加的那一行 `remote stderr:`。
   - `logOutput()` 把 pi-env 交出的诊断输出逐行写进后端日志：去掉控制序列和控制字符，开头加"执行环境："，截到 200 个字符。
 - `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web)` 生成。建扩展时（后端启动时）读一次系统时区，片段和时间标记都用它。
@@ -220,7 +223,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 这些文件不是 TypeScript，不在 npm 脚本的检查范围里。怎么装、怎么用见 `deploy/README.md`，行为见 SPEC 第 9 节。
 
-- `sandbox/Containerfile`：执行环境的镜像 `tga-sandbox`。Ubuntu 24.04，预装常用的命令行工具、Python 和 Node；守护进程不在镜像里。
+- `sandbox/Containerfile`：执行环境的镜像 `tga-sandbox`。Ubuntu 24.04，预装常用的命令行工具、Python 和 Node，以及浏览器 agent-browser（固定 0.45.0，连同它下载的 Chrome、系统库和中文字体，约 1.4 GB）；镜像里设了两个 agent-browser 的变量：关掉"Chrome 是否过时"的检查，浏览器闲置 10 分钟退出。守护进程不在镜像里。
 - `sandbox/create.sh <容器名> <工作文件夹>`：用这个镜像创建容器，只创建、不启动。部署和测试共用。工作文件夹挂成容器里的 `/workspace`；守护进程从脚本所在仓库的 `node_modules` 里按架构选出来，只读挂到 `/opt/pi-env`，版本总和后端装的 pi-env 一致；网络用 slirp4netns；容器的命令是 `sleep infinity`，等后端用 `podman exec` 来启动守护进程。不映射端口，不加权限，不传环境变量。服务器上给它的工作文件夹是磁盘映像里的 `/var/lib/tga-sandbox/workspace`，不是数据目录里的那个挂载点：映像没挂上时路径不存在，容器启动失败，不会写到系统盘上。
 - `sandbox/tga-sandbox.service`：容器的服务，是 tga 账户的用户级服务（装在 `/etc/systemd/user/`，只给 tga 启用）。`podman start --attach` 启动、`podman stop` 停止同一个容器，退出了 5 秒后重启。启动前检查 `server/workspace` 是挂载点。不做成系统服务的原因：后端在 `tga.service` 里，`podman exec` 要把进程放进容器的 cgroup，两个系统服务之间内核不允许；都在 tga 的用户级 systemd 名下就可以（DECISIONS 2026-12-09"原型以后的调整"）。
 - `sandbox/user-limits.conf`：加在 `user@<tga 的用户编号>.service` 上的补充配置（装在 `/etc/systemd/system/user@<编号>.service.d/`）。内存、CPU、进程数的上限和 `IPAddressDeny=` 的网段都在这里；另有一条 `RequiresMountsFor=`，让 tga 的用户级 systemd 等映像和工作文件夹挂上以后再启动。容器、容器的网络进程（slirp4netns）、`podman exec` 和它在容器里起的进程都在这个服务的 cgroup 里，所以一处就管住了。
@@ -387,6 +390,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 隔离：往后端的数据目录里放一个带虚构密钥的 models.json，给后端进程设一个带随机值的环境变量，让假模型用 read 和 bash 去读它们、列进程、列环境变量，结果里都没有这些内容；对照是进程列表里有守护进程。
     - 接着读：假模型的回答写成函数，从上一个工具结果里取出全文文件名、完整输出的路径，再用 read 去读。
     - 容器停掉再启动：先执行一条命令让守护进程连上，再 `podman stop`，这时工具出错、web_search 照常、日志里有 Podman 的报错；`podman start` 以后下一条命令成功。
+    - 浏览器不共用：新建第二个对话，两个对话的假模型先后用 agent-browser 打开标题不同的 `data:` 网页（不联网），再各取标题、关掉；最后等浏览器进程退出，数还剩几个（`pgrep` 的模式写成 `agent-browse[r]/browsers`，免得匹配到这条命令自己）。镜像里要有浏览器，所以 CI 每次构建镜像时都下载一次 Chrome。
+  - 浏览器的会话名：`execution-env.test.ts` 在本机模式下让命令把看到的 `AGENT_BROWSER_SESSION` 写进文件，各平台都跑：两个对话各是 `tga-<编号>`，调用方自己传的同名变量优先。
   - 环境变量：测试进程里临时设几个虚构的变量，bash 用内置的 `export -p` 列出变量。不用 `env`：PATH 里可能有同名的脚本挡住它（比如 uv 放在 `~/.local/bin` 里的 env）。
   - 执行顺序：同一轮里先让 bash 慢慢写文件（`sleep 1`）、再读它，同时执行的话读会找不到文件。先写再用 bash 读测不出来：写文件比启动 bash 快得多。另外检查装好以后各工具的顺序、`executionMode` 和 `replay`：后端重启后重新执行由 pi-durable 负责，测试只检查网页工具声明了可以重跑，不真的在调用中途重启后端。
   - 超时和中止：命令过 2 秒会写一个标记文件；超时（1 秒）或中止以后再等 2.5 秒，标记文件没有出现，说明命令被结束了，不只是回答停了。中止前先等输出里出现 started，确保命令真的在运行。

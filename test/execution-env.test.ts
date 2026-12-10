@@ -145,6 +145,22 @@ describe("本机的执行环境", () => {
 		expect(existsSync(join(dataDir, "workspace", "3", "made.txt"))).toBe(true);
 	}, 20_000);
 
+	it("执行命令时带上这个对话的浏览器会话名 tga-<编号>；调用方自己传了同名的变量时以调用方的为准", async () => {
+		const { execution, dataDir } = await openTestExecution();
+		/** 在这个对话的工作文件夹里把命令看到的 AGENT_BROWSER_SESSION 写进 session.txt，再读出来。 */
+		const seen = async (id: number, env?: Record<string, string>): Promise<string> => {
+			const result = await execution
+				.env({ conversationId: conversation(id) })
+				.exec('printf %s "$AGENT_BROWSER_SESSION" > session.txt', env && { env }, BACKGROUND_CONTEXT);
+			expect(result).toMatchObject({ ok: true, value: { exitCode: 0 } });
+			return readFile(join(dataDir, "workspace", String(id), "session.txt"), "utf8");
+		};
+		expect(execution.env({ conversationId: conversation(3) }).browserSession).toBe("tga-3");
+		expect(await seen(3)).toBe("tga-3");
+		expect(await seen(41)).toBe("tga-41");
+		expect(await seen(3, { AGENT_BROWSER_SESSION: "caller-own" })).toBe("caller-own");
+	}, 20_000);
+
 	it("守护进程被结束后，之后的调用自动重新启动它", async () => {
 		const { execution } = await openTestExecution();
 		const env = execution.env({ conversationId: conversation(1) });

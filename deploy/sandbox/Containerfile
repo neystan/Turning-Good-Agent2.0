@@ -12,9 +12,22 @@ ENV LANG=C.UTF-8 \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PIP_ROOT_USER_ACTION=ignore
 
-# 不装 ping：容器没有发原始数据包的权限，用不了。不装浏览器：留给 B-4。
+# 不装 ping：容器没有发原始数据包的权限，用不了。
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates curl wget git jq unzip zip xz-utils file less nano procps iproute2 dnsutils \
       python3 python3-pip python3-venv nodejs npm ripgrep sqlite3 tzdata \
  && rm -rf /var/lib/apt/lists/*
+
+# 浏览器（B-4）：agent-browser，agent 经 bash 调用。版本固定，不更新。
+# install --with-deps 下载构建这一刻最新的 Chrome for Testing（约 200 MB），并用 apt 装它要的系统库和中文字体。
+# npm 提示它要 Node 22，这里是 Ubuntu 的 Node 18：npm 装的只是启动脚本，干活的是原生程序，实测正常。
+RUN npm install -g agent-browser@0.45.0 \
+ && agent-browser install --with-deps \
+ && rm -rf /var/lib/apt/lists/*
+
+# AGENT_BROWSER_NO_VERSION_CHECK：不检查 Chrome 是否过时。我们不更新浏览器，开着的话每条命令都带一句过时警告。
+# AGENT_BROWSER_IDLE_TIMEOUT_MS：浏览器闲置 10 分钟就退出（默认 1 小时），忘了关的少占内存。
+# 放在安装那一层后面，改它们不用重新下载 Chrome。每个对话用哪个浏览器由后端给每条命令加的 AGENT_BROWSER_SESSION 决定。
+ENV AGENT_BROWSER_NO_VERSION_CHECK=1 \
+    AGENT_BROWSER_IDLE_TIMEOUT_MS=600000

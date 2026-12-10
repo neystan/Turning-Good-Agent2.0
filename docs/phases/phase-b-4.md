@@ -1,6 +1,6 @@
 # 阶段 B-4：浏览器（不登录）
 
-状态：进行中，第 1 步已完成（2026-12-10）。讨论和决定见 DECISIONS 2026-12-10"浏览器（B-4）：容器里装 agent-browser，不做登录，确认推后"，调研见 [research/agent-browser.md](../research/agent-browser.md)。
+状态：进行中，第 1、2 步已完成（2026-12-10）。讨论和决定见 DECISIONS 2026-12-10"浏览器（B-4）：容器里装 agent-browser，不做登录，确认推后"，调研见 [research/agent-browser.md](../research/agent-browser.md)。
 
 ## 1. 目标
 
@@ -158,7 +158,7 @@ ENV AGENT_BROWSER_NO_VERSION_CHECK=1 \
 | 步 | 内容 | 验证 | 这一步完成的标准 |
 |---|---|---|---|
 | 1（已完成） | 核实（WSL2 的临时容器，不改仓库）：`AGENT_BROWSER_SESSION` 生效，两个会话是两个浏览器；浏览器不关时会不会自己退出、多久；Chrome 的版本是不是固定；agent-browser 有没有往外发使用统计（有就在镜像里关掉）；用改过的 Containerfile 构建镜像，记大小和时间 | 逐项实测 | 每项有结论，回填本文；和第 6 节不一样的地方先问开发者。结果见 9.1 |
-| 2 | 镜像、执行环境的变量、系统提示、测试；规格和架构说明 | 第 10 节第 1 至 3、6 条 | Windows、WSL2、GitHub Actions 上测试都通过 |
+| 2（已完成） | 镜像、执行环境的变量、系统提示、测试；规格和架构说明 | 第 10 节第 1 至 3、6 条 | Windows、WSL2、GitHub Actions 上测试都通过。结果：WSL2 上全部通过（含新加的两条）。Windows 上新加和改过的测试都通过；"后端被强行结束后，正在执行的命令也被结束"一条失败，撤下这一步的改动也一样，原因是 Git 的 `bin\bash.exe` 只是启动器，登记在 STATUS 等开发者决定。GitHub Actions 等推送后看 |
 | 3 | 部署：服务器上更新代码、重建镜像和容器、重启后端 | 第 10 节第 4、5 条 | 服务器上的两条都符合 |
 | 4 | 收尾：改错检查；STATUS；本文移到 `docs/phases/done/` | 第 10 节全部 | 全部满足 |
 
