@@ -45,6 +45,7 @@ B-3（敏感操作确认）不单独做，也不在 B-4 里做，推后到 agent
 - [cloud-architecture.md](./research/cloud-architecture.md)：Router 与 worker 上云后的部署、通信和传输层。
 - [agent-cloud-computer.md](./research/agent-cloud-computer.md)：个人 agent 和 agent 平台怎么给 agent 配云电脑（隔离、保留和重建、密钥、网络），B-2 前调研（2026-12-09）。
 - [agent-browser.md](./research/agent-browser.md)：agent 怎么操作浏览器、浏览器在哪运行、怎么查看和接管、登录、对外操作走接口还是浏览器、确认怎么做，B-4 前调研（2026-12-10）。
+- [agent-memory.md](./research/agent-memory.md)：agent 的长期记忆分几层、谁来记、怎么存和检索、怎么进上下文、记什么来源、怎么防投毒、怎么连同派生的内容一起删，B-5 前调研（2026-12-10）。
 
 这些文档里引用的旧决策和 STATUS 编号（如"DECISIONS 2026-10-31""STATUS 待决 5"）已经失效，原文见 git 历史。
 
