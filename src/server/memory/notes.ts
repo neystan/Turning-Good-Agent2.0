@@ -348,36 +348,49 @@ export class NoteFiles {
 	}
 
 	/**
-	 * 让内存里的 scopes 和磁盘一致：大小和修改时间没变的跳过；变了的（包括新出现的、被删掉的）重新读、解析。
+	 * 让内存里的笔记文件和磁盘一致，返回这次重新读过的范围。先比 scopes 里各文件的大小和修改时间；有变了的
+	 * （包括新出现的、被删掉的），再把其他笔记文件也比一遍，变了的放进同一轮：开发者手工把一条笔记从一个文件
+	 * 挪到另一个文件时，两个文件要一起重新读，不然挪过去的那条会和旧内容里的自己撞上编号，被当成复制的。
+	 * 这一轮的文件按 byScope() 的顺序解析，它们旧内容里的编号不算占用；真复制的，排在前面的文件保留编号。
 	 * 读不了的（不是合法的 UTF-8、没有权限等）记一行日志，记下原因，state() 给不出它的样子。
 	 */
-	async refresh(scopes: readonly NoteScope[]): Promise<void> {
+	async refresh(scopes: readonly NoteScope[]): Promise<NoteScope[]> {
+		const changed = await this.#changed(scopes);
+		if (changed.length === 0) return [];
+		const asked = new Set(scopes.map(scopeKey));
+		changed.push(...(await this.#changed((await this.scopes()).filter((scope) => !asked.has(scopeKey(scope))))));
+		changed.sort((a, b) => byScope(a.scope, b.scope));
+		for (const { scope } of changed) this.#cache.delete(scopeKey(scope));
+		for (const { scope, stamp } of changed) this.#cache.set(scopeKey(scope), await this.#read(scope, stamp));
+		return changed.map(({ scope }) => scope);
+	}
+
+	/** scopes 里大小和修改时间和内存里记的不一样的（包括还没读过的），连同刚看到的大小和修改时间。 */
+	async #changed(scopes: readonly NoteScope[]): Promise<{ scope: NoteScope; stamp: string | undefined }[]> {
+		const changed: { scope: NoteScope; stamp: string | undefined }[] = [];
 		for (const scope of scopes) {
-			const key = scopeKey(scope);
-			const path = this.path(scope);
-			const stamp = await fileStamp(path);
-			const cached = this.#cache.get(key);
-			if (cached !== undefined && cached.stamp === stamp) continue;
-			if (stamp === undefined) {
-				this.#cache.set(key, { stamp });
-				continue;
-			}
-			let raw: string | undefined;
-			try {
-				raw = await readRawText(path);
-			} catch (error) {
-				this.#cache.set(key, { stamp, error: errorCode(error) });
-				this.#log(`读不了笔记文件 ${path}（${errorCode(error)}），先不用它的笔记`);
-				continue;
-			}
-			// 刚 stat 完文件就被删掉了：按不存在处理，下次再看。
-			if (raw === undefined) {
-				this.#cache.set(key, { stamp: undefined });
-				continue;
-			}
-			const file = parseNoteFile(normalizeText(raw), scope, this.#takenExcept(key));
-			this.#cache.set(key, { stamp, file, raw });
+			const stamp = await fileStamp(this.path(scope));
+			const cached = this.#cache.get(scopeKey(scope));
+			if (cached === undefined || cached.stamp !== stamp) changed.push({ scope, stamp });
 		}
+		return changed;
+	}
+
+	/** 读一个范围的文件、解析成内存里的样子；stamp 是刚看到的大小和修改时间。读不了时记一行日志、记下原因。 */
+	async #read(scope: NoteScope, stamp: string | undefined): Promise<Cached> {
+		if (stamp === undefined) return { stamp };
+		const path = this.path(scope);
+		let raw: string | undefined;
+		try {
+			raw = await readRawText(path);
+		} catch (error) {
+			this.#log(`读不了笔记文件 ${path}（${errorCode(error)}），先不用它的笔记`);
+			return { stamp, error: errorCode(error) };
+		}
+		// 刚看完文件就被删掉了：按不存在处理，下次再看。
+		if (raw === undefined) return { stamp: undefined };
+		const file = parseNoteFile(normalizeText(raw), scope, this.#takenExcept(scopeKey(scope)));
+		return { stamp, file, raw };
 	}
 
 	/**

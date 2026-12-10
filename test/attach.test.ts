@@ -93,6 +93,63 @@ describe("自动附上", () => {
 		expect(text).not.toContain("卡罗拉");
 	});
 
+	it("手工把一条笔记从对话的文件挪到全局：编号和来源不变，附上记录里不清掉", async () => {
+		const dataDir = await tempDataDir();
+		const { server, faux } = await start(dataDir);
+		const root = server.root;
+		faux.setResponses([
+			calls(["note", { action: "add", scope: "conversation", content: "车险报价：B 公司 3900 元" }]),
+			fauxAssistantMessage("记下了"),
+			fauxAssistantMessage("好的"),
+		]);
+		await ask(root, "记一下车险报价");
+		await ask(root, "车险报价是多少");
+		const id = (await results(root))[0]?.details?.id as string;
+		const records = join(dataDir, "memory", "attached", `${root.id}.jsonl`);
+		expect(await readFile(records, "utf8")).toContain(id);
+
+		// 把那条的两行从对话的文件剪下来，加到 global.md 里。
+		const own = join(dataDir, "memory", "conversations", `${root.id}.md`);
+		const lines = (await readFile(own, "utf8")).split("\n");
+		await writeFile(own, [...lines.slice(0, 2), ""].join("\n"));
+		await writeFile(join(dataDir, "memory", "global.md"), ["# 全局笔记", "", ...lines.slice(2, 4), ""].join("\n"));
+		faux.setResponses([
+			calls(["recall", { action: "search_notes", query: "车险 报价" }]),
+			fauxAssistantMessage("查完了"),
+		]);
+		await ask(root, "查一下");
+		expect((await results(root)).at(-1)?.text).toContain(`（${id}，全局，记于 `);
+		expect(await readFile(records, "utf8")).toContain(id);
+	});
+
+	it("从别的对话的文件挪到全局，下一次请求在另一个对话里（只看全局和这个对话的文件）：一样不算删掉", async () => {
+		const dataDir = await tempDataDir();
+		const { server, faux } = await start(dataDir);
+		const other = await newConversation(server);
+		faux.setResponses([
+			calls(["note", { action: "add", scope: "conversation", content: "车险报价：B 公司 3900 元" }]),
+			fauxAssistantMessage("记下了"),
+			fauxAssistantMessage("好的"),
+		]);
+		await ask(other, "记一下车险报价");
+		await ask(other, "车险报价是多少");
+		const id = (await results(other))[0]?.details?.id as string;
+		const records = join(dataDir, "memory", "attached", `${other.id}.jsonl`);
+		expect(await readFile(records, "utf8")).toContain(id);
+
+		const own = join(dataDir, "memory", "conversations", `${other.id}.md`);
+		const lines = (await readFile(own, "utf8")).split("\n");
+		await writeFile(own, [...lines.slice(0, 2), ""].join("\n"));
+		await writeFile(join(dataDir, "memory", "global.md"), ["# 全局笔记", "", ...lines.slice(2, 4), ""].join("\n"));
+		const requests: (readonly Message[])[] = [];
+		faux.setResponses([recorded(requests, fauxAssistantMessage("好的"))]);
+		await ask(server.root, "车险报价");
+		expect(attachedLines(userTexts(requests[0] ?? [])[0] ?? "")).toEqual([
+			expect.stringContaining(`（${id}，全局，记于 `),
+		]);
+		expect(await readFile(records, "utf8")).toContain(id);
+	});
+
 	it("附上记录的文件末尾没有换行（上次写到一半）：新的记录另起一行，半截的那行跳过、记一行日志", async () => {
 		const dataDir = await tempDataDir();
 		const { server, faux, logs } = await start(dataDir);

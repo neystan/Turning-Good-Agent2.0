@@ -156,7 +156,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `notes.ts`：笔记文件的格式，不碰索引、不排队。
   - 纯函数：`parseNoteFile()` 把一个文件解析成按行的几段（认不出的行原样留着；笔记记下原来的行，没改过的照抄回去），`formatNoteFile()` 写回；`withNote()`、`replacingNote()`、`withoutNote()` 加、换、删一条；`noteMeta()`、`noteLine()` 是括号里的说明和给模型看的一行，`scopeLabel()` 是范围的说法；`minuteText()` 写来源里的时间；`normalizeContent()`、`charCount()` 整理和数内容。
   - 编号：来源行开头的编号；没有来源行（手写的）、来源行改坏了、编号和别的文件重了的，用 `handwrittenId()` 按内容算。解析时传入别的文件已占用的编号（`taken`），所以解析的先后（`byScope()`：global 在前，对话按编号从小到大）决定重复的编号归谁。
-  - `NoteFiles`：内存里的笔记文件。`refresh(scopes)` 比较文件的大小和修改时间（`fileStamp()`，纳秒），变了的重新读、解析；读不了的记一行日志、记下原因。`state()` 给出一个范围现在的大小、修改时间和笔记，读不了的给不出，调用方就不动它的索引。`file()` 在读不了时抛错，免得在读不了的文件上改写；`find()` 按编号在所有文件里找；`write()` 恢复 BOM 和换行，经 `writeAtomically()` 写入，第一次写时建目录（0o700）。
+  - `NoteFiles`：内存里的笔记文件。`refresh(scopes)` 比较文件的大小和修改时间（`fileStamp()`，纳秒）；有变了的，再把其他笔记文件也比一遍，变了的放进同一轮，按 `byScope()` 的顺序重新读、解析，这一轮的文件旧内容里的编号不算占用（手工把一条笔记剪到另一个文件时，不会和旧内容里的自己撞上编号），返回重新读过的范围；读不了的记一行日志、记下原因。`state()` 给出一个范围现在的大小、修改时间和笔记，读不了的给不出，调用方就不动它的索引。`file()` 在读不了时抛错，免得在读不了的文件上改写；`find()` 按编号在所有文件里找；`write()` 恢复 BOM 和换行，经 `writeAtomically()` 写入，第一次写时建目录（0o700）。
 - `search-index.ts`：全文索引 `memory/index.db`，用 `node:sqlite` 的同步接口。
   - `indexTerms()` 是切词：汉字按相邻两字，去掉带虚字的；其他文字用 `Intl.Segmenter`；去掉 `STOP_WORDS`。`queryTerms()` 去重、最多 `MAX_QUERY_TERMS` 个。改切词规则时把 `TOKENIZER_VERSION` 加一，改表结构时把 `SCHEMA_VERSION` 加一，旧索引在启动时重建。
   - `SearchIndex.open()` 先用 `staleReason()` 只读检查（版本号、切法、ICU 的版本），不能用时删掉文件重建（`createSchema()`）；每次打开都设 `PRAGMA secure_delete`，FTS5 的 secure-delete 在建表时打开。不用 WAL。
@@ -172,7 +172,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `snippet()` 是搜对话结果里的原文片段：从第一个命中的词往前留一点，按码点截。
 - `memory.ts`：`Memory`，把 `NoteFiles`、`SearchIndex` 和 `AttachedRecords` 合在一起。笔记、附上记录的操作排一个队（`#queued()`）；对话的索引另排一个队（`#historyQueued()`），第一次补可能要一阵子，不挡自动附上和记笔记。
   - `Memory.open()` 建 `memory/`、删掉 `memory/` 和它下面 `conversations/`、`attached/` 里残留的临时文件（`removeLeftoverTempsIn()`）、打开索引，再 `#refresh("all")`。
-  - `#refresh()` 先让 `NoteFiles` 跟上磁盘，再把大小和修改时间和索引里记的不同的范围整个重建索引（`replaceScope()`）；重建时索引里有、文件里没了的笔记（手工删掉的，挪到别的文件的不算）交给 `#purge()` 从附上记录里清掉。"all" 也包括索引里记着、文件已经没了的范围。每个操作开始前都调用它，只看要用到的范围：记一条只看那一个范围，附上只看全局和本对话，改、删和搜全部范围时看全部。
+  - `#refresh()` 先让 `NoteFiles` 跟上磁盘，再把大小和修改时间和索引里记的不同的范围（要的范围，加上 `NoteFiles` 一起重新读过的）整个重建索引（`replaceScope()`）；重建时索引里有、文件里没了的笔记（手工删掉的，挪到别的文件的不算）交给 `#purge()` 从附上记录里清掉。"all" 也包括索引里记着、文件已经没了的范围。每个操作开始前都调用它，只看要用到的范围：记一条只看那一个范围，附上只看全局和本对话，改、删和搜全部范围时看全部。
   - `attach()` 是发请求前的钩子调用的自动附上：在队列里先 `#refresh()` 全局和本对话，再读这个对话的附上记录；有记录的消息照原样附上，最后一条回答之后、没有记录的新消息由 `#attachable()` 找（BM25，去掉上下文里已经附过的，不到第一名一半的不要，最多 `ATTACH_LIMIT` 条），`entryIdsByTime()` 从最新的条目往前找它的条目编号，写一行记录。出错时记日志、原样返回消息。
   - `attachedNotes()` 给协议的请求用；`onAttached()` 登记监听者，写了有笔记的记录、`#purge()` 改了记录时由 `#emit()` 通知（网关推送）。
   - `backfill()` 补对话的索引：一次只读提交读出各对话最新的条目编号，和 `historyProgress()` 一样的不扫；要补的每批读 `BACKFILL_BATCH` 条、写进索引，再用 `setImmediate()` 让出事件循环。只收条目自己的对话编号等于这个对话的。`startBackfill()` 在后台补一次，补进了消息时记一行日志；`stopBackground()` 设上 `#closing`，正在补的补完这一批就停，等它停下。`searchHistory()` 先 `backfill()` 再查（BM25，没有结果再按字面），每条带上标题、时间和 `snippet()`；`readHistory()` 交给 `readStretch()`。

@@ -456,7 +456,8 @@ export class Memory {
 
 	/**
 	 * 让内存里的笔记和全文索引跟上磁盘上的笔记文件："all" 是所有的文件（加上索引里记着、文件可能已经被删掉的范围），
-	 * 否则只看给定的范围。每个范围都拿索引里记的大小和修改时间和文件现在的比，不一样就整个重建它的索引：
+	 * 否则只看给定的范围，加上 NoteFiles 因为给定的文件变了、一起重新读过的别的文件（手工挪笔记时）。
+	 * 每个范围都拿索引里记的大小和修改时间和文件现在的比，不一样就整个重建它的索引：
 	 * 后端启动时大多一样，不用重建；上次写完文件、更新索引时出了错，这里也能补上。读不了的文件不动它的索引。
 	 * 重建时索引里有、文件里没有了的笔记（手工删掉的），从附上记录里清掉。
 	 */
@@ -474,9 +475,10 @@ export class Memory {
 		} else {
 			scopes = which;
 		}
-		await this.#files.refresh(scopes);
+		const reread = await this.#files.refresh(scopes);
+		const asked = new Set(scopes.map(scopeKey));
 		const removed = new Set<string>();
-		for (const scope of scopes) {
+		for (const scope of [...scopes, ...reread.filter((item) => !asked.has(scopeKey(item)))]) {
 			const state = this.#files.state(scope);
 			const key = scopeKey(scope);
 			if (state === undefined || this.#index.fileStamp(key) === state.stamp) continue;
