@@ -169,6 +169,17 @@ function callLine(name: string, args: CallArgs | undefined): string {
 	return `▸ ${tool}  ${first}${rest.length > 0 ? "…" : ""}`;
 }
 
+/**
+ * 一条用户消息下面附上的笔记（阶段文档 B-5 的 6.7）：灰色的"附上了 N 条记忆"，下面每条一行"编号 内容"，
+ * 缩进两格、和消息的文字对齐，每行按宽度截断。编号和内容来自笔记文件，去掉控制序列，换行换成空格。
+ */
+export function attachedNotesView(notes: readonly { readonly id: string; readonly content: string }[]): Component {
+	return new ToolCallView([
+		resultLine(gray(`附上了 ${notes.length} 条记忆`)),
+		...notes.map((note) => resultLine(gray(`${oneLine(note.id)} ${oneLine(note.content)}`))),
+	]);
+}
+
 /** 结果的一行：缩进两格。 */
 function resultLine(text: string): string {
 	return `  ${text}`;

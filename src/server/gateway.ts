@@ -8,6 +8,7 @@ import type { Harness } from "@earendil-works/pi-durable";
 import { WebSocket, WebSocketServer } from "ws";
 import { MAX_MESSAGE_BYTES, parseRequest, type ServerMessage } from "../protocol/messages.ts";
 import { errorResult, type HandlerContext, handleRequest, type Peer } from "./handlers.ts";
+import type { Memory } from "./memory/memory.ts";
 import type { ModelConfig } from "./model-config.ts";
 import { StartupError } from "./startup-error.ts";
 
@@ -25,6 +26,8 @@ export type GatewayOptions = {
 	readonly harness: Harness;
 	/** 模型配置：列出模型、换模型时先重新读取。 */
 	readonly models: ModelConfig;
+	/** 笔记：取附上记录的请求，以及有新的附上记录时推送给正在看这个对话的连接。 */
+	readonly memory: Memory;
 	readonly token: string;
 	/** 传 0 时由系统分配。 */
 	readonly port: number;
@@ -55,14 +58,14 @@ type Connection = Peer & {
 
 /** 在 127.0.0.1 上开始监听。端口被占用时报 StartupError。 */
 export async function startGateway(options: GatewayOptions): Promise<Gateway> {
-	const { harness, models, token, log } = options;
+	const { harness, models, memory, token, log } = options;
 	let closing = false;
 	let serverClosed: Promise<void> = Promise.resolve();
 	let nextNumber = 1;
 	const connections = new Set<Connection>();
 	/** 正在进行的工作：处理中的请求，以及等着推送 watch.end 的 watch。关闭时等它们做完。 */
 	const inflight = new Set<Promise<void>>();
-	const context: HandlerContext = { harness, models, log, closing: () => closing };
+	const context: HandlerContext = { harness, models, memory, log, closing: () => closing };
 
 	/** 登记一件正在进行的工作。工作本身不应抛错，万一抛了只记日志。 */
 	const track = (work: Promise<void>): void => {
@@ -141,6 +144,14 @@ export async function startGateway(options: GatewayOptions): Promise<Gateway> {
 	});
 	server.on("error", (error) => log(`网络出错：${inspect(error)}`));
 
+	// 附上记录变了：推送给正在看这个对话的每个连接（阶段文档 B-5 的 6.7）。
+	const stopNotes = memory.onAttached((event) => {
+		for (const connection of connections) {
+			if (!connection.watches.has(event.conversationId)) continue;
+			track(connection.send({ type: "notes.attached", ...event, notes: [...event.notes] }));
+		}
+	});
+
 	const heartbeat = setInterval(() => {
 		for (const connection of connections) {
 			// 上一轮的 ping 没有等到 pong：断开。ws 客户端收到 ping 会自动回 pong。
@@ -158,6 +169,7 @@ export async function startGateway(options: GatewayOptions): Promise<Gateway> {
 		if (closing) return;
 		closing = true;
 		clearInterval(heartbeat);
+		stopNotes();
 		serverClosed = new Promise((resolve) => server.close(() => resolve()));
 	};
 

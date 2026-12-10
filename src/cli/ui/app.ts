@@ -16,12 +16,14 @@ import {
 	Text,
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
+import type { AttachedNoteSummary } from "../../protocol/messages.ts";
 import { commandAutocomplete, parseCommand } from "../commands.ts";
 import type { Connection, ConnectionState, NewProvider } from "../connection.ts";
 import { AddProviderBox } from "./add-provider.ts";
 import {
 	AnswerView,
 	type ArgsLookup,
+	attachedNotesView,
 	type CallArgs,
 	conversationItem,
 	currentModel,
@@ -82,6 +84,13 @@ class Spaced implements Component {
 	}
 }
 
+/** 把几个组件上下叠成一个。 */
+function stacked(...components: Component[]): Component {
+	const container = new Container();
+	for (const component of components) container.addChild(component);
+	return container;
+}
+
 /** 记下回答条目里工具调用的参数，按调用编号放进 calls。其他条目什么都不做。 */
 function rememberCalls(entry: EntryRecord, calls: Map<string, CallArgs>): void {
 	const message = entry.model?.[0];
@@ -128,10 +137,14 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	/**
 	 * 显示过的条目组件，按条目编号；换了对话就清空。条目提交后不再变化，组件一般可以一直复用。
 	 * 例外是工具结果：建组件时它的回答还没加载（比如在缺口里），调用行只能写工具名，missing 记下缺参数的调用编号；
-	 * 补齐缺口、找到参数以后，重建这一条。
+	 * 补齐缺口、找到参数以后，重建这一条。另一个例外是用户消息下面附上的笔记（notes）：变了就重建这一条。
 	 */
-	const shown = new Map<number, { component: Component; missing: string | undefined }>();
+	const shown = new Map<
+		number,
+		{ component: Component; missing: string | undefined; notes: readonly AttachedNoteSummary[] | undefined }
+	>();
 	let shownItems: readonly TranscriptItem[] | undefined;
+	let shownNotes: ConnectionState["attachedNotes"] | undefined;
 	let shownConversation: number | undefined;
 	/**
 	 * 回答条目里工具调用的参数，按调用编号；换了对话就清空。结果条目的调用行和正在运行的调用都从这里找参数：
@@ -156,15 +169,26 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 			calls.clear();
 		}
 		const view: TranscriptView | undefined = state.view;
-		if (view?.items === shownItems) return;
+		if (view?.items === shownItems && state.attachedNotes === shownNotes) return;
 		shownItems = view?.items;
+		shownNotes = state.attachedNotes;
 		transcript.clear();
 		for (const item of shownItems ?? []) {
 			if (item.kind !== "entry") continue;
 			rememberCalls(item.entry, calls);
+			const notes = item.entry.kind === "pi.user" ? state.attachedNotes.get(item.entry.id) : undefined;
 			let cached = shown.get(item.entry.id);
-			if (cached === undefined || (cached.missing !== undefined && calls.has(cached.missing))) {
-				cached = { component: new Spaced(entryView(item.entry, argsOf)), missing: missingCall(item.entry, calls) };
+			if (
+				cached === undefined ||
+				(cached.missing !== undefined && calls.has(cached.missing)) ||
+				cached.notes !== notes
+			) {
+				const component = entryView(item.entry, argsOf);
+				cached = {
+					component: new Spaced(notes === undefined ? component : stacked(component, attachedNotesView(notes))),
+					missing: missingCall(item.entry, calls),
+					notes,
+				};
 				shown.set(item.entry.id, cached);
 			}
 			transcript.addChild(cached.component);

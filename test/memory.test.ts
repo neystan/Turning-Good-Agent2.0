@@ -1,108 +1,24 @@
 // 记笔记（note）和找记忆（recall）经过后端的测试：假模型调用工具，再看笔记文件、结果和全文索引。
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type FauxProviderHandle, fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
-import type { Conversation, EntryRecord } from "@earendil-works/pi-durable";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
+import { describe, expect, it } from "vitest";
 import { minuteText } from "../src/server/memory/notes.ts";
 import { MEMORY_SECTION } from "../src/server/memory/tools.ts";
-import { type Server, startServer } from "../src/server/serve.ts";
-import { fauxModels } from "./fixtures/faux-models.ts";
+import {
+	ask,
+	calls,
+	newConversation,
+	noteFile,
+	results,
+	start,
+	tempDataDir,
+	userEntryIds,
+} from "./fixtures/memory-server.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const systemZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-
-/** 新建一个临时数据目录，测试结束时删掉。 */
-async function tempDataDir(): Promise<string> {
-	const dir = await mkdtemp(join(tmpdir(), "tga-memory-"));
-	onTestFinished(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));
-	return dir;
-}
-
-type Started = { readonly server: Server; readonly faux: FauxProviderHandle; readonly logs: string[] };
-
-/** 在 dataDir 上用假模型启动后端，测试结束时关掉（已经关过的不再关）。 */
-async function start(dataDir: string): Promise<Started> {
-	const setup = fauxModels();
-	const logs: string[] = [];
-	const server = await startServer({ dataDir, port: 0, models: setup, log: (line) => logs.push(line) });
-	onTestFinished(() => server.close());
-	return { server, faux: setup.faux, logs };
-}
-
-/** 新建一个对话（假模型 faux-1）。 */
-function newConversation(server: Server): Promise<Conversation> {
-	return server.harness.createConversation(
-		{ ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "faux-1" } } },
-		ctx,
-	);
-}
-
-/** 发一条消息，等它被回答、对话空闲。 */
-async function ask(conversation: Conversation, text: string): Promise<void> {
-	const submission = await conversation.submit({ type: "input", content: text }, ctx);
-	expect((await submission.wait(ctx)).status).toBe("done");
-	await conversation.waitForIdle(ctx);
-}
-
-/** 对话的全部条目，按顺序。 */
-async function entries(conversation: Conversation): Promise<EntryRecord[]> {
-	const page = await conversation.entries({ order: "ascending" }, 1000, undefined, ctx);
-	return [...page.items];
-}
-
-/** 用户消息的条目编号，按顺序。 */
-async function userEntryIds(conversation: Conversation): Promise<number[]> {
-	return (await entries(conversation)).filter((entry) => entry.kind === "pi.user").map((entry) => entry.id);
-}
-
-type ToolResult = { toolName: string; isError: boolean; text: string; details?: Record<string, unknown> };
-
-/**
- * 工具结果，按模型调用的顺序（同时执行的一轮，结果条目按完成的先后写进对话）：工具名、是否出错、
- * 文字（出错时包括诊断）和 details。
- */
-async function results(conversation: Conversation): Promise<ToolResult[]> {
-	const all = await entries(conversation);
-	const callIds = all.flatMap((entry) => {
-		const message = entry.model?.[0];
-		if (entry.kind !== "pi.assistant" || message?.role !== "assistant") return [];
-		return message.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : []));
-	});
-	const byCall = new Map<string, ToolResult>();
-	for (const entry of all) {
-		if (entry.kind !== "pi.tool-result") continue;
-		const message = entry.model?.[0] as unknown as {
-			toolCallId: string;
-			toolName: string;
-			isError: boolean;
-			content: { type: string; text?: string }[];
-			details?: Record<string, unknown>;
-		};
-		byCall.set(message.toolCallId, {
-			toolName: message.toolName,
-			isError: message.isError,
-			text: message.content.map((item) => item.text ?? "").join(""),
-			details: message.details,
-		});
-	}
-	return callIds.flatMap((id) => byCall.get(id) ?? []);
-}
-
-/** 假模型的一次回答：按顺序调用这些工具。 */
-function calls(...list: [string, Parameters<typeof fauxToolCall>[1]][]) {
-	return fauxAssistantMessage(
-		list.map(([name, args]) => fauxToolCall(name, args)),
-		{ stopReason: "toolUse" },
-	);
-}
-
-/** 笔记文件的内容；不存在时为 undefined。 */
-async function noteFile(dataDir: string, name: string): Promise<string | undefined> {
-	return readFile(join(dataDir, "memory", name), "utf8").catch(() => undefined);
-}
 
 /** 来源行里的时间在 before 和 after 之间（按系统时区、到分钟）。 */
 function expectTimeBetween(time: string, before: number, after: number): void {

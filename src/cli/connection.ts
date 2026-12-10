@@ -7,6 +7,7 @@ import { applyImmutable } from "@earendil-works/chord/delta";
 import { ConversationTranscript, type ConversationView, type TranscriptView } from "@earendil-works/pi-durable";
 import { type ClientOptions, WebSocket } from "ws";
 import {
+	type AttachedNoteSummary,
 	type ConversationSummary,
 	MAX_MESSAGE_BYTES,
 	type ModelRef,
@@ -40,6 +41,8 @@ export const MAX_TEXT_BYTES = MAX_MESSAGE_BYTES - 1024;
 const TOO_LONG_TEXT = "消息太长，没有发送：一条消息最多约 1 MB（大约 35 万个汉字）";
 /** 根对话的编号：pi-durable 的根对话总是 1，后端启动时确保它存在。记下的对话找不到时改看它。 */
 const ROOT_CONVERSATION = 1;
+/** 一次 attachedNotes 请求最多问这么多条用户消息（和后端的上限一致）。 */
+const ATTACHED_BATCH = 200;
 
 /** 第 attempt 次重连（从 0 数）之前等多久：1、2、4、8、16 秒，之后一直是 30 秒。 */
 export function reconnectDelay(attempt: number): number {
@@ -86,6 +89,11 @@ export type ConnectionState = {
 	 * 和 error 分开放：界面先显示 error，免得把"不确定是否已经保存"这类提示盖掉。
 	 */
 	readonly connectFailure: string | undefined;
+	/**
+	 * 当前对话里各条用户消息附上的笔记，按条目编号（阶段文档 B-5 的 6.7）；没附上的不在里面。
+	 * 切换对话时清空。每次变化都换一个新的 Map。
+	 */
+	readonly attachedNotes: ReadonlyMap<number, readonly AttachedNoteSummary[]>;
 };
 
 export type ConnectionOptions = {
@@ -154,6 +162,7 @@ export function openConnection(options: ConnectionOptions): Connection {
 		pending: [],
 		error: undefined,
 		connectFailure: undefined,
+		attachedNotes: new Map(),
 	};
 	/** 当前的连接；关闭后为 undefined，直到下一次重连。 */
 	let socket: WebSocket | undefined;
@@ -177,6 +186,11 @@ export function openConnection(options: ConnectionOptions): Connection {
 	/** 正在新建或切换对话：同一时间只做一件。 */
 	let switching = false;
 	let transcript = newTranscript(conversationId);
+	/** 当前对话里已经问过附上记录的用户消息（条目编号）。切换对话、重新订阅时清空，重新问一遍。 */
+	let askedNotes = new Set<number>();
+	/** 收到过几次 notes.attached 推送；每条用户消息记下最后一次推送是第几次，用来认出比推送早的回应。 */
+	let notePushes = 0;
+	const pushedNotes = new Map<number, number>();
 
 	/** 为一个对话新建 ConversationTranscript：补缺口时读的是这个对话的条目，切换以后也不会读错。 */
 	function newTranscript(id: number): ConversationTranscript {
@@ -198,7 +212,43 @@ export function openConnection(options: ConnectionOptions): Connection {
 		conversationId = id;
 		raw = undefined;
 		transcript = newTranscript(id);
-		update({ conversationId: id, view: undefined });
+		askedNotes = new Set();
+		pushedNotes.clear();
+		update({ conversationId: id, view: undefined, attachedNotes: new Map() });
+	}
+
+	/**
+	 * 问后端：视图里还没问过的用户消息附上了哪些笔记（每次最多 ATTACHED_BATCH 条）。回应里没列的就是没附上；
+	 * 回应发出以后又收到了某条的推送，以推送为准，不拿回应覆盖。问失败了（断线等），下次视图更新时再问。
+	 */
+	function askAttachedNotes(): void {
+		if (state.status !== "connected") return;
+		const ids: number[] = [];
+		for (const item of state.view?.items ?? []) {
+			if (item.kind === "entry" && item.entry.kind === "pi.user" && !askedNotes.has(item.entry.id)) {
+				ids.push(item.entry.id);
+			}
+		}
+		const asked = askedNotes;
+		const owner = conversationId;
+		for (let start = 0; start < ids.length; start += ATTACHED_BATCH) {
+			const entryIds = ids.slice(start, start + ATTACHED_BATCH);
+			for (const id of entryIds) asked.add(id);
+			const sentAt = notePushes;
+			const retryLater = () => {
+				for (const id of entryIds) asked.delete(id);
+			};
+			request({ type: "attachedNotes", conversationId: owner, entryIds }).then((result) => {
+				if (owner !== conversationId || asked !== askedNotes) return;
+				if (!result.ok) return retryLater();
+				const next = new Map(state.attachedNotes);
+				for (const item of (result.value as ResultValue["attachedNotes"]).items) {
+					if ((pushedNotes.get(item.entryId) ?? -1) > sentAt) continue;
+					next.set(item.entryId, item.notes);
+				}
+				update({ attachedNotes: next });
+			}, retryLater);
+		}
 	}
 
 	/** 订阅成功后记下当前对话：和上次记下的不同时交给 onConversationChange，失败时设置 error。 */
@@ -277,8 +327,11 @@ export function openConnection(options: ConnectionOptions): Connection {
 		}
 		attempt = 0;
 		everConnected = true;
+		// 断线期间的推送收不到：重新订阅以后把视图里的用户消息再问一遍。
+		askedNotes = new Set();
 		update({ status: "connected", error: notice, connectFailure: undefined });
 		remember();
+		askAttachedNotes();
 		void flush();
 	}
 
@@ -322,7 +375,18 @@ export function openConnection(options: ConnectionOptions): Connection {
 				raw = message.type === "watch.value" ? message.value : applyImmutable(raw, message.ops);
 				update({ view: transcript.merge(raw) });
 				fillGaps();
+				askAttachedNotes();
 				return;
+			case "notes.attached": {
+				if (message.conversationId !== conversationId) return;
+				notePushes++;
+				pushedNotes.set(message.entryId, notePushes);
+				const next = new Map(state.attachedNotes);
+				if (message.notes.length === 0) next.delete(message.entryId);
+				else next.set(message.entryId, message.notes);
+				update({ attachedNotes: next });
+				return;
+			}
 			case "watch.end":
 				// 切换时退订原来的对话也会收到 watch.end，不用管。CLI 只在切换时退订，
 				// 所以当前对话的订阅结束一律当作连接出了问题：断开重连。
@@ -368,6 +432,7 @@ export function openConnection(options: ConnectionOptions): Connection {
 				filling = false;
 				if (owner === transcript) update({ view });
 				fillGaps();
+				askAttachedNotes();
 			},
 			() => {
 				filling = false;

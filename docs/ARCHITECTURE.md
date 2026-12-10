@@ -15,13 +15,15 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
       ↓ 请求     ↑ watch 的视图和增量
   server/handlers  对话：watch / unwatch / submit / abort / entries / create / list
                    模型：models / setModel / resolveProvider / addProvider
+                   笔记：attachedNotes；有新的附上记录时网关推送 notes.attached
       ↓                           ↓ 重新读取、添加厂商
   pi-durable 的 Harness  ←取模型─  server/model-config ⇄ models.json
       │  装着 pi 的 CodingTools（读、写、编辑、bash）
       │  和 server/extension（系统提示片段、时间标记、改装写编辑 bash、外部内容提示）
       │  extension 里的网页工具 server/web：web_search → Exa 公开 MCP；web_fetch → 网站、Jina Reader
       │  extension 里的 TGA.md：server/tga-md ⇄ <数据目录>/TGA.md（每次请求前读，edit_tga_md 改）
-      │  extension 里的笔记：server/memory ⇄ <数据目录>/memory/（笔记文件和全文索引 index.db，note 和 recall 用）
+      │  extension 里的笔记：server/memory ⇄ <数据目录>/memory/（笔记文件、全文索引 index.db、附上记录）
+      │     note 和 recall 用；发请求前的钩子给用户消息附上笔记
       ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env
       │     ⇅ 一条 pi-env 连接（守护进程的标准输入输出），所有对话共用
       │  pi-env 的守护进程 → 工作文件夹、bash（Windows 上是 Git Bash）
@@ -32,7 +34,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
 ```
 
 - 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、工具调用、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面，以及工具的执行环境、系统提示、时间标记、两个网页工具、TGA.md 和笔记。
-- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。笔记也是（`server/memory/`）：后端启动时建一个 `Memory`（笔记文件、全文索引和写入的队列），工具 `note`、`recall` 经它读写，片段 `memory` 是一段固定的说明。执行环境由 `server/execution-env` 按对话建：读、写、编辑、bash 的文件读写和命令都交给 pi-env 的守护进程，后端自己不替模型打开文件、不起命令。片段 `environment` 要写的东西从执行环境对象上取，工作文件夹由守护进程建。守护进程在本机启动（本机模式）还是在 Podman 容器里启动（容器模式，`tga serve --sandbox`），只在 `openExecution()` 里有分别；容器的创建、启动、资源上限和网络限制不归后端管（`deploy/sandbox/`）。
+- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。笔记也是（`server/memory/`）：后端启动时建一个 `Memory`（笔记文件、全文索引、附上记录和写入的队列），工具 `note`、`recall` 经它读写，发请求前的钩子经它给用户消息附上笔记，片段 `memory` 是一段固定的说明；网关经它回答 `attachedNotes`、推送 `notes.attached`。执行环境由 `server/execution-env` 按对话建：读、写、编辑、bash 的文件读写和命令都交给 pi-env 的守护进程，后端自己不替模型打开文件、不起命令。片段 `environment` 要写的东西从执行环境对象上取，工作文件夹由守护进程建。守护进程在本机启动（本机模式）还是在 Podman 容器里启动（容器模式，`tga serve --sandbox`），只在 `openExecution()` 里有分别；容器的创建、启动、资源上限和网络限制不归后端管（`deploy/sandbox/`）。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
 - CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
 - 模型配置由 `server/model-config` 持有：Harness 每次用到模型时向它取当前的 `Models`；列出模型、换模型前重新读取 models.json，读到写错的文件时保留上次读成功的那份；添加厂商时改写文件。每个对话用哪个模型记在它自己的 `pi.agent` 里，换模型就是改这个文档。
@@ -46,8 +48,8 @@ src/
 ├─ protocol/messages.ts
 ├─ shared/   atomic-write.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
-│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts
-│            memory/notes.ts  memory/search-index.ts  memory/memory.ts  memory/tools.ts
+│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts  compaction-summary.ts
+│            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/memory.ts  memory/tools.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
@@ -63,7 +65,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `main.ts`：tga 的入口，按子命令分发；`serve` 和 `cli` 的模块按需加载，`tga --help` 不加载后端的依赖。`tga serve` 也是先解析参数、再加载后端（`serve-command.ts`）。第一行是 `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`，用来关掉 node:sqlite 的实验性警告：`npm link` 生成的包装脚本会带上这个参数，直接用 `node src/main.ts` 运行时不经过这一行。
 - `protocol/messages.ts`：前后端共用的消息格式。
   - 请求用 pi-schema 描述；`parseRequest()` 解析并校验一帧文字，失败时给出"字段位置：原因"。编号字段（`PositiveId`）限在最大安全整数以内：更大的数传给 pi-durable 会抛 RangeError，被当成内部错误。
-  - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入。`ResultValue` 列出各种请求成功时的 `value`：`list` 回应里每个对话的摘要是 `ConversationSummary`，模型写成 `ModelRef`（厂商 ID 和模型 ID）。
+  - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入。`ResultValue` 列出各种请求成功时的 `value`：`list` 回应里每个对话的摘要是 `ConversationSummary`，模型写成 `ModelRef`（厂商 ID 和模型 ID），附上的笔记写成 `AttachedNoteSummary`（编号和内容），`attachedNotes` 的回应和 `notes.attached` 推送都用它。
   - 另外还有错误码 `ErrorCode` 和单条消息的上限 `MAX_MESSAGE_BYTES`。
 
 **后端（server/）**
@@ -124,18 +126,20 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)`、`createEditTgaMdTool(dataDir)`、`createNoteTool(memory)` 和 `createRecallTool(memory)`，按这个顺序。CodingTools 先装，新加的工具都排在工具清单的最后，pi-durable 对已有的对话只是加上它们。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()`：`WEB_TOOLS` 里的工具（web_search、web_fetch）成功时，在 `output` 最前面单独加一段 `EXTERNAL_CONTENT_NOTICE`；出错的结果和其他工具的结果原样返回。
   - 提示词片段 `tga_md`、`memory` 和 `environment`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`memory` 是固定的 `MEMORY_SECTION`（`memory/tools.ts`）；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取工作文件夹和 `place`：本机模式由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出，容器模式由 `sandboxEnvironmentText()` 按工作文件夹和时区拼出；讲时间标记的那一句两种模式共用（`timeLine()`）。拿不到 `WorkspaceEnv` 时抛错。
-  - `GenerationTask` 的 `beforeRequest` 钩子：`stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `Intl.DateTimeFormat` 的 `longOffset` 格式化，格式化器按时区缓存（每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍）。压缩摘要靠 pi-durable 固定的开头认出来（`SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。
+  - `GenerationTask` 的 `beforeRequest` 钩子：先交给 `memory.attach()` 附上笔记（给它一个从新到旧读这个对话条目的函数，用 pi-durable 的 `HookApi.entries`），再用 `stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `Intl.DateTimeFormat` 的 `longOffset` 格式化，格式化器按时区缓存（每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍）。压缩摘要靠 pi-durable 固定的开头认出来（`compaction-summary.ts`）。
   - `wrapTool` 改装 CodingTools 的写、编辑、bash，标成 `executionMode: "sequential"`。bash 的执行函数先用 `bashTimeout()` 补上默认超时、限制上限，再交给 pi 的 bash；说明里讲超时的那句换掉，参数用 pi-schema 照原样重建，只改 `timeout` 的说明。`wrapTool` 只按名字找工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
   - 在 `upgrade` 事件里做握手检查。
   - 每个连接记住是否回应了心跳、开着哪些 watch。
   - 每帧交给 `parseRequest()` 和处理函数。
+  - 用 `memory.onAttached()` 接附上记录的变化，推送 `notes.attached` 给开着这个对话的 watch 的连接（推送也用 `track()` 登记）；停止接受新连接时取消。
   - 用 `track()` 登记正在进行的工作，关闭时等它们做完，最多 5 秒。WebSocket 连接都关完以后，用 `server.closeAllConnections()` 断开还没发完 HTTP 请求的连接（升级成 WebSocket 的连接不归 HTTP 服务管，不受影响），再等 HTTP 服务关闭：`server.close()` 不断开它们，要等 Node 的请求头超时（默认 60 秒）。
-- `handlers.ts`：`handleRequest()` 处理十一种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
+- `handlers.ts`：`handleRequest()` 处理十二种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
   - `watch()` 负责推送的顺序。
   - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
   - `listModels()`、`setModel()` 先调模型配置的 `reload()`；`setModel()` 用 `Conversation.configure({ model })` 改对话的模型。
   - `resolveProvider()`、`addProvider()` 用 `providerForUrl()` 认地址；`addProvider()` 检查 `modelIds` 以后交给模型配置的 `add()`。
+  - `attachedNotes()` 先确认对话存在，再从 `Memory.attachedNotes()` 取附上记录。
 - `conversations.ts`：`listConversations()` 列出对话，在一次只读的 `harness.commit()` 里完成。
   - 用 `scanConversations` 分页读出所有对话；每个对话读 `pi.live`（`LiveDoc`）、从前往后第一条用户消息、从后往前第一条消息，再排序。
   - `titleOf()` 把用户消息变成标题。
@@ -143,6 +147,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，严格按 UTF-8 解码（`text-file.ts` 的 `readRawText()`，不合法时抛错，不换成 U+FFFD），去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
+- `compaction-summary.ts`：`isCompactionSummary()` 认出 pi-durable 的压缩摘要（以一条用户消息的样子出现在请求里，开头是固定的一句英文 `SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。加时间标记、附上笔记都跳过它。
 - `text-file.ts`：给人看、也让人手工改的文本文件（TGA.md、笔记文件）共用的读写细节：`readRawText()` 严格按 UTF-8 读原文（不存在时为 `undefined`），`normalizeText()` 去掉 BOM、换行统一成 `\n`，`restoreFormat()` 写回时恢复原来的 BOM 和换行，`errorCode()` 取错误代号。
 
 **记忆（server/memory/）**
@@ -156,10 +161,15 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `SearchIndex.open()` 先用 `staleReason()` 只读检查（版本号、切法、ICU 的版本），不能用时删掉文件重建（`createSchema()`）；每次打开都设 `PRAGMA secure_delete`，FTS5 的 secure-delete 在建表时打开。不用 WAL。
   - 表：`notes`（FTS5，`porter unicode61`，只有切好的词参与检索，编号、范围、原文不参与），`note_files`（每个范围的文件索引时的大小和修改时间），`meta`（切法和 ICU 的版本）。
   - `searchNotes()` 按 BM25 查（`bm25()` 越小越相关，换成越大越相关的分数）；`literalNotes()` 每个关键词一个 `LIKE`，按命中几个排序；范围用 `json_each()` 传进 SQL。写入的方法都在一个事务里做完。
-- `memory.ts`：`Memory`，把 `NoteFiles` 和 `SearchIndex` 合在一起，所有操作排一个队（`#queued()`）。
-  - `Memory.open()` 建 `memory/`、删掉 `memory/` 和 `memory/conversations/` 里残留的临时文件（`removeLeftoverTempsIn()`）、打开索引，再 `#refresh("all")`。
-  - `#refresh()` 先让 `NoteFiles` 跟上磁盘，再把大小和修改时间和索引里记的不同的范围整个重建索引（`replaceScope()`）。"all" 也包括索引里记着、文件已经没了的范围。每个操作开始前都调用它，只看要用到的范围：记一条只看那一个范围，改、删和搜全部范围时看全部。
-  - `addNote()`、`editNote()`、`deleteNote()` 写文件、更新索引；来源由 `#source()` 从调用方给的 `Writer`（对话、条目、时钟）生成，时间按启动时读到的系统时区写。`searchNotes()` 先 BM25，没有结果再按字面。命中的编号回到 `NoteFiles` 里取笔记，读不了的文件里的不返回。
+- `recall.ts`：自动附上的数据和文字。
+  - `withAttached()` 把附上的笔记拼进一条用户消息（文字消息后面加空行和 `attachedBlock()`，列表在最后加一段文字），`userText()` 取消息的文字去找笔记。`ATTACH_LIMIT`、`ATTACH_HEADER` 是条数上限和那一段开头的说明。
+  - `AttachedRecords`：`memory/attached/<对话编号>.jsonl`，第一次用到时读进内存（按消息的时间），认不出的行跳过；`append()` 往文件末尾加一行（上次写到一半、末尾没有换行时先补一个），`purge()` 从所有对话的记录里去掉一批笔记，改了的文件整份重写，内存里的记录原地换掉，返回改了的记录。
+- `memory.ts`：`Memory`，把 `NoteFiles`、`SearchIndex` 和 `AttachedRecords` 合在一起，所有操作排一个队（`#queued()`）。
+  - `Memory.open()` 建 `memory/`、删掉 `memory/` 和它下面 `conversations/`、`attached/` 里残留的临时文件（`removeLeftoverTempsIn()`）、打开索引，再 `#refresh("all")`。
+  - `#refresh()` 先让 `NoteFiles` 跟上磁盘，再把大小和修改时间和索引里记的不同的范围整个重建索引（`replaceScope()`）；重建时索引里有、文件里没了的笔记（手工删掉的，挪到别的文件的不算）交给 `#purge()` 从附上记录里清掉。"all" 也包括索引里记着、文件已经没了的范围。每个操作开始前都调用它，只看要用到的范围：记一条只看那一个范围，附上只看全局和本对话，改、删和搜全部范围时看全部。
+  - `attach()` 是发请求前的钩子调用的自动附上：在队列里先 `#refresh()` 全局和本对话，再读这个对话的附上记录；有记录的消息照原样附上，最后一条回答之后、没有记录的新消息由 `#attachable()` 找（BM25，去掉上下文里已经附过的，不到第一名一半的不要，最多 `ATTACH_LIMIT` 条），`entryIdsByTime()` 从最新的条目往前找它的条目编号，写一行记录。出错时记日志、原样返回消息。
+  - `attachedNotes()` 给协议的请求用；`onAttached()` 登记监听者，写了有笔记的记录、`#purge()` 改了记录时由 `#emit()` 通知（网关推送）。
+  - `addNote()`、`editNote()`、`deleteNote()` 写文件、更新索引，`deleteNote()` 再交给 `#purge()` 从各对话的附上记录里清掉这一条；来源由 `#source()` 从调用方给的 `Writer`（对话、条目、时钟）生成，时间按启动时读到的系统时区写。`searchNotes()` 先 BM25，没有结果再按字面。命中的编号回到 `NoteFiles` 里取笔记，读不了的文件里的不返回。
 - `tools.ts`：`note`、`recall` 两个工具和片段 `memory` 的文字。
   - `createNoteTool(memory)`：参数用 pi-schema 写成一层；按动作检查参数（`NOTE_USAGE`）、整理和检查内容（`checkedContent()`），写入前检查中止；`writerOf()` 在一次只读的 `api.commit()` 里从后往前找最近的 `pi.user` 条目（`latestUserEntry()`），时钟用 `api.now()`；编号是 `n` 加 `api.taskId`。
   - `createRecallTool(memory)`：只读、`replay: "safe"`、同时执行；`limit` 超过 20 按 20。
@@ -211,6 +221,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `setModel()` 要求已连接、没有切换正在进行，不要求待发列表为空。`setModel()`、`addProvider()` 没收到回应就断线时不重发，提示去看结果。
   - `resolveProvider()` 可以带一个 AbortSignal：中止以后结果回来也不管，不改失败原因。添加框按 Esc 时中止它。
   - 内部负责：请求编号配对、心跳超时、重连间隔（`reconnectDelay()`）、按输入顺序逐条发送（`flush()`）、本地视图和 `ConversationTranscript`、补缺口（`fillGaps()`）、发送前检查大小（`MAX_TEXT_BYTES`）。
+  - 附上的笔记（状态里的 `attachedNotes`，按条目编号）：视图每次更新后，`askAttachedNotes()` 把还没问过的用户消息攒起来发 `attachedNotes`（每次最多 200 条，`askedNotes` 记着问过的）；`notes.attached` 推送直接改。推送按到达的先后编号（`notePushes`），每条消息记下最后一次推送的编号（`pushedNotes`），回应里比请求发出时还新的推送过的条目不覆盖。问失败的从 `askedNotes` 里拿掉，下次再问；切换对话、重新订阅时 `askedNotes` 换新的，再问一遍。
   - 切换对话：`canChange()` 检查前提，`switchTo()` 先用 `entries` 确认目标存在，`watchInstead()` 换掉当前对话、退订旧对话、订阅目标。
   - 订阅成功后，当前对话和上次记下的不同（切换过，或回退到了根对话）时，`remember()` 调 `onConversationChange`。连接层不碰配置文件。
   - 不依赖 pi-tui。
@@ -222,7 +233,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 从上到下依次是：对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表、模型列表时换成 pi-tui 的 `SelectList`，`/model add` 时换成添加框，关掉再换回来。换上去的东西记在 `panel` 里，由 `showPanel()` 换上、`closePanel()` 换下。
   - 回车时用 `parseCommand()` 分发。界面自己的提示（`hint`：命令的用法、models.json 的问题、添加成功等）显示在状态栏的失败原因那一行，盖住连接层的失败原因；下次提交或关掉列表、添加框时清除。
   - `openModelList()` 读出模型列表，选中当前模型；`openAddBox()` 打开添加框，识别地址交给 `Connection.resolveProvider()`（带一个按 Esc 时中止的 signal），填好后先关掉添加框，再由 `addProvider()` 发出请求、显示灰色提示。
-  - 条目组件按条目编号缓存，只给新条目建组件；换了对话就清空。
+  - 条目组件按条目编号缓存，只给新条目建组件；换了对话就清空。用户消息附上了笔记时，组件是消息和 `attachedNotesView()` 叠在一起（`stacked()`）；缓存里记着当时的笔记，状态里这条的笔记换了就重建。
   - 排列条目时，`rememberCalls()` 把回答条目里工具调用的参数按调用编号记进 `calls`，换了对话就清空。结果条目的调用行和正在运行的调用都从这里找参数。回答条目排在它的结果之前，所以通常建结果的组件时参数已经记下了。
   - 例外是回答还在缺口里的结果：建组件时找不到参数，缓存里用 `missingCall()` 记下缺参数的调用编号；补齐缺口、找到参数以后，重建这一条。
   - 按键监听在输入框、列表和添加框之前处理 Esc 和 Ctrl+C。命令菜单、列表或添加框打开时，Esc 交给它们去关。
@@ -235,6 +246,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `ui/render.ts`：显示规则，只把数据变成 pi-tui 的组件或文字，不碰终端。
   - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`，参数由 `callArgument()` 取：各工具按顺序取哪几个参数记在 `CALL_ARGUMENTS`，记成 `null` 的工具不显示参数，`edit_tga_md` 就是这样；`recall` 没有关键词时写"条目 N 前后"）、bash 输出的最后几行（`tailLines()`）、成功时的结果行（`doneLines()`：读、写、编辑写"完成"，网页工具从 `details` 取结果条数、标题、经 Jina、全文文件，`edit_tga_md` 由 `tgaMdChangeLines()` 列出删掉和加上的行，`note`、`recall` 由 `noteLine()`、`recallLine()` 写一行，范围按结果条目所在的对话说"本对话"）或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
   - `LiveToolsView`：正在运行的调用。可以反复 `update()`。
+  - `attachedNotesView()`：用户消息下面附上的笔记，灰色、缩进两格，"附上了 N 条记忆"和每条一行"编号 内容"，按宽度截断（和工具调用一样用 `ToolCallView`）。
   - 每次工具调用是一个 `ToolCallView`，渲染时按宽度截断每行。工具的参数和输出先经过 `safeLines()`：去掉控制序列、制表符换成空格、按行拆开，再把剩下的控制字符换成空格。网页标题、网址、文件名和 TGA.md 的行经过 `oneLine()`，拼成一行。
   - 其他来自后端的文字（用户消息、回答、标题、模型名、出错原因、提示等）交给组件之前经过 `safeText()`：和 `safeLines()` 一样处理，再按换行拼回去，保留换行。
   - `AnswerView`：回答。可以反复 `update()`，复用已有的 Markdown 组件；工具调用块不显示。
@@ -304,6 +316,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 片段 `tga_md` 读不了文件时要抛错，不能返回 `undefined`：抛错时 pi-durable 沿用这个对话已经显示的内容；返回 `undefined` 会让每个对话都撤掉这个片段、各写一条 `pi.system`，一次暂时的读错误就会让模型看不到 TGA.md，还打乱缓存。
 - TGA.md 的工具写入都经过 `edit_tga_md`：一个后端只建一个这个工具（在 `tgaExtension()` 里），它的调用排队，改完先过 `applyTgaMdEdits()` 的上限检查，再由 `writeAtomically()` 写入。以后新增改 TGA.md 的途径（比如后台整理）时，也要走这个队和这个检查，否则同时改会丢掉别人的修改，长度也不受控。
 - 笔记文件和笔记的全文索引只经 `Memory` 改：一个后端只建一个（`startServer()` 里），它的操作排一个队，每个操作先 `#refresh()` 跟上手工改动再写。以后新增改笔记的途径（比如后台整理）也走这个队，否则同时改会丢掉别人的修改，索引也会和文件对不上。
+- 附上记录只经 `Memory` 改，和笔记文件排同一个队：附上（写记录）和删笔记（清记录）不能交错。附上记录是派生的数据，不进 tga.db，原始对话不变；以后要从别处改它（比如删除对话），也走这个队。
+- 发请求前的钩子先附上笔记、再加时间标记：标记要在消息最前面，附上的那段在最后；两者都只用于这一次请求。
 - 全文索引是派生的：删掉、坏了、切法变了都要能从笔记文件重建，不往里放别处没有的数据。改了切词的规则或表结构，就把 `TOKENIZER_VERSION` 或 `SCHEMA_VERSION` 加一，旧索引在启动时重建，不做迁移。
 - `Memory` 关掉全文索引是在 Harness 关闭之后：这时已经没有工具调用在用它。
 - CLI 显示来自后端的文字前，一律先去掉控制序列：工具的参数、输出和网页标题经过 `safeLines()`（或在它之上的 `oneLine()`），其他文字经过 `safeText()`。它们可能来自磁盘上的任意文件或网页，不能让其中的控制序列和控制字符控制终端。新增显示后端文字的地方也要这样做。
@@ -440,6 +454,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 回答中途插进来的消息：假模型的第一个回答函数在返回工具调用之前，自己用 `submit`（`whenBusy: "steer"`）插一句，这句在这一轮工具执行完以后放进对话，下一个回答再调用 `note`。不靠 sleep 卡时间。
     - 两个对话同时记：两个对话的第一个回答函数都等到两边的请求都到了才返回（`Promise.withResolvers` 做的栅栏），两次 `note` 几乎同时执行。
     - 手工改：测试直接改笔记文件（改内容、删一条、加一条手写的，写成带 BOM 和 `\r\n` 的），之后看搜到的和写回的；后端停着时改、删掉或写坏 index.db，用同一个数据目录再启动一次。
+    - 自动附上（`attach.test.ts`）：假模型的回答函数记下每次请求的消息，去掉时间标记以后看每条用户消息后面附了什么。重试用一个可以重试的出错回答（`stopReason: "error"`，说明是 overloaded），pi-durable 默认等 2 秒再请求；重启用同一个数据目录再启动一次；压缩照下面"压缩"的办法。"B-5 以前的消息"是先删掉附上记录、再重启。推送用两个协议客户端，一个在看这个对话、一个没在看。
+    - CLI：附上的几行用构造好的状态测排列（紧接在用户消息下面）；界面另有一条接真实后端，模型先记一条，下一条消息附上它。pi-tui 只写出变了的行，附上的几行和状态栏的刷新交错写出，接真实后端的那条分开查每一行。
   - 源码文本：`source-text.test.ts` 按字节检查 `src/` 和 `test/` 的 .ts 文件里没有 U+FEFF 字符本身。它在编辑器和 diff 里看不见，要写成转义；AI 工具的参数里写的转义，有时会被转成字符本身。
   - 改错检查：阶段收尾时，把这个阶段的产品代码一处一处故意改错，看测试能不能发现。改错写成精确替换放在临时脚本里，每处只跑相关的测试，跑完立即恢复原文；先在没改过的代码上跑一遍对照。在 Windows 上，脚本里的路径盘符要大写，小写时 vitest 认不出测试文件，一个测试也不跑，退出码照样是 1，看上去像是"发现了"。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。

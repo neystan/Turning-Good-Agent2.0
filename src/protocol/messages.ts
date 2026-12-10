@@ -69,6 +69,14 @@ const AddProviderRequest = obj({
 	modelIds: opt(arr(NonEmpty, { minItems: 1 })),
 });
 
+/** 取几条用户消息附上的笔记（阶段文档 B-5 的 6.7）：最多 200 个条目编号。 */
+const AttachedNotesRequest = obj({
+	type: lit("attachedNotes"),
+	id: NonEmpty,
+	conversationId: PositiveId,
+	entryIds: arr(PositiveId, { minItems: 1, maxItems: 200 }),
+});
+
 const RequestSchema = union([
 	WatchRequest,
 	UnwatchRequest,
@@ -81,6 +89,7 @@ const RequestSchema = union([
 	SetModelRequest,
 	ResolveProviderRequest,
 	AddProviderRequest,
+	AttachedNotesRequest,
 ]);
 const requestValidator = compile(RequestSchema);
 
@@ -112,7 +121,12 @@ export type ResultValue = {
 	resolveProvider: { provider: string; builtin: boolean };
 	/** 写进 models.json 的厂商；created 表示是不是新加的，原来就有时是换了密钥。 */
 	addProvider: { provider: string; created: boolean };
+	/** 请求里的条目中附上了笔记的那些，每条附着的笔记；没附上的不列。 */
+	attachedNotes: { items: { entryId: number; notes: AttachedNoteSummary[] }[] };
 };
+
+/** 附在一条用户消息后面的一条笔记：编号和内容（附上那一刻的原文）。 */
+export type AttachedNoteSummary = { id: string; content: string };
 
 /** 一个模型：厂商 ID 和模型 ID，和 pi-durable 的 ModelRef 形状相同。 */
 export type ModelRef = Static<typeof ModelRefSchema>;
@@ -150,7 +164,9 @@ export type WatchEndReason = WatchEnd["kind"];
 export type Push =
 	| { type: "watch.value"; conversationId: number; value: ConversationView }
 	| { type: "watch.ops"; conversationId: number; ops: readonly Op[] }
-	| { type: "watch.end"; conversationId: number; reason: WatchEndReason };
+	| { type: "watch.end"; conversationId: number; reason: WatchEndReason }
+	/** 一条用户消息附上了笔记，或者删笔记让它附着的笔记变了；notes 为空表示这条消息后面不再附任何笔记。 */
+	| { type: "notes.attached"; conversationId: number; entryId: number; notes: AttachedNoteSummary[] };
 
 /** 后端发给 CLI 的所有消息。 */
 export type ServerMessage = Result | Push;
@@ -186,6 +202,7 @@ const KEYWORD_TEXT: Readonly<Record<string, string>> = {
 	maximum: "超出允许的范围",
 	minLength: "不能为空",
 	minItems: "至少要有一项",
+	maxItems: "超出允许的项数",
 	enum: "取值不对",
 	anyOf: "不认识的消息种类",
 };

@@ -5,6 +5,7 @@ import type { ConnectionState, PendingMessage } from "../src/cli/connection.ts";
 import {
 	AnswerView,
 	ago,
+	attachedNotesView,
 	type CallArgs,
 	conversationItem,
 	currentModel,
@@ -66,6 +67,7 @@ function stateWith(options: {
 		pending: options.pending ?? [],
 		error: options.error,
 		connectFailure: options.connectFailure,
+		attachedNotes: new Map(),
 	};
 }
 
@@ -346,6 +348,21 @@ describe("工具调用的显示", () => {
 			"  完成",
 		]);
 		expect(shown({ action: "delete", id: "n5131" })).toEqual(["▸ note  n5131", "  完成"]);
+	});
+
+	it("附上的笔记：灰色的附上了几条，下面每条一行编号和内容，缩进两格，按宽度截断，去掉控制序列", () => {
+		const view = attachedNotesView([
+			{ id: "n5130", content: "用户的车险 2027-03-15 到期，打算换一家保险公司" },
+			{ id: "h1a2b3c4d", content: "第一行\n第二行\x1b]0;改标题\x07" },
+		]);
+		expect(textOf(view, 30)).toEqual([
+			"  附上了 2 条记忆",
+			"  n5130 用户的车险 2027-03-15…",
+			"  h1a2b3c4d 第一行 第二行",
+		]);
+		const lines = view.render(30);
+		expect(lines[0]).toContain("\x1b[38;5;8m");
+		for (const line of lines) expect(line).not.toMatch(/\x1b\]0;|\x07/);
 	});
 
 	it("recall：调用行写关键词，看前后文时写条目几前后；结果行写找到几条笔记", () => {

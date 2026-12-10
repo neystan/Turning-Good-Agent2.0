@@ -2,6 +2,7 @@
 // 网页工具，网页工具结果开头的外部内容提示，修改 TGA.md 的工具，以及记笔记、找记忆的工具。
 import type { Message } from "@earendil-works/pi-ai";
 import {
+	type Cursor,
 	defineExtension,
 	type Extension,
 	GenerationTask,
@@ -15,6 +16,7 @@ import {
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { isCompactionSummary } from "./compaction-summary.ts";
 import { WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
 import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools.ts";
@@ -53,9 +55,6 @@ const bashParameters = obj(
 	},
 	{ open: true },
 );
-
-/** pi-durable 压缩摘要固定的开头。pi 没有导出它，这里留一份副本，用来认出摘要。 */
-const SUMMARY_OPENING = "The conversation history before this point was compacted into the following summary:";
 
 /** Intl 给出的英文星期缩写对应的中文。 */
 const WEEKDAYS: Readonly<Record<string, string>> = {
@@ -146,10 +145,8 @@ export function timeStamp(timestamp: number, timeZone: string): string {
  * 内容是列表（带图片）时在最前面加一段只有标记的文字。返回新的消息，不改原来的。
  */
 export function stampMessage(message: Message, timeZone: string): Message {
-	if (message.role !== "user") return message;
+	if (message.role !== "user" || isCompactionSummary(message)) return message;
 	const { content } = message;
-	const opening = typeof content === "string" ? content : content[0]?.type === "text" ? content[0].text : "";
-	if (opening.startsWith(SUMMARY_OPENING)) return message;
 	const stamp = timeStamp(message.timestamp, timeZone);
 	if (typeof content === "string") return { ...message, content: `${stamp} ${content}` };
 	return { ...message, content: [{ type: "text", text: stamp }, ...content] };
@@ -221,7 +218,8 @@ function environmentSection(env: ExecutionEnv | undefined, timeZone: string): st
  * - 系统提示片段 memory（MEMORY_SECTION），讲笔记和自动附上的笔记，内容固定；
  * - 系统提示片段 environment（environmentSection）。每个对话的内容固定，数据目录或系统时区变了才变，变时 pi-durable
  *   写一条 pi.system，平时不打乱厂商的缓存；
- * - beforeRequest 钩子：发给模型的用户消息加上发送时间，只用于这一次请求，存储不变。旧消息每次加的标记都一样；
+ * - beforeRequest 钩子：先自动附上笔记（memory.attach()，按附上记录原样附上，新消息去找），再给用户消息加上发送时间；
+ *   都只用于这一次请求，存储不变。旧消息每次附的笔记和加的标记都一样，前面的内容不变，厂商的缓存用得上；
  * - 用 wrapTool 改装 pi 的 CodingTools：写、编辑、bash 按顺序执行；bash 另外补上默认超时、限制上限，说明跟着改。
  *   wrapTool 只按名字找要改装的工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写），改装的是对话实际用的那个；
  *   读保持 pi 的默认，只有读的一轮照常同时执行；
@@ -249,7 +247,11 @@ export function tgaExtension(dataDir: string, web: WebTools, memory: Memory): Ex
 		],
 		hooks: [
 			hook(GenerationTask, {
-				beforeRequest: ({ messages }) => ({ messages: messages.map((message) => stampMessage(message, timeZone)) }),
+				beforeRequest: async ({ messages }, api, context) => {
+					const pages = (cursor: Cursor | undefined) => api.entries({ order: "descending" }, 50, cursor, context);
+					const attached = await memory.attach(api.conversationId, messages, pages);
+					return { messages: attached.map((message) => stampMessage(message, timeZone)) };
+				},
 			}),
 			hook(ToolTask, { afterTool: (call, result) => markExternal(call, result) }),
 		],

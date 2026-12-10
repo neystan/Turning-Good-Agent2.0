@@ -35,6 +35,7 @@ const EMPTY: ConnectionState = {
 	pending: [],
 	error: undefined,
 	connectFailure: undefined,
+	attachedNotes: new Map(),
 };
 
 /** 测试用的条目。 */
@@ -71,6 +72,7 @@ const FULL: ConnectionState = {
 	pending: [{ requestId: "r-3", text: "第三个问题", status: "waiting" }],
 	error: undefined,
 	connectFailure: undefined,
+	attachedNotes: new Map(),
 };
 
 /** 假连接：记下界面发出的请求。消息默认都能加进待发列表。 */
@@ -170,6 +172,23 @@ describe("界面", () => {
 		].map((part) => text.indexOf(part));
 		expect(positions.every((position) => position >= 0)).toBe(true);
 		expect(positions).toEqual([...positions].sort((a, b) => a - b));
+	});
+
+	it("附上了笔记的用户消息：下面紧接着灰色的附上了几条和每条一行；附上的变了，这一条重新显示", async () => {
+		const { terminal, app } = open(EMPTY);
+		await vi.waitFor(() => expect(terminal.output).toContain("连接中"));
+		let mark = terminal.output.length;
+		const notes = [{ id: "n5130", content: "用户的车险 2027-03-15 到期" }];
+		app.update({ ...FULL, attachedNotes: new Map([[1, notes]]) });
+		await vi.waitFor(() => expect(terminal.output.slice(mark)).toContain("第三个问题"));
+		expect(stripTerminalSequences(terminal.output.slice(mark))).toMatch(
+			/› 第一个问题\s+附上了 1 条记忆\s+n5130 用户的车险 2027-03-15 到期\s+第一个回答/,
+		);
+
+		mark = terminal.output.length;
+		app.update({ ...FULL, attachedNotes: new Map([[1, [...notes, { id: "n5131", content: "车险报价 3900 元" }]]]) });
+		await vi.waitFor(() => expect(terminal.output.slice(mark)).toContain("n5131 车险报价 3900 元"));
+		expect(stripTerminalSequences(terminal.output.slice(mark))).toContain("附上了 2 条记忆");
 	});
 
 	it("排队的长消息折叠显示，回答流式更新时不整屏重画", async () => {
@@ -508,6 +527,31 @@ describe("工具调用", () => {
 		expect(text).toMatch(/ {2}- 先说结论。\s+\+ 喜欢简短的回答\s+\+ 先说结论，再讲理由。/);
 		expect(text).toContain("  出错：第 1 处修改的 oldText 在 TGA.md 里找不到");
 	}, 20_000);
+
+	it("接上真实的后端：note 的调用行和结果行；下一条消息附上了这条笔记，消息下面显示附上了几条、每条的编号和内容", async () => {
+		const { server, faux } = await startTestServer();
+		const terminal = await openConnected(server.port, server.token, "已连接 · #1 · 空闲 · faux/faux-1");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("note", { action: "add", scope: "global", content: "用户的车险 2027-03-15 到期" })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("记下了"),
+			fauxAssistantMessage("快到期了"),
+		]);
+		terminal.type("记一下车险的到期日");
+		terminal.type("\r");
+		await vi.waitFor(() => expect(screen(terminal)).toContain("记下了"), { timeout: 15_000 });
+		expect(screen(terminal)).toContain("▸ note  用户的车险 2027-03-15 到期");
+		expect(screen(terminal)).toMatch(/ {2}记下了 n\d+（全局）/);
+		const mark = terminal.output.length;
+		terminal.type("车险快到期了吧");
+		terminal.type("\r");
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("快到期了"), { timeout: 15_000 });
+		// pi-tui 只写出变了的行，附上的几行和状态栏的刷新交错写出，所以分开查；排在消息下面另有一条用构造的状态测。
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("  附上了 1 条记忆"), { timeout: 15_000 });
+		expect(screen(terminal, mark)).toMatch(/ {2}n\d+ 用户的车险 2027-03-15 到期/);
+	}, 30_000);
 });
 
 describe("斜杠命令和对话列表", () => {

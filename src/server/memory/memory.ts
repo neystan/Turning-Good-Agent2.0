@@ -1,8 +1,12 @@
-// 记忆（阶段文档 B-5）：把笔记文件（notes.ts）和全文索引（search-index.ts）合成一个 Memory。
-// 后端启动时建一个，交给 TGA 扩展的工具用。改笔记文件和笔记索引的操作排一个队，一个做完再做下一个，不同对话之间也是。
+// 记忆（阶段文档 B-5）：把笔记文件（notes.ts）、全文索引（search-index.ts）和附上记录（recall.ts）合成一个 Memory。
+// 后端启动时建一个，交给 TGA 扩展（工具和发请求前的钩子）和网关（附上记录的请求和推送）。
+// 改笔记文件、附上记录和笔记索引的操作排一个队，一个做完再做下一个，不同对话之间也是。
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import type { Message } from "@earendil-works/pi-ai";
+import type { Cursor, EntryRecord, Page } from "@earendil-works/pi-durable";
 import { removeLeftoverTempsIn } from "../../shared/atomic-write.ts";
+import { isCompactionSummary } from "../compaction-summary.ts";
 import {
 	byScope,
 	minuteText,
@@ -10,6 +14,7 @@ import {
 	NoteFiles,
 	type NoteScope,
 	normalizeContent,
+	noteMeta,
 	notesOf,
 	replacingNote,
 	scopeFromKey,
@@ -17,10 +22,22 @@ import {
 	withNote,
 	withoutNote,
 } from "./notes.ts";
+import {
+	ATTACH_LIMIT,
+	type AttachChange,
+	type AttachedNote,
+	AttachedRecords,
+	type AttachRecord,
+	userText,
+	withAttached,
+} from "./recall.ts";
 import { MAX_QUERY_TERMS, type NoteHit, queryTerms, SearchIndex } from "./search-index.ts";
 
 /** 记一条笔记后，最多列出这么多条相似的旧笔记。 */
 const SIMILAR_LIMIT = 3;
+
+/** 找新消息的条目编号时，最多往前读几页（每页 50 条）。 */
+const ENTRY_PAGES = 4;
 
 /** 谁在写：哪个对话、正在回答的用户消息（条目编号，找不到时没有）、后端的时钟（毫秒）。来源由它生成，模型改不了。 */
 export type Writer = { readonly conversationId: number; readonly entryId?: number; readonly time: number };
@@ -35,14 +52,25 @@ export type EditOutcome =
 	| { readonly kind: "edited"; readonly note: Note; readonly previous: string }
 	| { readonly kind: "unchanged"; readonly note: Note };
 
+/** 给 CLI 看的一条附上的笔记：编号和内容。 */
+export type AttachedNoteView = { readonly id: string; readonly content: string };
+
+/** 一条用户消息现在附着的笔记（空的表示不再附任何笔记），通知正在看这个对话的 CLI。 */
+export type AttachedEvent = {
+	readonly conversationId: number;
+	readonly entryId: number;
+	readonly notes: readonly AttachedNoteView[];
+};
+
+/** 从新到旧读一页这个对话的条目（发请求前的钩子用 pi-durable 的 HookApi.entries 实现）。 */
+export type EntryPages = (cursor: Cursor | undefined) => Promise<Page<EntryRecord, Cursor>>;
+
 /** 数据目录里放记忆的目录。 */
 export function memoryDir(dataDir: string): string {
 	return join(dataDir, "memory");
 }
 
-/**
- * 分数不到第一名一半的不要（阶段文档 B-5 的 6.2、6.4）：hits 已按分数从高到低排好。
- */
+/** 分数不到第一名一半的不要（阶段文档 B-5 的 6.2、6.4）：hits 已按分数从高到低排好。 */
 function closeToTop(hits: readonly NoteHit[]): NoteHit[] {
 	const top = hits[0]?.score ?? 0;
 	return hits.filter((hit) => hit.score >= top / 2);
@@ -58,33 +86,64 @@ function missing(id: string): Error {
 	return new Error(`找不到笔记 ${id}，可能已经删了；用 recall 搜一下`);
 }
 
+/** 给 CLI 看的附上的笔记：只要编号和内容。 */
+function viewOf(notes: readonly AttachedNote[]): AttachedNoteView[] {
+	return notes.map((note) => ({ id: note.id, content: note.content }));
+}
+
 /**
- * 记忆：笔记文件、全文索引和写入的队列。用 Memory.open() 建。
- * 每个操作开始前先看一眼要用到的笔记文件有没有被手工改过（refresh），改过的重新读、重建它的索引。
+ * 按消息的时间找这些用户消息的条目编号：从这个对话最新的条目往前读，最多 ENTRY_PAGES 页。
+ * 时间相同的几条（极少见）取最新的那条。找不到的不在结果里。
+ */
+async function entryIdsByTime(pages: EntryPages, times: ReadonlySet<number>): Promise<Map<number, number>> {
+	const found = new Map<number, number>();
+	let cursor: Cursor | undefined;
+	for (let page = 0; page < ENTRY_PAGES && found.size < times.size; page++) {
+		const { items, next } = await pages(cursor);
+		for (const entry of items) {
+			const timestamp = entry.kind === "pi.user" ? entry.model?.[0]?.timestamp : undefined;
+			if (timestamp !== undefined && times.has(timestamp) && !found.has(timestamp)) found.set(timestamp, entry.id);
+		}
+		if (next === undefined) break;
+		cursor = next;
+	}
+	return found;
+}
+
+/**
+ * 记忆：笔记文件、全文索引、附上记录和写入的队列。用 Memory.open() 建。
+ * 每个操作开始前先看一眼要用到的笔记文件有没有被手工改过（refresh），改过的重新读、重建它的索引；
+ * 手工删掉的笔记，同时从附上记录里清掉。
  */
 export class Memory {
 	readonly #files: NoteFiles;
 	readonly #index: SearchIndex;
+	readonly #records: AttachedRecords;
 	readonly #timeZone: string;
+	readonly #log: (line: string) => void;
+	readonly #listeners = new Set<(event: AttachedEvent) => void>();
 	#queue: Promise<unknown> = Promise.resolve();
 
-	private constructor(files: NoteFiles, index: SearchIndex, timeZone: string) {
-		this.#files = files;
+	private constructor(dir: string, index: SearchIndex, log: (line: string) => void) {
+		this.#files = new NoteFiles(dir, log);
 		this.#index = index;
-		this.#timeZone = timeZone;
+		this.#records = new AttachedRecords(join(dir, "attached"), log);
+		this.#timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		this.#log = log;
 	}
 
 	/**
-	 * 打开数据目录里的记忆：建 memory/（只有自己能进，0700），删掉上次没写完的临时文件，打开全文索引（不能用时删掉重建），
-	 * 读一遍所有笔记文件，大小和修改时间和索引里记的不同的（包括后端停着时被手工改过的）重建索引。
+	 * 打开数据目录里的记忆：建 memory/（只有自己能进，0700），删掉 memory/ 和它下面 conversations/、attached/ 里
+	 * 上次没写完的临时文件，打开全文索引（不能用时删掉重建），读一遍所有笔记文件，大小和修改时间和索引里记的不同的
+	 * （包括后端停着时被手工改过的）重建索引，手工删掉的从附上记录里清掉。
 	 * 来源里的时间按后端的系统时区写，启动时读一次，和时间标记一样。只在拿到单实例锁以后调用。
 	 */
 	static async open(dataDir: string, log: (line: string) => void): Promise<Memory> {
 		const dir = memoryDir(dataDir);
 		await mkdir(dir, { recursive: true, mode: 0o700 });
-		for (const sub of [dir, join(dir, "conversations")]) await removeLeftoverTempsIn(sub, log);
+		for (const sub of [dir, join(dir, "conversations"), join(dir, "attached")]) await removeLeftoverTempsIn(sub, log);
 		const index = SearchIndex.open(join(dir, "index.db"), log);
-		const memory = new Memory(new NoteFiles(dir, log), index, Intl.DateTimeFormat().resolvedOptions().timeZone);
+		const memory = new Memory(dir, index, log);
 		try {
 			await memory.#queued(() => memory.#refresh("all"));
 		} catch (error) {
@@ -97,6 +156,12 @@ export class Memory {
 	/** 关掉全文索引。可以重复调用；之后不能再用这个 Memory。 */
 	close(): void {
 		this.#index.close();
+	}
+
+	/** 有新的附上记录、或者删笔记让某条记录变了时调用 listener（网关推送给 CLI）。返回取消的函数。 */
+	onAttached(listener: (event: AttachedEvent) => void): () => void {
+		this.#listeners.add(listener);
+		return () => this.#listeners.delete(listener);
 	}
 
 	/**
@@ -138,7 +203,10 @@ export class Memory {
 		});
 	}
 
-	/** 删一条：从文件里删掉它的两行（手写的是一行），从全文索引里删掉。可以删任何范围的笔记。返回删掉的那条。 */
+	/**
+	 * 删一条：从文件里删掉它的两行（手写的是一行），从全文索引里删掉，再从各对话的附上记录里清掉。
+	 * 可以删任何范围的笔记。返回删掉的那条。
+	 */
 	deleteNote(id: string): Promise<Note> {
 		return this.#queued(async () => {
 			await this.#refresh("all");
@@ -148,6 +216,7 @@ export class Memory {
 			if (file === undefined) throw missing(id);
 			const stamp = await this.#files.write(withoutNote(file, id));
 			this.#index.deleteNote(scopeKey(note.scope), id, stamp);
+			await this.#purge(new Set([id]));
 			return note;
 		});
 	}
@@ -166,6 +235,92 @@ export class Memory {
 		});
 	}
 
+	/**
+	 * 自动附上（阶段文档 B-5 的 6.4），发请求前的钩子调用：返回附上了笔记的消息，只用于这一次请求。
+	 * - 每条用户消息（压缩摘要除外）按时间找它的附上记录：有记录的照原样附上；没有记录、又在最后一条回答之后的
+	 *   （这次要回应的新消息，包括回答中途插进来的），就去找、写记录、再附上；在之前的（B-5 以前的旧消息）不附。
+	 * - 找：用这条消息的文字，在全局和本对话的笔记里按 BM25 找，去掉上下文里已经附过的，分数不到第一名一半的不要，
+	 *   最多 ATTACH_LIMIT 条。只查索引，不按字面补查。新消息的条目编号用 pages 从最新的条目往前找。
+	 * 出错时（比如索引坏了、写不了文件）记一行日志，这次请求不附笔记，回答照常进行。
+	 */
+	async attach(conversationId: number, messages: readonly Message[], pages: EntryPages): Promise<readonly Message[]> {
+		try {
+			return await this.#queued(() => this.#attach(conversationId, messages, pages));
+		} catch (error) {
+			this.#log(
+				`对话 ${conversationId} 附上笔记时出错，这次请求不附：${error instanceof Error ? error.message : String(error)}`,
+			);
+			return messages;
+		}
+	}
+
+	/** attach() 在队列里做的部分。 */
+	async #attach(conversationId: number, messages: readonly Message[], pages: EntryPages): Promise<readonly Message[]> {
+		// 先跟上手工改动：全局和本对话的笔记文件里手工删掉的，要先从附上记录里清掉，再照记录附上。
+		await this.#refresh(["global", conversationId]);
+		const records = await this.#records.load(conversationId);
+		const lastAnswer = messages.findLastIndex((message) => message.role === "assistant");
+		const shown = new Set<string>();
+		const fresh: number[] = [];
+		for (const [index, message] of messages.entries()) {
+			if (message.role !== "user" || isCompactionSummary(message)) continue;
+			const record = records.get(message.timestamp);
+			if (record !== undefined) for (const note of record.notes) shown.add(note.id);
+			else if (index > lastAnswer && !fresh.includes(message.timestamp)) fresh.push(message.timestamp);
+		}
+		if (fresh.length > 0) {
+			const entryIds = await entryIdsByTime(pages, new Set(fresh));
+			for (const time of fresh) {
+				const message = messages.find((item) => item.role === "user" && item.timestamp === time);
+				if (message?.role !== "user") continue;
+				const notes = this.#attachable(userText(message), conversationId, shown);
+				for (const note of notes) shown.add(note.id);
+				const entryId = entryIds.get(time);
+				const record: AttachRecord = { time, ...(entryId === undefined ? {} : { entryId }), notes };
+				await this.#records.append(conversationId, record);
+				if (notes.length > 0 && entryId !== undefined)
+					this.#emit({ conversationId, entryId, notes: viewOf(notes) });
+			}
+		}
+		return messages.map((message) => {
+			if (message.role !== "user" || isCompactionSummary(message)) return message;
+			const record = records.get(message.timestamp);
+			return record === undefined ? message : withAttached(message, record.notes);
+		});
+	}
+
+	/** 为一条新消息找要附上的笔记，拼好括号里的说明；shown 是上下文里已经附过的笔记的编号。 */
+	#attachable(text: string, conversationId: number, shown: ReadonlySet<string>): AttachedNote[] {
+		const hits = this.#index
+			.searchNotes(queryTerms(text), ["global", scopeKey(conversationId)], ATTACH_LIMIT + shown.size)
+			.filter((hit) => !shown.has(hit.id));
+		return closeToTop(hits)
+			.slice(0, ATTACH_LIMIT)
+			.flatMap((hit) => {
+				const note = this.#files.find(hit.id);
+				return note === undefined
+					? []
+					: [{ id: note.id, content: note.content, meta: noteMeta(note, conversationId) }];
+			});
+	}
+
+	/** 给 CLI 的附上记录：这些条目里附上了笔记的，每条的编号和内容。 */
+	attachedNotes(
+		conversationId: number,
+		entryIds: readonly number[],
+	): Promise<{ entryId: number; notes: AttachedNoteView[] }[]> {
+		return this.#queued(async () => {
+			const wanted = new Set(entryIds);
+			const items: { entryId: number; notes: AttachedNoteView[] }[] = [];
+			for (const record of (await this.#records.load(conversationId)).values()) {
+				if (record.entryId !== undefined && wanted.has(record.entryId) && record.notes.length > 0) {
+					items.push({ entryId: record.entryId, notes: viewOf(record.notes) });
+				}
+			}
+			return items;
+		});
+	}
+
 	/** 来源的一项（除了"记"或"改"本身）：对话、条目、按系统时区写到分钟的时间。 */
 	#source(writer: Writer) {
 		return {
@@ -179,6 +334,7 @@ export class Memory {
 	 * 让内存里的笔记和全文索引跟上磁盘上的笔记文件："all" 是所有的文件（加上索引里记着、文件可能已经被删掉的范围），
 	 * 否则只看给定的范围。每个范围都拿索引里记的大小和修改时间和文件现在的比，不一样就整个重建它的索引：
 	 * 后端启动时大多一样，不用重建；上次写完文件、更新索引时出了错，这里也能补上。读不了的文件不动它的索引。
+	 * 重建时索引里有、文件里没有了的笔记（手工删掉的），从附上记录里清掉。
 	 */
 	async #refresh(which: "all" | readonly NoteScope[]): Promise<void> {
 		let scopes: readonly NoteScope[];
@@ -195,11 +351,38 @@ export class Memory {
 			scopes = which;
 		}
 		await this.#files.refresh(scopes);
+		const removed = new Set<string>();
 		for (const scope of scopes) {
 			const state = this.#files.state(scope);
 			const key = scopeKey(scope);
 			if (state === undefined || this.#index.fileStamp(key) === state.stamp) continue;
+			const now = new Set(state.notes.map((note) => note.id));
+			for (const { id } of this.#index.notesOf(key)) if (!now.has(id)) removed.add(id);
 			this.#index.replaceScope(key, state.notes, state.stamp);
+		}
+		// 编号从一个文件挪到了另一个文件（比如开发者把一条剪切过去）的，不算删掉。
+		for (const id of removed) if (this.#files.find(id) !== undefined) removed.delete(id);
+		if (removed.size > 0) await this.#purge(removed);
+	}
+
+	/** 从各对话的附上记录里清掉这些笔记，变了的记录通知 CLI。 */
+	async #purge(ids: ReadonlySet<string>): Promise<void> {
+		const changes: AttachChange[] = await this.#records.purge(ids);
+		for (const { conversationId, record } of changes) {
+			if (record.entryId !== undefined) {
+				this.#emit({ conversationId, entryId: record.entryId, notes: viewOf(record.notes) });
+			}
+		}
+	}
+
+	/** 通知所有监听者；监听者出错不影响别的监听者和记忆本身。 */
+	#emit(event: AttachedEvent): void {
+		for (const listener of this.#listeners) {
+			try {
+				listener(event);
+			} catch (error) {
+				this.#log(`推送附上记录时出错：${error instanceof Error ? error.message : String(error)}`);
+			}
 		}
 	}
 

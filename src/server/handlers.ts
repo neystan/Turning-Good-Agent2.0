@@ -1,5 +1,5 @@
-// watch / unwatch / submit / abort / entries / create / list / models / setModel / resolveProvider / addProvider
-// 十一种请求的处理函数。每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
+// watch / unwatch / submit / abort / entries / create / list / models / setModel / resolveProvider / addProvider /
+// attachedNotes 十二种请求的处理函数。每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
 import { listConversations } from "./conversations.ts";
+import type { Memory } from "./memory/memory.ts";
 import type { ModelConfig } from "./model-config.ts";
 import { providerForUrl, type ResolvedProvider } from "./models.ts";
 
@@ -21,6 +22,8 @@ export type HandlerContext = {
 	readonly harness: Harness;
 	/** 模型配置：列出模型、换模型时先重新读取 models.json。 */
 	readonly models: ModelConfig;
+	/** 笔记：取附上记录。 */
+	readonly memory: Memory;
 	/** 后端是否正在关闭：关闭期间出的错一律回 unavailable。 */
 	readonly closing: () => boolean;
 	/** 写后端日志。不能写入令牌、密钥和对话内容。 */
@@ -46,6 +49,7 @@ type CreateRequest = Extract<Request, { type: "create" }>;
 type SetModelRequest = Extract<Request, { type: "setModel" }>;
 type ResolveProviderRequest = Extract<Request, { type: "resolveProvider" }>;
 type AddProviderRequest = Extract<Request, { type: "addProvider" }>;
+type AttachedNotesRequest = Extract<Request, { type: "attachedNotes" }>;
 
 /** 能预料到的请求错误：带上错误码和给人看的中文说明。 */
 class RequestError extends Error {
@@ -99,6 +103,8 @@ function respond(context: HandlerContext, peer: Peer, request: Exclude<Request, 
 			return resolveProvider(request);
 		case "addProvider":
 			return addProvider(context.models, request);
+		case "attachedNotes":
+			return attachedNotes(context, request);
 	}
 }
 
@@ -199,6 +205,15 @@ async function abort(harness: Harness, request: AbortRequest): Promise<ResultVal
 	const conversation = await findConversation(harness, request.conversationId);
 	await conversation.abort(BACKGROUND_CONTEXT);
 	return null;
+}
+
+/** 几条用户消息附上的笔记：只列附上了笔记的条目。对话不存在时报 not_found。 */
+async function attachedNotes(
+	context: HandlerContext,
+	request: AttachedNotesRequest,
+): Promise<ResultValue["attachedNotes"]> {
+	await findConversation(context.harness, request.conversationId);
+	return { items: await context.memory.attachedNotes(request.conversationId, request.entryIds) };
 }
 
 /** 分页读取对话的条目。cursor 要原样传回上一页的 next，否则 pi-durable 报 StorageRequestError。 */
