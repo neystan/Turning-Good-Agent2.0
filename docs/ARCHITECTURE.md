@@ -25,11 +25,13 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
       │  extension 里的笔记：server/memory ⇄ <数据目录>/memory/（笔记文件、全文索引和笔记的向量 index.db、附上记录）、<数据目录>/models/（向量模型）
       │     note 和 recall 用；发请求前的钩子给用户消息附上笔记
       │     对话的索引：经只读提交读 tga.db 的条目，补进 index.db（启动后在后台补，搜对话前补）
+      │  extension 里的任务：定时任务 server/schedule、后台命令 server/background、子 agent server/subagent 和送信 server/relay
       ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env
       │     ⇅ 一条 pi-env 连接（守护进程的标准输入输出），所有对话共用
       │  pi-env 的守护进程 → 工作文件夹、bash（Windows 上是 Git Bash）
       │     本机模式：直接在本机启动，和后端同一个账户，工作文件夹是 workspace/<编号>/
       │     容器模式（--sandbox）：用 podman exec 在容器里启动，工作文件夹是容器里的 /workspace/<编号>/
+      │     子 agent 的工作文件夹在主对话的文件夹里：…/<主对话编号>/a<编号>/
       ↓
   tga.db（SQLite，所有对话）
 ```
@@ -49,10 +51,11 @@ src/
 ├─ protocol/messages.ts
 ├─ shared/   atomic-write.ts  time-parts.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
-│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts
+│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts  relay.ts
 │            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts  memory/scoring.ts
 │            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
 │            background/command.ts  background/bash.ts
+│            subagent/child.ts  subagent/text.ts  subagent/tool.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
@@ -102,7 +105,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`shared/atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
   - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
-  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web, memory, abortTask)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数，`memory` 是笔记）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`）、`onReport` 和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`），其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
+  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web, memory, abortTask)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数，`memory` 是笔记）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`，经 `subagent/child.ts` 的 `subagentEnv()` 包一层：异步，读对话上的 `tga.subagent`，子对话填上 `parent`）、`onReport` 和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`），其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
   - `abortTask` 是给 `schedule` 取消定时任务用的函数：工具接口里没有能中止别人的任务的操作，要用 `Harness.abortTask()`，可扩展要在 Harness 打开之前装好。所以先交给扩展一个函数，`Harness.open()` 成功以后才接上打开的 Harness；在那之前调用（正常不会发生）抛错。
   - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
   - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
@@ -113,14 +116,14 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     |---|---|---|
     | 启动守护进程的命令 | pi-env 包里本机平台的守护进程（`localDaemon()`）。写成函数：这个系统没有对应的守护进程时，是用到工具时出错，不是后端启动不了 | `podman exec --interactive <容器名> /opt/pi-env/pi-env`。`podman exec` 不把后端的环境变量带进容器 |
     | 执行环境的 `id` | `tga-local` | `tga-sandbox:<容器名>` |
-    | 工作文件夹（`cwd`） | `workspaceDir()`：`<数据目录>/workspace/<编号>` | `/workspace/<编号>`，容器里的路径 |
+    | 工作文件夹（`cwd`） | `workspaceDir()`：`<数据目录>/workspace/<编号>`；子对话（给了 `parent`）是主对话的那个加 `a<编号>` | `/workspace/<编号>`，容器里的路径；子对话是 `/workspace/<主对话编号>/a<编号>` |
     | `place` | `{ kind: "local", platform, dataDir }` | `{ kind: "sandbox" }` |
 
     - pi-env 在第一次请求时才启动守护进程，断了以后下一次请求再启动。所以容器不可用时后端照常启动，容器恢复以后自动连上。
-    - `env()` 是交给 Harness 的 `env` 函数：只新建一个 `WorkspaceEnv`，不做任何读写。
+    - `env({ conversationId, parent })` 只新建一个 `WorkspaceEnv`，不做任何读写；经 `subagentEnv()` 交给 Harness。`parent` 是子对话的主对话编号：工作文件夹算到主对话的文件夹里（文件夹名是 `subagent/text.ts` 的 `subagentLabel()`），`main` 记下主对话的编号和工作文件夹，浏览器的会话名仍按自己的编号。
     - `close()` 断开连接。
   - `WorkspaceEnv` 是 pi-env 的 `RemoteExecutionEnv` 的子类，当前目录是对话的工作文件夹。
-    - 带着 `place`（执行环境在哪里），片段 `environment` 按它写；带着 `browserSession`（`tga-<对话编号>`），执行命令时用。
+    - 带着 `place`（执行环境在哪里），片段 `environment` 按它写；带着 `browserSession`（`tga-<对话编号>`），执行命令时用；子对话的还带着 `main`（`MainWorkspace`：主对话的编号和工作文件夹），片段 `environment` 和 bash 的改装靠它认出子 agent。
     - 只覆写 `exec()`：
       - 先让守护进程递归建好工作文件夹（工作目录不存在时守护进程拒绝执行）。
       - 给命令加上 `AGENT_BROWSER_SESSION=<browserSession>`，调用方自己传了同名的变量时以调用方的为准。agent-browser 按它分会话，所以每个对话用自己的浏览器（B-4）。由执行环境加而不靠模型写 `--session`：每条 bash 是新的 shell，模型设的变量留不到下一条。容器模式的系统提示写明会话已经分好，不然模型会照 agent-browser 的手册自己生成会话名（`extension.ts`）。
@@ -128,10 +131,10 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `EnvConnection` 是 pi-env 的 `Connection` 的子类，只改出错说明：`info()`、`session()`、`request()` 抛出连接类的失败（`isConnectionLost()`）时，换成"执行环境不可用：<原因>"。执行环境的每个操作都经过这三个方法，所以读、写、编辑、bash 的说明一起变。`lostReason()` 从 pi-env 的说明里取出一行原因，导出给测试用；它认 pi-env 1.5.0 在启动命令的输出前面加的那一行 `remote stderr:`。
   - `logOutput()` 把 pi-env 交出的诊断输出逐行写进后端日志：去掉控制序列和控制字符，开头加"执行环境："，截到 200 个字符。
 - `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, abortTask)` 生成。建扩展时（后端启动时）读一次系统时区，片段、时间标记、定时任务和后台命令都用它。
-  - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)`、`createEditTgaMdTool(dataDir)`、`createNoteTool(memory)`、`createRecallTool(memory)` 和 `createScheduleTool(schedule, timeZone, abortTask)`，按这个顺序。CodingTools 先装，新加的工具都排在工具清单的最后，pi-durable 对已有的对话只是加上它们。
-  - 任务：定时任务的定义 `scheduleTask(timeZone)`（`schedule/task.ts`）和后台命令的定义 `backgroundTask(timeZone)`（`background/command.ts`）放在扩展的 `tasks` 里，pi-durable 按名字 `tga.schedule`、`tga.bg-command` 找到它们；同一个定义也交给建任务的工具用（`schedule` 工具、改装后的 bash）。后台命令的定义两种系统都装：Windows 上的 bash 不建这种任务，但打开 Linux 上建的 tga.db 时留下的任务照常能结束。
+  - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)`、`createEditTgaMdTool(dataDir)`、`createNoteTool(memory)`、`createRecallTool(memory)`、`createScheduleTool(schedule, timeZone, abortTask)` 和 `createSubagentTool(relay)`，按这个顺序。CodingTools 先装，新加的工具都排在工具清单的最后，pi-durable 对已有的对话只是加上它们。
+  - 任务：定时任务的定义 `scheduleTask(timeZone)`（`schedule/task.ts`）和后台命令的定义 `backgroundTask(timeZone)`（`background/command.ts`）放在扩展的 `tasks` 里，还有送信任务 `relayTask(subagentReport)`（`relay.ts`，送回的消息按 `subagent/text.ts` 写）和锚任务 `anchorTask`（`subagent/child.ts`），pi-durable 按名字 `tga.schedule`、`tga.bg-command`、`tga.relay`、`tga.subagent-anchor` 找到它们；同一个定义也交给建任务的工具用（`schedule` 工具、改装后的 bash、`subagent` 工具）。后台命令的定义两种系统都装：Windows 上的 bash 不建这种任务，但打开 Linux 上建的 tga.db 时留下的任务照常能结束。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()`：`WEB_TOOLS` 里的工具（web_search、web_fetch）成功时，在 `output` 最前面单独加一段 `EXTERNAL_CONTENT_NOTICE`；出错的结果和其他工具的结果原样返回。
-  - 提示词片段 `tga_md`、`memory` 和 `environment`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`memory` 是固定的 `MEMORY_SECTION`（`memory/tools.ts`）；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取工作文件夹和 `place`：本机模式由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出，容器模式由 `sandboxEnvironmentText()` 按工作文件夹和时区拼出；讲时间标记的那一句两种模式共用（`timeLine()`）。拿不到 `WorkspaceEnv` 时抛错。
+  - 提示词片段 `tga_md`、`memory` 和 `environment`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`memory` 是固定的 `MEMORY_SECTION`（`memory/tools.ts`）；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取工作文件夹和 `place`：本机模式由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出，容器模式由 `sandboxEnvironmentText()` 按工作文件夹和时区拼出；子对话另给 `mainWorkspace`（`WorkspaceEnv.main`），两者都多写一句上一级是主 agent 的工作文件夹，本机模式的"不要读取"以它为界；讲时间标记的那一句两种模式共用（`timeLine()`）。拿不到 `WorkspaceEnv` 时抛错。
   - `GenerationTask` 的 `beforeRequest` 钩子：先交给 `memory.attach()` 附上笔记（给它一个从新到旧读这个对话条目的函数，用 pi-durable 的 `HookApi.entries`），再用 `stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `shared/time-parts.ts` 的 `timeParts()` 拆出日期、星期、时分和时差。压缩摘要靠 pi-durable 固定的开头认出来（`compaction-summary.ts`）。
   - `wrapTool` 改装 CodingTools 的写、编辑，标成 `executionMode: "sequential"`；bash 的改装是 `background/bash.ts` 的 `bashWrap()`，`background` 按 `process.platform === "linux"` 给。`wrapTool` 只按名字找工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
@@ -147,13 +150,13 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `resolveProvider()`、`addProvider()` 用 `providerForUrl()` 认地址；`addProvider()` 检查 `modelIds` 以后交给模型配置的 `add()`。
   - `attachedNotes()` 先确认对话存在，再从 `Memory.attachedNotes()` 取附上记录。
 - `conversations.ts`：`listConversations()` 列出对话，在一次只读的 `harness.commit()` 里完成。
-  - 用 `scanConversations` 分页读出所有对话；每个对话读 `pi.live`（`LiveDoc`）、从前往后第一条用户消息、从后往前第一条消息，再排序。
+  - 用 `scanConversations` 分页读出所有对话，跳过有归属的（记录里有 `owner`：子 agent 的子对话）；每个对话读 `pi.live`（`LiveDoc`）、从前往后第一条用户消息、从后往前第一条消息，再排序。
   - `titleOf()` 把用户消息变成标题。
 - `tga-md.ts`：TGA.md，所有对话共用的用户画像、TGA 的人设和做事规范。
   - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，严格按 UTF-8 解码（`text-file.ts` 的 `readRawText()`，不合法时抛错，不换成 U+FFFD），去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
-- `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行；`withoutHeaderLine()` 认出并去掉第一行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，前缀放这里，`HEADERS` 里加上它。
+- `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、`SUBAGENT_HEADER`（`［子 agent a`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行；`withoutHeaderLine()` 认出并去掉第一行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，前缀放这里，`HEADERS` 里加上它。
 - `compaction-summary.ts`：`isCompactionSummary()` 认出 pi-durable 的压缩摘要（以一条用户消息的样子出现在请求里，开头是固定的一句英文 `SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。加时间标记、附上笔记都跳过它。
 - `text-file.ts`：给人看、也让人手工改的文本文件（TGA.md、笔记文件）共用的读写细节：`readRawText()` 严格按 UTF-8 读原文（不存在时为 `undefined`），`normalizeText()` 去掉 BOM、换行统一成 `\n`，`restoreFormat()` 写回时恢复原来的 BOM 和换行，`errorCode()` 取错误代号。
 
@@ -171,10 +174,10 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `searchNotes()` 按 BM25 查（`bm25()` 越小越相关，换成越大越相关的分数）；`literalNotes()` 每个关键词一个 `LIKE`，按命中几个排序；范围用 `json_each()` 传进 SQL。写入的方法都在一个事务里做完。
   - 对话消息：`addMessages()` 收一批（已有的条目编号跳过），连同补到的位置和标题（还没有标题时才记）在一个事务里写；`searchMessages()`、`literalMessages()` 和笔记的两种查法一样，范围是 `HistoryFilter`（只搜一个对话、去掉一个对话里从某个条目起的消息）；`historyProgress()`、`historyTitle()` 读补到的位置和标题。
 - `recall.ts`：自动附上的数据和文字。
-  - `withAttached()` 把附上的笔记拼进一条用户消息（文字消息后面加空行和 `attachedBlock()`，列表在最后加一段文字），`userText()` 取消息的文字去找笔记，定时任务、后台命令送来的消息先用 `withoutHeaderLine()`（`header-line.ts`）去掉开头那行。`ATTACH_LIMIT`、`ATTACH_HEADER` 是条数上限和那一段开头的说明。
+  - `withAttached()` 把附上的笔记拼进一条用户消息（文字消息后面加空行和 `attachedBlock()`，列表在最后加一段文字），`userText()` 取消息的文字去找笔记，定时任务、后台命令、子 agent 送来的消息先用 `withoutHeaderLine()`（`header-line.ts`）去掉开头那行。`ATTACH_LIMIT`、`ATTACH_HEADER` 是条数上限和那一段开头的说明。
   - `AttachedRecords`：`memory/attached/<对话编号>.jsonl`，第一次用到时读进内存（按消息的时间），认不出的行跳过；`append()` 往文件末尾加一行（上次写到一半、末尾没有换行时先补一个），`purge()` 从所有对话的记录里去掉一批笔记，改了的文件整份重写，内存里的记录原地换掉，返回改了的记录。
 - `history.ts`：对话的原话，读条目都在调用方给的只读提交（`ReadCommit`）里：后台补索引用 `Harness.commit()`，工具里用 `ToolExecutionApi.commit()`。
-  - `indexedMessage()` 把一个条目变成要收进索引的消息（`pi.user` 的文字、`pi.assistant` 的 text 块，其他条目和没有文字的不收），`entryTitle()` 取标题（`conversations.ts` 的 `titleOf()`），`latestEntries()` 读出所有对话和各自最新的条目编号。`BACKFILL_BATCH` 是补索引时每批读几条。
+  - `indexedMessage()` 把一个条目变成要收进索引的消息（`pi.user` 的文字、`pi.assistant` 的 text 块，其他条目和没有文字的不收），`entryTitle()` 取标题（`conversations.ts` 的 `titleOf()`），`latestEntries()` 读出所有对话和各自最新的条目编号，跳过有归属的对话（子 agent 的子对话不收进索引）。`BACKFILL_BATCH` 是补索引时每批读几条。
   - `readStretch()` 是看前后文：读出起点条目，在它的对话里往前、往后各找几条用户消息和回答（`nearbyMessages()`，跳过工具结果等），写成给模型看的文字（`messageLines()`，每条最多 `MESSAGE_LIMIT` 字）；加起来超过 `STRETCH_LIMIT` 字时，从离起点最远的一头少列几条。
   - `snippet()` 是搜对话结果里的原文片段：从第一个命中的词往前留一点，按码点截。
 - `memory.ts`：`Memory`，把 `NoteFiles`、`SearchIndex` 和 `AttachedRecords` 合在一起。笔记、附上记录的操作排一个队（`#queued()`）；对话的索引另排一个队（`#historyQueued()`），第一次补可能要一阵子，不挡自动附上和记笔记。
@@ -220,10 +223,29 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `start()`：先 `runtime.commit()` 下一步是 `check`，再 `run()`：经 `runtime.env()`（`WorkspaceEnv`）写 `.sh`、执行包装脚本，超时交给执行命令的 `timeout`；结局提交进 `report`。阶段的 context 被中止（Harness 关闭）时直接抛出，不提交，重开以后从 `check` 接着做（pi-durable spec 5.2）。
   - `check()`：只读 `.exit`，是整数就是"跑完了"（不知道用了多久），不然是"被打断了"。不起命令。
   - `report()`：删掉 `.pid`，`readTail()` 按位置只读日志最后 `TAIL_BYTES` 个字节（跳过被截开的那个字），`outputTail()` 去掉控制字符、留最后 `TAIL_LIMIT` 个字；`reportText()` 拼消息，在一次 `runtime.commit()` 里 `handle.submit()`（`whenBusy: "steer"`，`requestId` 是 `bg-command:<任务编号>`）并结束。要送到的对话不在时 `runtime.report()` 记一行，以失败结束。
-  - 写法：`durationText()`（为零的单位不写、满 1 小时不写秒）、`commandLine()`（合成一行、最多 200 个字）、`backgroundLabel()`（`b` 加任务编号）。开头那行的前缀来自 `header-line.ts`。
+  - 写法：`commandLine()`（合成一行、最多 200 个字）、`backgroundLabel()`（`b` 加任务编号）；用时用 `shared/time-parts.ts` 的 `durationText()`。开头那行的前缀来自 `header-line.ts`。
 - `bash.ts`：bash 的改装 `bashWrap({ background, task })`（`extension.ts` 装上）。按顺序执行；`background` 为假时参数和说明只改超时那一句，为真时多 `run_in_background` 和一段说明 `BACKGROUND_NOTE`。
   - `bashPlan()` 决定前台还是后台、时限多少（纯函数，测试直接测）。前台交给 pi 的 bash；pi 的 bash 超时抛出"Command timed out after N seconds"时，`background` 为真就在说明后面加一句用 `run_in_background` 重新跑。
+  - 子对话里（`inSubagent()`：`api.env` 是带着 `main` 的 `WorkspaceEnv`）没有后台：设了 `run_in_background` 抛出 `SUBAGENT_NO_BACKGROUND`，其余按 `background` 为假交给 `bashPlan()`（超过 600 秒按 600 秒），超时也不加那一句。
   - `startBackground()`：在一次 `api.commit()` 里先用 `runningCommands()` 按状态（`running`、`pending`）扫出还在跑的后台命令，满 `BACKGROUND_LIMIT` 条时抛出 `limitText()`（不排队），再 `tx.createTask()` 建属于对话、标成后台的任务；结果写编号、时限、日志路径和停止命令，`details` 给 CLI。
+
+**子 agent（server/subagent/、server/relay.ts）**
+
+- `relay.ts`：送信部件，任务 `relayTask(format)`，种类 `RELAY_KIND`（`tga.relay`），版本 1。"往一个对话送一条消息、等这一条的回答、送回另一个对话"，子 agent 用它，阶段 C 的 Router 复用；送回的消息怎么写由调用方给（`RelayFormat`）。输入 `RelayInput`：送去的对话 `target`、收回答的对话 `replyTo`、消息、建的时间和截止时间。checkpoint 是 `deliver`，或 `report` 带结局 `RelayOutcome`（回答的条目编号、超时和最后说的话、出错原因）。
+  - `deliver()`：`runtime.conversation(target)` 的 `submit()`（不在提交里，`whenBusy: "steer"`，`requestId` 是 `relay:<任务编号>`；重跑时 pi-durable 认出同一条，返回原来的回执），`waitUntil()` 让回执的 `wait()` 和 `runtime.setTimer()`（剩下的时间按存着的截止时间算，Harness 的时钟）赛跑。到点时 `handle.abort()` 停下送去的对话，再看回执，恰好答完的照回答，否则 `lastText()` 在只读提交里读这条消息的条目之后最后一段有文字的回答。回执 `unanswered` 的原因是 `aborted`（被别人停下、撤回）时以 completed 结束，不送回；别的原因由 `unansweredText()` 写成中文。阶段被中止（后端关闭）时 `wait()` 抛出，阶段跟着抛出，重开以后从头重跑。
+  - `report()`：在一次 `runtime.commit()` 里先读（被回答时用 `tx.entry()` 读回答条目，`assistantText()` 取文字：任务的 `runtime.entry()` 只读得到任务所在对话的条目，表的读又要排在 `submit` 之前），再 `handle.submit()` 往 `replyTo` 送 `format()` 写好的消息（`whenBusy: "steer"`；`requestId` 被回答时是 `relay-answer:<回答的条目编号>`，同一个回答只送一次，其余是 `relay:<任务编号>:report`），返回 completed。要送回的对话不在时 `runtime.report()` 记一行，以失败结束。
+  - 只读的 `runtime.commit()` 回调不返回值：任务的 commit 把回调的返回值当成任务的新状态（B-7 第 1 步踩过），读到的用变量带出来。
+- `subagent/child.ts`：子对话。
+  - 文档 `SubagentDoc`（`tga.subagent`，对话范围、只留最新、分叉时不带）：`{ parent: 主对话的编号 }`。
+  - 锚任务 `anchorTask`（`tga.subagent-anchor`）：建好马上以 completed 结束；子对话归它，所以主对话的 Esc、空闲等待碰不到子对话（pi-durable 示例 22）。
+  - `subagentEnv(env)`：交给 Harness 的异步执行环境工厂，用 `EnvTarget.read.snapshot()` 读对话上的 `SubagentDoc`，按对话编号缓存（`Map`，没有文档的记 `null`；文档和子对话在同一次提交里建好、之后不变），再交给 `Execution.env({ conversationId, parent })`。
+- `subagent/text.ts`：不碰后端的部分。`subagentLabel()`（`a` 加子对话的编号，也是工作文件夹的名字）、`previewOf()`（合成一行、最多 30 个字，"］"换成半角）、`subagentReport()`（送回主对话的三种消息，正文最多 `ANSWER_LIMIT` 字，交给 `relayTask()` 作写法）、`subagentInstructions()`（子 agent 的说明，派的时候写进子对话的 `instructions`）。开头那行的前缀来自 `header-line.ts`。
+- `subagent/tool.ts`：`createSubagentTool(relay)` 建 `subagent`：参数用 pi-schema 写成一层；按顺序执行，不声明可以重跑；说明 `SUBAGENT_DESCRIPTION` 用英文，结果和报错用中文，`details` 给 CLI 用。
+  - `activeChildren()`：在提交里按状态（`pending`、`running`）扫这个对话的 `tga.relay` 任务，按送去的子对话合并，就是在干活的子 agent；要排在这次提交的第一次写之前（pi-durable 不许写了以后再读表，`ReadAfterWrite`）。满 `SUBAGENT_LIMIT` 个时抛出 `limitText()`。
+  - `spawn()`：一次 `api.commit()` 里先数，再 `tx.createTask(anchorTask)`、`tx.createConversation({ ownership: { kind: "task", taskId } })`（pi-durable 复制主对话已存的模型）、`configure()` 去掉 `REMOVED_TOOLS`（从 `api.registry` 按名字取出注册的工具）并写 `instructions`、`tx.doc(SubagentDoc)` 写 `parent`，最后 `tx.createTask(relay)`。锚任务和送信任务都属于主对话（`ownership: { kind: "conversation" }`）、标成后台。
+  - `send()`：`ownChild()` 用 `api.snapshot(SubagentDoc)` 确认是这个对话派出的，在一次提交里先数（发给已经在干活的不算新的一个），再建送信任务。
+  - `stop()`：`ownChild()` 以后，`api.snapshot(LiveDoc)` 看子对话在不在回答、`activeChildren()` 看有没有发给它的消息还没结果；都没有时不停，有时 `api.conversation(child).abort()`。
+- 子对话里的 bash 没有后台（`background/bash.ts`），子对话的工作文件夹在主对话的文件夹里（`execution-env.ts`），片段 `environment` 多写一句上一级（`extension.ts`），`/list` 和对话的索引跳过有归属的对话（`conversations.ts`、`memory/history.ts`）。
 
 **网页工具（server/web/）**
 
@@ -251,7 +273,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `writeAtomically()` 先写同一目录的临时文件 `<文件名>.<UUID>.tmp`（0o600）并落盘，再用 `renameWithRetry()` 改名替换：Windows 上遇到 EPERM、EACCES、EBUSY 时稍等再试，最多 10 次，按次数算、不按时间（后端被同步任务占住时计时器等不到）。失败时删掉临时文件，再把错误抛出去。后端的 models.json、TGA.md、笔记文件和 CLI 的配置文件共用。
   - 路径是符号链接时，`resolveTarget()` 先用 `realpath()` 找到它最终指向的文件，临时文件写在那个文件旁边，改名替换的也是它，链接保留；解析不了时（比如文件还不存在）用给定的路径。npm 的 write-file-atomic 也这样做。
   - `removeLeftoverTemps()` 删掉一个文件上次没写完留下的临时文件（进程在写入中途被强行结束时会留下），删不掉的交给日志，不抛错。它也经 `resolveTarget()`，到临时文件实际所在的目录去找。`startServer()` 拿到单实例锁以后，对 models.json 和 TGA.md 各调一次；CLI 不清理配置文件的残留（SPEC 第 2 节）。`removeLeftoverTempsIn()` 删掉一个目录里所有的残留临时文件，不进子目录，给里面文件很多的 `memory/` 用（`Memory.open()` 调用）。
-- `time-parts.ts`：只用 JavaScript 自带的 `Intl`，`server/` 和 `cli/` 都用它。`dateTimeText()` 写成 `2026-12-12 周六 09:00`（定时任务的时间、后台命令的起于几点）。`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。后端的时间标记（`extension.ts`）、定时任务（`schedule/`）、后台命令（`background/command.ts`）和 CLI 的 `schedule` 结果行（`ui/render.ts`）都用它。
+- `time-parts.ts`：只用 JavaScript 自带的 `Intl`，`server/` 和 `cli/` 都用它。`dateTimeText()` 写成 `2026-12-12 周六 09:00`（定时任务的时间、后台命令的起于几点）；`durationText()` 写用时（为零的单位不写、满 1 小时不写秒，后台命令和子 agent 的用时、时限）。`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。后端的时间标记（`extension.ts`）、定时任务（`schedule/`）、后台命令（`background/command.ts`）和 CLI 的 `schedule` 结果行（`ui/render.ts`）都用它。
 
 **CLI（cli/）**
 
@@ -377,6 +399,9 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - Exa 的连接只有一个，由 `startServer()` 建、交给扩展；关闭后端时在 Harness 关闭之后断开，这时已经没有工具调用在用它。
 - 定时任务和 `schedule` 只用 Harness 的时钟（`runtime.now()`、`api.now()`），算时间时把它交给 croner，不读 `Date.now()`：测试换成假时钟才对得上，以后 Harness 的时钟换了也一样。
 - 定时任务送消息和决定下一步（接着睡或结束）在同一次 `runtime.commit()` 里：拆开的话，崩溃在两者之间就会重送，或者送了却没睡下。`ScheduleInput` 建好以后不变，改时间、改内容都是取消再建；以后要改格式就把版本加一并写 `migrate`。
+- 任务里的 `runtime.commit()` 把回调的返回值当成任务的新状态：只读东西的提交，回调不返回值，读到的用变量带出来（后台命令、送信任务都这样做）。在提交里读表要排在第一次表写入（包括 `submit(tx)`、`createTask`）之前。
+- 后端送进对话的消息（定时任务、后台命令、子 agent）都带 `requestId`，崩溃以后重跑那一步也只送一次；送回子 agent 的回答按回答的条目编号去重。新加这类消息时，开头那行的前缀放进 `header-line.ts`。
+- 认出子对话只靠文档 `tga.subagent`（执行环境的工厂、`subagent` 工具），列表和对话的索引只看对话记录有没有 `owner`。以后有了别的有归属的对话，要重新看这两处。
 - CLI 重发消息时 `requestId` 不变，由 pi-durable 去重。CLI 只在切换对话时发 `unwatch`，退出时直接断开。
 - CLI 只处理当前对话的推送：
   - 推送按 `conversationId` 过滤；
@@ -524,6 +549,9 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 后台命令（B-7）：
     - 不碰 Harness 的部分直接测（`background-text.test.ts`）：用时、命令合成一行、输出的最后一段、四种消息、包装脚本、文件放在哪、`bashPlan()` 的前台和后台、改装后的参数和说明（`bashWrap()` 两种 `background` 都建）、前台超时多出的那句，时区写明。
     - `background.test.ts` 经过后端，命令真的在本机模式的执行环境里跑，用进程组，所以只在 Linux 上跑（`describe.runIf`），Windows 上跳过。用真的时钟和短命令（几秒）。文件夹按数据目录分开（`backgroundDir()`），测试结束时删掉。对话正忙：同一轮里先起一条 1 秒的后台命令、再跑一条 4 秒的前台命令，看后台命令的消息并进这一轮。停止：假模型的回答函数从上一个工具结果里取出停止命令，先等 1 秒再执行（工具返回时 `.pid` 可能还没写）。重启：关掉后端再用同一个数据目录启动；"重启前已经跑完"是关掉以后补写 `.exit`；直接结束后端进程用子进程里的后端（`child-server.ts` 的 `bashBackground`），再在测试进程里启动。
+  - 子 agent（B-7）：
+    - 不碰 Harness 的部分直接测（`subagent-text.test.ts`）：编号、开头的写法、三种送回的消息（含 2 万字的截断、空回答）、子 agent 的说明、没被回答的原因、回答条目的文字。子对话里 bash 的限制在 `background-text.test.ts` 里用带着 `main` 的 `WorkspaceEnv`（只新建对象，不启动守护进程）测。
+    - `subagent.test.ts` 经过后端：主对话和子对话共用一个假模型，回答函数（`Router`）按最后一条消息里的指令回答（派、发、停、问、慢、等、错、长……），子对话靠消息内容走到不同的分支；"等:"把回答挂住，直到请求被中止（停下、到点、后端关闭），用来让子 agent 一直在干活。时限和模型请求的重试用假时钟拨；"慢:"让子 agent 先说一句再 sleep 几秒（真的进程），用来测正在执行工具时的停下、插话、到点和重启。重启是关掉后端再用同一个数据目录和时钟启动，新的假模型装上同一个回答函数；跨过截止时间的那条，子 agent 收到"工具被打断"的结果时挂住，等送信任务停下它，结果才确定。子对话里的后台命令只在 Linux 上测。
   - 源码文本：`source-text.test.ts` 按字节检查 `src/` 和 `test/` 的 .ts 文件里没有 U+FEFF 字符本身。它在编辑器和 diff 里看不见，要写成转义；AI 工具的参数里写的转义，有时会被转成字符本身。
   - 改错检查：阶段收尾时，把这个阶段的产品代码一处一处故意改错，看测试能不能发现。改错写成精确替换放在临时脚本里，每处只跑相关的测试，跑完立即恢复原文；先在没改过的代码上跑一遍对照。在 Windows 上，脚本里的路径盘符要大写，小写时 vitest 认不出测试文件，一个测试也不跑，退出码照样是 1，看上去像是"发现了"。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。

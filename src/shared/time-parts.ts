@@ -68,3 +68,27 @@ export function dateTimeText(timestamp: number, timeZone: string): string {
 	const { date, weekday, time } = timeParts(timestamp, timeZone);
 	return `${date} ${weekday} ${time}`;
 }
+
+/**
+ * 给人看的时长（后台命令和子 agent 的用时、时限，B-7）：为零的单位不写，满 1 小时不写秒，
+ * 比如"45 秒""12 分 30 秒""2 小时 5 分"；不到 1 秒写"不到 1 秒"。
+ */
+export function durationText(ms: number): string {
+	const seconds = Math.floor(ms / 1000);
+	if (seconds < 1) return "不到 1 秒";
+	const hours = Math.floor(seconds / 3600);
+	const units: [number, string][] =
+		hours > 0
+			? [
+					[hours, "小时"],
+					[Math.floor((seconds % 3600) / 60), "分"],
+				]
+			: [
+					[Math.floor(seconds / 60), "分"],
+					[seconds % 60, "秒"],
+				];
+	return units
+		.filter(([value]) => value > 0)
+		.map(([value, unit]) => `${value} ${unit}`)
+		.join(" ");
+}

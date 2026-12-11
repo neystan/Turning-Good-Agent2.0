@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { durationText } from "../../shared/time-parts.ts";
 import { WorkspaceEnv } from "../execution-env.ts";
 import {
 	BACKGROUND_KIND,
@@ -20,7 +21,6 @@ import {
 	backgroundFiles,
 	backgroundLabel,
 	commandLine,
-	durationText,
 	stopCommand,
 } from "./command.ts";
 
@@ -207,6 +207,14 @@ function isTimeout(error: unknown): error is Error {
 	return error instanceof Error && error.message.startsWith("Command timed out after");
 }
 
+/** 子 agent 设了 run_in_background 时的出错说明（6.1）。 */
+export const SUBAGENT_NO_BACKGROUND = `子 agent 不能起后台命令，命令最多跑 ${MAX_TIMEOUT / 60} 分钟`;
+
+/** 这次调用是不是在子对话里：子对话的执行环境带着主对话的工作文件夹（subagent/child.ts 的工厂按文档 tga.subagent 建）。 */
+function inSubagent(api: ToolExecutionApi): boolean {
+	return api.env instanceof WorkspaceEnv && api.env.main !== undefined;
+}
+
 /** 建 bash 的改装要的东西：这个系统支持后台命令（Linux）；后台命令的任务定义。 */
 export type BashWrapOptions = {
 	readonly background: boolean;
@@ -218,7 +226,9 @@ export type BashWrapOptions = {
  * 也这样写），改装的是对话实际用的那个：
  * - 按顺序执行，"写脚本、再运行它"这类放在同一次回答里的调用不会先后颠倒；
  * - 参数和说明：不支持后台命令时只改超时那一句；支持时多一个 run_in_background，说明多一段（BACKGROUND_NOTE）；
- * - 执行：按 bashPlan() 走前台或后台。前台超时的出错说明里，支持后台命令时多一句"要跑更久的，设 run_in_background 重新跑"。
+ * - 执行：按 bashPlan() 走前台或后台。前台超时的出错说明里，支持后台命令时多一句"要跑更久的，设 run_in_background 重新跑"；
+ * - 子对话里没有后台（6.1）：设了 run_in_background 时出错，给的超时超过 600 秒按 600 秒在前台跑。参数和说明是所有对话共用的，
+ *   子 agent 的说明里另外写明。
  */
 export function bashWrap(options: BashWrapOptions): Wrap<ToolRegistration> {
 	// 改装后的参数和 pi 的不一样（多一个 run_in_background），所以按不带参数类型的 ToolRegistration 改装。
@@ -233,7 +243,10 @@ export function bashWrap(options: BashWrapOptions): Wrap<ToolRegistration> {
 		parameters: options.background ? backgroundParameters : foregroundParameters,
 		execute: async (raw, api, context) => {
 			const args = raw as BashArgs;
-			const plan = bashPlan(args, options.background);
+			const subagent = inSubagent(api);
+			if (subagent && options.background && args.run_in_background === true) throw new Error(SUBAGENT_NO_BACKGROUND);
+			const background = options.background && !subagent;
+			const plan = bashPlan(args, background);
 			if (plan.kind === "background") {
 				return startBackground(args.command, plan.timeoutSeconds, api, context, options.task);
 			}
@@ -241,7 +254,7 @@ export function bashWrap(options: BashWrapOptions): Wrap<ToolRegistration> {
 			try {
 				return await bash.execute({ ...rest, timeout: plan.timeout }, api, context);
 			} catch (error) {
-				if (options.background && isTimeout(error)) {
+				if (background && isTimeout(error)) {
 					throw new Error(`${error.message}（要跑更久的，设 run_in_background 重新跑）`);
 				}
 				throw error;

@@ -5,21 +5,28 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
-import { describe, expect, it } from "vitest";
-import { BACKGROUND_LIMIT, bashPlan, bashWrap, MAX_TIMEOUT } from "../src/server/background/bash.ts";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+	BACKGROUND_LIMIT,
+	bashPlan,
+	bashWrap,
+	MAX_TIMEOUT,
+	SUBAGENT_NO_BACKGROUND,
+} from "../src/server/background/bash.ts";
 import {
 	backgroundDir,
 	backgroundFiles,
 	backgroundTask,
 	commandLine,
-	durationText,
 	outputTail,
 	reportText,
 	stopCommand,
 	TAIL_LIMIT,
 	wrapperScript,
 } from "../src/server/background/command.ts";
+import { openExecution } from "../src/server/execution-env.ts";
 import { withoutHeaderLine } from "../src/server/header-line.ts";
+import { durationText } from "../src/shared/time-parts.ts";
 
 const SHANGHAI = "Asia/Shanghai";
 /** 2026-12-12 14:05（上海时间）。 */
@@ -149,6 +156,13 @@ describe("前台还是后台", () => {
 });
 
 describe("bash 的改装", () => {
+	/** 主对话里的调用：改装只看 api.env，没有执行环境就不是子对话。 */
+	const MAIN_API = { env: undefined } as never;
+	/** 子对话里的调用：执行环境带着主对话的工作文件夹（只新建对象，不启动守护进程）。 */
+	const execution = openExecution({ dataDir: join(tmpdir(), "tga-bash-wrap-test"), log: () => {} });
+	const SUBAGENT_API = { env: execution.env({ conversationId: 5400 as never, parent: 12 as never }) } as never;
+	afterAll(() => execution.close());
+
 	/** 用一个只记下参数、可以让它抛错的 bash 代替 pi 的 bash。 */
 	function recorded(options: { background: boolean; fail?: Error }) {
 		const calls: unknown[] = [];
@@ -182,8 +196,8 @@ describe("bash 的改装", () => {
 
 	it("前台交给 pi 的 bash 的参数：补上超时，去掉 run_in_background", async () => {
 		const { bash, calls } = recorded({ background: true });
-		await bash.execute({ command: "ls", run_in_background: false }, undefined as never, BACKGROUND_CONTEXT);
-		await bash.execute({ command: "ls", timeout: 30 }, undefined as never, BACKGROUND_CONTEXT);
+		await bash.execute({ command: "ls", run_in_background: false }, MAIN_API, BACKGROUND_CONTEXT);
+		await bash.execute({ command: "ls", timeout: 30 }, MAIN_API, BACKGROUND_CONTEXT);
 		expect(calls).toEqual([
 			{ command: "ls", timeout: 120 },
 			{ command: "ls", timeout: 30 },
@@ -193,25 +207,35 @@ describe("bash 的改装", () => {
 	it("前台超时：支持后台命令时出错说明多一句用 run_in_background 重新跑；不支持时原样；别的错误原样", async () => {
 		const timeout = new Error("Command timed out after 600 seconds");
 		await expect(
-			recorded({ background: true, fail: timeout }).bash.execute(
-				{ command: "x" },
-				undefined as never,
-				BACKGROUND_CONTEXT,
-			),
+			recorded({ background: true, fail: timeout }).bash.execute({ command: "x" }, MAIN_API, BACKGROUND_CONTEXT),
 		).rejects.toThrow("Command timed out after 600 seconds（要跑更久的，设 run_in_background 重新跑）");
 		await expect(
-			recorded({ background: false, fail: timeout }).bash.execute(
-				{ command: "x" },
-				undefined as never,
-				BACKGROUND_CONTEXT,
-			),
+			recorded({ background: false, fail: timeout }).bash.execute({ command: "x" }, MAIN_API, BACKGROUND_CONTEXT),
 		).rejects.toThrow(/^Command timed out after 600 seconds$/u);
 		await expect(
 			recorded({ background: true, fail: new Error("Command aborted") }).bash.execute(
 				{ command: "x" },
-				undefined as never,
+				MAIN_API,
 				BACKGROUND_CONTEXT,
 			),
 		).rejects.toThrow(/^Command aborted$/u);
+	});
+
+	it("子对话里没有后台：设 run_in_background 出错；超时超过 600 秒按 600 秒在前台跑；前台超时不提 run_in_background", async () => {
+		const { bash, calls } = recorded({ background: true });
+		await expect(
+			bash.execute({ command: "x", run_in_background: true }, SUBAGENT_API, BACKGROUND_CONTEXT),
+		).rejects.toThrow(SUBAGENT_NO_BACKGROUND);
+		expect(SUBAGENT_NO_BACKGROUND).toBe("子 agent 不能起后台命令，命令最多跑 10 分钟");
+		await bash.execute({ command: "train", timeout: 3600 }, SUBAGENT_API, BACKGROUND_CONTEXT);
+		await bash.execute({ command: "ls", run_in_background: false }, SUBAGENT_API, BACKGROUND_CONTEXT);
+		expect(calls).toEqual([
+			{ command: "train", timeout: MAX_TIMEOUT },
+			{ command: "ls", timeout: 120 },
+		]);
+		const timeout = new Error("Command timed out after 600 seconds");
+		await expect(
+			recorded({ background: true, fail: timeout }).bash.execute({ command: "x" }, SUBAGENT_API, BACKGROUND_CONTEXT),
+		).rejects.toThrow(/^Command timed out after 600 seconds$/u);
 	});
 });

@@ -1,6 +1,6 @@
 # 阶段 B-7：后台长任务与子 agent
 
-状态：讨论完成（2026-12-11）；第 1 步（核实）已完成，结果见 9.1，和第 6 节的做法一致；第 2 步（后台命令）已完成，实施时定的细节见 9.2；之后开发者改定子 agent 有自己的工作文件夹（在主对话的文件夹里面），并删掉系统提示里的两句"先问用户"。讨论和决定见 DECISIONS 2026-12-11"后台长任务与子 agent（B-7）"和"子 agent 的工作文件夹放进主对话的文件夹，删掉'先问用户'"，调研见 [research/agent-background-subagents.md](../research/agent-background-subagents.md)。
+状态：讨论完成（2026-12-11）；第 1 步（核实）已完成，结果见 9.1，和第 6 节的做法一致；第 2 步（后台命令）已完成，实施时定的细节见 9.2；第 3 步（子 agent）已完成，实施时定的细节见 9.3；之后开发者改定子 agent 有自己的工作文件夹（在主对话的文件夹里面），并删掉系统提示里的两句"先问用户"。讨论和决定见 DECISIONS 2026-12-11"后台长任务与子 agent（B-7）"和"子 agent 的工作文件夹放进主对话的文件夹，删掉'先问用户'"，调研见 [research/agent-background-subagents.md](../research/agent-background-subagents.md)。
 
 ## 1. 目标
 
@@ -418,6 +418,21 @@ CLI 上的调用行是 `▸ subagent  派 a5400：查平安、人保、太平洋
 - 前台超时的出错说明在 Linux 上多一句"（要跑更久的，设 run_in_background 重新跑）"，接在 pi 的英文说明后面。
 - 代码：`header-line.ts` 放后端送来的消息开头那行的前缀和 `withoutHeaderLine()`（原来 `schedule/task.ts` 的 `withoutScheduleHeader()` 挪过来、改名，自动附上对后台命令的消息也去掉开头那行）；`schedule/cron.ts` 的 `dueText()` 挪到 `shared/time-parts.ts`，改名 `dateTimeText()`，后台命令的"起于几点"也用它。
 - 子对话里不能用后台命令（6.1）放到第 3 步，和 `tga.subagent` 文档一起做。
+
+### 9.3 第 3 步：实施时定的细节
+
+2026-12-11 完成（同 9.2，我定的取舍写进规格 3.17 和第 8 节，标着"B-7 实施时定"）。和第 6 节不一样或第 6 节没写的：
+
+- 文件：`relay.ts`（送信任务）；`subagent/child.ts`（文档 `tga.subagent`、锚任务、执行环境的工厂 `subagentEnv()`）、`subagent/text.ts`（编号、送回的消息、子 agent 的说明）、`subagent/tool.ts`（工具）。`durationText()` 挪到 `shared/time-parts.ts`，后台命令和子 agent 共用。
+- 送信任务的输入是 `{ target, replyTo, message, createdAt, deadline }`：6.6 写的 `label`、`preview` 不存，送回时由 `target`、`message` 算出来；多存 `createdAt`，"做满了多久"和上限的出错说明里"做了多久"要用。
+- 认出子 agent：执行环境的工厂读一次文档（按对话编号缓存），建出来的 `WorkspaceEnv` 带着主对话的编号和工作文件夹（`main`）；片段 `environment` 和 bash 看它，不再各自读文档。`subagent` 工具发、停时用 `api.snapshot()` 读文档确认是这个对话派出的。
+- 去掉工具：pi-durable 的 `configure()` 要的是工具的注册对象，从这次调用的 `api.registry` 里按名字取出 `note`、`edit_tga_md`、`schedule`、`subagent`（存的还是名字）。
+- 停：子对话正在回答，或者还有发给它的消息没结果时才停（结果"停了"）；都没有时不停，结果"现在没在做事"。`details` 多一个 `stopped` 区分两种。
+- 上限：发给已经在干活的子 agent 不算新的一个，满 10 个时照样能发；发给闲着的、满了时出错。出错说明里每个子 agent 写它手上最早的那条消息的开头和从那时起做了多久。
+- 到了截止时间：读"最后说到"只看这条消息放进子对话以后的回答；消息一直在收件箱里排着、没放进去时没有，送回的消息不写"最后说到"那一行。超时、出错的开头那行照 6.7 的写法，不带消息的前 30 个字。
+- 回答里没有文字时写"（回答里没有文字）"。出错原因写成中文：模型请求出错（附厂商的出错文字，截到 200 个字）、没有可用的模型、一轮里调用工具的次数到了上限、出了故障；别的照原样；整个原因截到 300 个字。
+- 边界（写进规格第 8 节）：同一个子 agent 手上有两条消息、其中一条到点时，停下子对话连带停掉另一条，另一条不送回；两条消息在同一轮里出错时各送一条"出错了"；子 agent 的回答出错以后，后来排着的消息留在它的收件箱里（pi-durable 默认的 `afterFailedRun: "keep"`），送信任务等到截止时间再按超时停下它。都没有另做处理。
+- 测试：子对话的配置（工具清单、说明、片段、附上的笔记、工作文件夹、浏览器的会话名）、派发停、上限、到点、出错、截断、去重、两种重启、`/list` 和索引、网关在子对话里说话、Esc 不停子 agent，都在 `subagent.test.ts`；假模型的回答挂住、真的 sleep 和假时钟的用法见 ARCHITECTURE 第 5 节。CLI 的显示和说明的定稿在第 4 步。
 
 ## 10. 完成标准
 

@@ -215,7 +215,7 @@ describe("执行顺序", () => {
 		expect(results[1]!.text).toContain("hello");
 	}, 20_000);
 
-	it("写、编辑、bash、edit_tga_md、note、schedule 标成按顺序执行，recall 同时执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）；两个网页工具和 recall 声明可以重跑", async () => {
+	it("写、编辑、bash、edit_tga_md、note、schedule、subagent 标成按顺序执行，recall 同时执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）；两个网页工具和 recall 声明可以重跑", async () => {
 		const { server } = await startTestServer();
 		const agent = await server.root.agent(BACKGROUND_CONTEXT);
 		// 新的工具排在最后：之前建的对话，pi-durable 只是加上新的，已有的工具不动。
@@ -230,6 +230,7 @@ describe("执行顺序", () => {
 			"note",
 			"recall",
 			"schedule",
+			"subagent",
 		]);
 		const modes = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.executionMode ?? "默认"]));
 		expect(modes).toEqual({
@@ -243,6 +244,7 @@ describe("执行顺序", () => {
 			note: "sequential",
 			recall: "parallel",
 			schedule: "sequential",
+			subagent: "sequential",
 		});
 		// 可以重跑的工具，后端在调用中途退出后，重启时由 pi-durable 重新执行；其他的用 pi 的默认，不重跑。
 		const replays = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.replay ?? "默认"]));
@@ -257,6 +259,7 @@ describe("执行顺序", () => {
 			note: "默认",
 			recall: "safe",
 			schedule: "默认",
+			subagent: "默认",
 		});
 	});
 });
@@ -284,7 +287,7 @@ describe("bash 的超时", () => {
 		// Linux 上超时超过 600 秒、没设 run_in_background 的按后台跑，要真的建任务，这里只在别的系统上试。
 		const linux = process.platform === "linux";
 		for (const timeout of linux ? [undefined, 30, 600] : [undefined, 30, 600, 900]) {
-			await bash.execute({ command: "true", timeout }, undefined as never, BACKGROUND_CONTEXT);
+			await bash.execute({ command: "true", timeout }, { env: undefined } as never, BACKGROUND_CONTEXT);
 		}
 		expect(timeouts).toEqual(linux ? [120, 30, 600] : [120, 30, 600, 600]);
 		expect(bash.description).toContain("time out after 120 seconds by default and 600 seconds at most");

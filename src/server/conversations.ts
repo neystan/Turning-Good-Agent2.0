@@ -19,6 +19,7 @@ const PAGE_SIZE = 50;
 /**
  * 读出所有对话的摘要，最近有消息的在前；还没有消息的对话按对话编号排，所以新建的空对话也排在前面。
  * 编号由 pi-durable 的全局计数器分配，越大越新，所以按"最近一条消息的条目编号"排，就是按最近活动排。
+ * 有归属的对话（子 agent 的子对话，B-7 的 6.8）不列：它们是派它的对话的一部分，/switch 照样能切过去。
  * 整个读取在一次提交里完成，看到的是同一时刻的状态；提交里只读不写，不会写入存储。
  */
 export function listConversations(harness: Harness): Promise<ConversationSummary[]> {
@@ -27,7 +28,9 @@ export function listConversations(harness: Harness): Promise<ConversationSummary
 		let cursor: Cursor | undefined;
 		do {
 			const page = await tx.scanConversations({}, PAGE_SIZE, cursor);
-			for (const record of page.items) rows.push(await summarize(tx, record.id));
+			for (const record of page.items) {
+				if (record.owner === undefined) rows.push(await summarize(tx, record.id));
+			}
 			cursor = page.next;
 		} while (cursor !== undefined);
 		rows.sort((a, b) => b.order - a.order);

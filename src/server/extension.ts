@@ -1,6 +1,6 @@
 // TGA 自己的扩展 tga：系统提示里的 TGA.md、笔记的说明和运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash
 // （bash 在 Linux 上能在后台跑），网页工具，网页工具结果开头的外部内容提示，修改 TGA.md 的工具，记笔记、找记忆的工具，
-// 定时任务和它的工具，以及后台命令的任务。
+// 定时任务和它的工具，后台命令的任务，以及子 agent 的工具和它用的送信任务、锚任务。
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	type Cursor,
@@ -23,8 +23,12 @@ import { isCompactionSummary } from "./compaction-summary.ts";
 import { WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
 import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools.ts";
+import { relayTask } from "./relay.ts";
 import { scheduleTask } from "./schedule/task.ts";
 import { type AbortTask, createScheduleTool } from "./schedule/tool.ts";
+import { anchorTask } from "./subagent/child.ts";
+import { subagentReport } from "./subagent/text.ts";
+import { createSubagentTool } from "./subagent/tool.ts";
 import { createEditTgaMdTool, readTgaMd, tgaMdSection } from "./tga-md.ts";
 import { createWebFetchTool, type WebFetchOptions } from "./web/web-fetch.ts";
 import { createWebSearchTool, type ExaConnection } from "./web/web-search.ts";
@@ -88,21 +92,29 @@ export function stampMessage(message: Message, timeZone: string): Message {
 }
 
 /**
- * 本机模式下系统提示片段 environment 的内容：系统、工作文件夹、两条软约束、Windows 上读写工具的路径写法、时间标记的含义。
- * Windows 上路径写成正斜杠，和"路径"那一句要求的写法一致；其他系统不写 Git Bash 和"路径"那一句，路径照原样写。
+ * 本机模式下系统提示片段 environment 的内容：系统、工作文件夹（子 agent 另写上一级是主 agent 的工作文件夹）、
+ * 一条软约束（不要读取数据目录里工作文件夹以外的文件，子 agent 以主 agent 的工作文件夹为界）、Windows 上读写工具的路径写法、
+ * 时间标记的含义。Windows 上路径写成正斜杠，和"路径"那一句要求的写法一致；其他系统不写 Git Bash 和"路径"那一句，路径照原样写。
+ * B-7 起不再写"改动或删除这个文件夹以外的文件之前，先问用户"（DECISIONS 2026-12-11）。
  */
 export function environmentText(options: {
 	platform: NodeJS.Platform;
 	workspace: string;
+	mainWorkspace?: string;
 	dataDir: string;
 	timeZone: string;
 }): string {
 	const windows = options.platform === "win32";
 	const path = (value: string) => (windows ? value.replaceAll("\\", "/") : value);
 	const system = SYSTEM_NAMES[options.platform] ?? options.platform;
+	const { mainWorkspace } = options;
+	const boundary =
+		mainWorkspace === undefined
+			? `不要读取 ${path(options.dataDir)} 里工作文件夹以外的文件，那里存着密钥和所有对话。`
+			: `上一级 ${path(mainWorkspace)} 是主 agent 的工作文件夹。不要读取 ${path(options.dataDir)} 里主 agent 的工作文件夹以外的文件，那里存着密钥和所有对话。`;
 	return [
 		windows ? `系统：${system}。bash 工具用的是 Git Bash。` : `系统：${system}。`,
-		`工作文件夹：${path(options.workspace)}。bash 在这里执行，读写文件时的相对路径也从这里算起。改动或删除这个文件夹以外的文件之前，先问用户。不要读取 ${path(options.dataDir)} 里工作文件夹以外的文件，那里存着密钥和所有对话。`,
+		`工作文件夹：${path(options.workspace)}。bash 在这里执行，读写文件时的相对路径也从这里算起。${boundary}`,
 		...(windows
 			? [
 					"路径：读、写、编辑文件的工具只认 Windows 路径，写成 C:/Users/... 的形式；bash 输出里的 /c/Users/... 要先改写成这种形式，再交给这些工具。",
@@ -113,16 +125,23 @@ export function environmentText(options: {
 }
 
 /**
- * 容器模式下片段 environment 的内容：这台容器是 agent 自己的电脑、可以装软件，重建时保留什么；工作文件夹；
- * 一条软约束（别的对话的工作文件夹）；浏览器（镜像里装的 agent-browser：会话已经分好、什么时候用、先读手册、用完关掉、不登录）；
+ * 容器模式下片段 environment 的内容：这台容器是 agent 自己的电脑、可以装软件，重建时保留什么；工作文件夹（子 agent 另写
+ * 上一级是主 agent 的工作文件夹）；浏览器（镜像里装的 agent-browser：会话已经分好、什么时候用、先读手册、用完关掉、不登录）；
  * 时间标记的含义。容器里看不到后端的数据目录，不用写"不要读取"。本机模式没装浏览器，片段里不提。
  * 写明会话已经分好，是因为 agent-browser 的手册让模型自己生成会话名、每条命令都加 --session（它假定 agent 框架留不住环境变量），
  * 不写的话模型会照做，用不上执行环境给的 AGENT_BROWSER_SESSION。
+ * B-7 起不再写"/workspace 下的其他文件夹是别的对话的工作文件夹，改动或删除它们之前，先问用户"（DECISIONS 2026-12-11）。
  */
-export function sandboxEnvironmentText(options: { workspace: string; timeZone: string }): string {
+export function sandboxEnvironmentText(options: {
+	workspace: string;
+	mainWorkspace?: string;
+	timeZone: string;
+}): string {
+	const parent =
+		options.mainWorkspace === undefined ? "" : `上一级 ${options.mainWorkspace} 是主 agent 的工作文件夹。`;
 	return [
 		"系统：Linux。这是专门给你用的一台电脑（容器），你是 root，可以自己安装软件（apt、pip、npm 等）。这台电脑重建时，装过的软件和 /workspace 以外的文件都会清掉，/workspace 里的文件保留。",
-		`工作文件夹：${options.workspace}。bash 在这里执行，读写文件时的相对路径也从这里算起。/workspace 下的其他文件夹是别的对话的工作文件夹，改动或删除它们之前，先问用户。`,
+		`工作文件夹：${options.workspace}。bash 在这里执行，读写文件时的相对路径也从这里算起。${parent}`,
 		"浏览器：这台电脑装了 agent-browser，经 bash 使用。每个对话有自己的浏览器，每条命令都已经带着这个对话的会话名（环境变量 AGENT_BROWSER_SESSION），不用自己生成会话名，也不用加 --session。web_fetch 读不到的网页（比如要运行脚本才显示内容的），或者要在网页上点击、填写时，才用它。第一次用之前先运行 agent-browser skills get core 读使用手册；用完运行 agent-browser close，这台电脑的内存有限。现在不支持登录网站：遇到要登录的，告诉用户，不要在对话里向用户要密码。",
 		timeLine(options.timeZone),
 	].join("\n");
@@ -141,8 +160,9 @@ function timeLine(timeZone: string): string {
 function environmentSection(env: ExecutionEnv | undefined, timeZone: string): string {
 	if (!(env instanceof WorkspaceEnv)) throw new Error("这次请求没有执行环境，写不出片段 environment");
 	const { place } = env;
-	if (place.kind === "sandbox") return sandboxEnvironmentText({ workspace: env.cwd, timeZone });
-	return environmentText({ platform: place.platform, workspace: env.cwd, dataDir: place.dataDir, timeZone });
+	const main = env.main === undefined ? {} : { mainWorkspace: env.main.workspace };
+	if (place.kind === "sandbox") return sandboxEnvironmentText({ workspace: env.cwd, ...main, timeZone });
+	return environmentText({ platform: place.platform, workspace: env.cwd, ...main, dataDir: place.dataDir, timeZone });
 }
 
 /**
@@ -166,7 +186,10 @@ function environmentSection(env: ExecutionEnv | undefined, timeZone: string): st
  *   abortTask 是 Harness.abortTask()，取消定时任务要用，由 harness.ts 在 Harness 打开以后接上；
  * - 后台命令 tga.bg-command（backgroundTask）：bash 按后台跑时建的任务，跑完往发起它的对话送一条用户消息。
  *   只有 Linux 上的 bash 会建它（Windows 本机模式不支持，DECISIONS 2026-12-11）；任务定义两种系统都装，
- *   换到 Windows 上打开 Linux 上建的 tga.db 时，留下的任务照常能结束。
+ *   换到 Windows 上打开 Linux 上建的 tga.db 时，留下的任务照常能结束；
+ * - 子 agent：工具 subagent（排在 schedule 后面）、送信任务 tga.relay（relayTask，送回的消息按 subagentReport 写）、
+ *   锚任务 tga.subagent-anchor。子对话去掉的工具、子 agent 的说明由 subagent 工具在派的时候写进子对话；
+ *   子对话的执行环境由 harness.ts 交给 Harness 的工厂按文档 tga.subagent 建（subagent/child.ts）。
  * 系统时区在建扩展时（后端启动时）读一次，片段、时间标记、定时任务和后台命令都用它，所以改了系统时区要重启后端才生效。
  */
 export function tgaExtension(
@@ -178,6 +201,7 @@ export function tgaExtension(
 	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	const schedule = scheduleTask(timeZone);
 	const background = backgroundTask(timeZone);
+	const relay = relayTask(subagentReport);
 	return defineExtension<ToolRegistration>({
 		name: "tga",
 		tools: [
@@ -187,8 +211,9 @@ export function tgaExtension(
 			createNoteTool(memory),
 			createRecallTool(memory),
 			createScheduleTool(schedule, timeZone, abortTask),
+			createSubagentTool(relay),
 		],
-		tasks: [schedule, background],
+		tasks: [schedule, background, relay, anchorTask],
 		sections: [
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
 			section("memory", () => MEMORY_SECTION),

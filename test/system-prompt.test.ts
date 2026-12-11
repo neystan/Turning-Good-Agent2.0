@@ -135,7 +135,7 @@ describe("系统提示片段的内容", () => {
 		expect(text).toBe(
 			[
 				"系统：Windows。bash 工具用的是 Git Bash。",
-				"工作文件夹：C:/data/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。改动或删除这个文件夹以外的文件之前，先问用户。不要读取 C:/data 里工作文件夹以外的文件，那里存着密钥和所有对话。",
+				"工作文件夹：C:/data/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。不要读取 C:/data 里工作文件夹以外的文件，那里存着密钥和所有对话。",
 				"路径：读、写、编辑文件的工具只认 Windows 路径，写成 C:/Users/... 的形式；bash 输出里的 /c/Users/... 要先改写成这种形式，再交给这些工具。",
 				"时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 Asia/Shanghai 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。",
 			].join("\n"),
@@ -160,11 +160,43 @@ describe("系统提示片段的内容", () => {
 		expect(sandboxEnvironmentText({ workspace: "/workspace/41", timeZone: "Asia/Shanghai" })).toBe(
 			[
 				"系统：Linux。这是专门给你用的一台电脑（容器），你是 root，可以自己安装软件（apt、pip、npm 等）。这台电脑重建时，装过的软件和 /workspace 以外的文件都会清掉，/workspace 里的文件保留。",
-				"工作文件夹：/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。/workspace 下的其他文件夹是别的对话的工作文件夹，改动或删除它们之前，先问用户。",
+				"工作文件夹：/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。",
 				"浏览器：这台电脑装了 agent-browser，经 bash 使用。每个对话有自己的浏览器，每条命令都已经带着这个对话的会话名（环境变量 AGENT_BROWSER_SESSION），不用自己生成会话名，也不用加 --session。web_fetch 读不到的网页（比如要运行脚本才显示内容的），或者要在网页上点击、填写时，才用它。第一次用之前先运行 agent-browser skills get core 读使用手册；用完运行 agent-browser close，这台电脑的内存有限。现在不支持登录网站：遇到要登录的，告诉用户，不要在对话里向用户要密码。",
 				"时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 Asia/Shanghai 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。",
 			].join("\n"),
 		);
+	});
+
+	it("子 agent：工作文件夹是自己的，另写上一级是主 agent 的工作文件夹；本机模式的不要读取以主 agent 的工作文件夹为界", () => {
+		const local = environmentText({
+			platform: "win32",
+			workspace: "C:\\data\\workspace\\41\\a5400",
+			mainWorkspace: "C:\\data\\workspace\\41",
+			dataDir: "C:\\data",
+			timeZone: "Asia/Shanghai",
+		}).split("\n");
+		expect(local[1]).toBe(
+			"工作文件夹：C:/data/workspace/41/a5400。bash 在这里执行，读写文件时的相对路径也从这里算起。上一级 C:/data/workspace/41 是主 agent 的工作文件夹。不要读取 C:/data 里主 agent 的工作文件夹以外的文件，那里存着密钥和所有对话。",
+		);
+		const sandbox = sandboxEnvironmentText({
+			workspace: "/workspace/41/a5400",
+			mainWorkspace: "/workspace/41",
+			timeZone: "Asia/Shanghai",
+		}).split("\n");
+		expect(sandbox[1]).toBe(
+			"工作文件夹：/workspace/41/a5400。bash 在这里执行，读写文件时的相对路径也从这里算起。上一级 /workspace/41 是主 agent 的工作文件夹。",
+		);
+		expect(sandbox).toHaveLength(4);
+	});
+
+	it("所有对话的片段都没有\u201c先问用户\u201d（DECISIONS 2026-12-11）", () => {
+		const texts = [
+			environmentText({ platform: "win32", workspace: "C:\\d\\workspace\\1", dataDir: "C:\\d", timeZone: "UTC" }),
+			environmentText({ platform: "linux", workspace: "/d/workspace/1", dataDir: "/d", timeZone: "UTC" }),
+			sandboxEnvironmentText({ workspace: "/workspace/1", timeZone: "UTC" }),
+			sandboxEnvironmentText({ workspace: "/workspace/1/a2", mainWorkspace: "/workspace/1", timeZone: "UTC" }),
+		];
+		for (const text of texts) expect(text).not.toContain("先问用户");
 	});
 
 	it("片段拿不到 TGA 的执行环境时抛错，不返回空：这样 pi-durable 沿用已经显示的内容", () => {

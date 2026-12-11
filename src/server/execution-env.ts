@@ -25,6 +25,7 @@ import {
 	type Reply,
 	type RequestOptions,
 } from "@earendil-works/pi-env";
+import { subagentLabel } from "./subagent/text.ts";
 import { clip } from "./web/clip.ts";
 
 /** 名字里带这些词（不分大小写）的环境变量，不交给执行环境里起的进程。 */
@@ -141,20 +142,26 @@ export type Place =
 	| { readonly kind: "local"; readonly platform: NodeJS.Platform; readonly dataDir: string }
 	| { readonly kind: "sandbox" };
 
+/** 子 agent 的执行环境另带的（B-7 的 6.5）：派它的主对话的编号，和主对话的工作文件夹（执行环境里的路径）。 */
+export type MainWorkspace = { readonly conversationId: ConversationId; readonly workspace: string };
+
 /**
  * 一个对话的执行环境：pi-env 的 RemoteExecutionEnv，当前目录（cwd）是这个对话的工作文件夹（执行环境里的路径）。
- * 另外带着它在哪里（place），片段 environment 不用访问守护进程就能取到要写的东西；
- * 以及这个对话的浏览器会话名（browserSession），执行命令时带上。
+ * 另外带着它在哪里（place），片段 environment 不用访问守护进程就能取到要写的东西；这个对话的浏览器会话名（browserSession），
+ * 执行命令时带上；子 agent 的还带着主对话的工作文件夹（main），片段 environment 和 bash 按它区分子 agent。
  */
 export class WorkspaceEnv extends RemoteExecutionEnv {
 	readonly place: Place;
-	/** 这个对话的浏览器会话名 tga-<对话编号>，执行命令时作为 AGENT_BROWSER_SESSION 传进去。 */
+	/** 这个对话的浏览器会话名 tga-<对话编号>，执行命令时作为 AGENT_BROWSER_SESSION 传进去。子 agent 也按自己的编号。 */
 	readonly browserSession: string;
+	/** 子 agent 的执行环境才有：派它的主对话和主对话的工作文件夹。 */
+	readonly main: MainWorkspace | undefined;
 
-	constructor(options: RemoteExecutionEnvOptions, place: Place, conversationId: ConversationId) {
+	constructor(options: RemoteExecutionEnvOptions, place: Place, conversationId: ConversationId, main?: MainWorkspace) {
 		super(options);
 		this.place = place;
 		this.browserSession = `tga-${conversationId}`;
+		this.main = main;
 	}
 
 	/**
@@ -186,14 +193,19 @@ export class WorkspaceEnv extends RemoteExecutionEnv {
 	}
 }
 
+/** 给哪个对话建执行环境：对话编号；子对话另给派它的主对话的编号（parent）。 */
+export type EnvFor = Pick<EnvTarget, "conversationId"> & { readonly parent?: ConversationId };
+
 /** 后端的执行环境：一条 pi-env 连接，和按对话建执行环境的函数。 */
 export type Execution = {
 	/**
-	 * 交给 Harness 的 env 函数。pi-durable 每次调用工具、每次准备请求前都会调用它，它一抛错，这次调用就出错，
-	 * 连用不到执行环境的 web_search 和 edit_tga_md 也一样。所以这里只新建一个对象，不做任何读写，也不启动守护进程；
-	 * 连不上守护进程，是之后某一次操作自己的出错。每次新建没有问题（pi-durable 的 README 原文）。
+	 * 按对话建执行环境，经 subagent/child.ts 的 subagentEnv() 交给 Harness（它读文档 tga.subagent，给子对话填上 parent）。
+	 * 子对话的工作文件夹是主对话的文件夹里的 a<子对话编号>/，浏览器的会话名仍按自己的编号（B-7 的 6.5）。
+	 * pi-durable 每次调用工具、每次准备请求前都会调用它，它一抛错，这次调用就出错，连用不到执行环境的 web_search 和
+	 * edit_tga_md 也一样。所以这里只新建一个对象，不做任何读写，也不启动守护进程；连不上守护进程，是之后某一次操作自己的出错。
+	 * 每次新建没有问题（pi-durable 的 README 原文）。
 	 */
-	env(target: Pick<EnvTarget, "conversationId">): WorkspaceEnv;
+	env(target: EnvFor): WorkspaceEnv;
 	/** 断开连接：守护进程先结束它起的所有命令，再退出。之后的操作都出错。可以重复调用。 */
 	close(): void;
 };
@@ -219,12 +231,15 @@ export function openExecution(options: ExecutionOptions): Execution {
 		const connection = new EnvConnection({ command: async () => [localDaemon()], onLog });
 		const place: Place = { kind: "local", platform: process.platform, dataDir };
 		return {
-			env: ({ conversationId }) =>
-				new WorkspaceEnv(
-					{ connection, id: "tga-local", cwd: workspaceDir(dataDir, conversationId) },
-					place,
-					conversationId,
-				),
+			env: ({ conversationId, parent }) => {
+				const main =
+					parent === undefined ? undefined : { conversationId: parent, workspace: workspaceDir(dataDir, parent) };
+				const cwd =
+					main === undefined
+						? workspaceDir(dataDir, conversationId)
+						: join(main.workspace, subagentLabel(conversationId));
+				return new WorkspaceEnv({ connection, id: "tga-local", cwd }, place, conversationId, main);
+			},
 			close: () => connection.close(),
 		};
 	}
@@ -234,12 +249,20 @@ export function openExecution(options: ExecutionOptions): Execution {
 		onLog,
 	});
 	return {
-		env: ({ conversationId }) =>
-			new WorkspaceEnv(
-				{ connection, id: `tga-sandbox:${sandbox}`, cwd: `${SANDBOX_WORKSPACE}/${conversationId}` },
+		env: ({ conversationId, parent }) => {
+			const main =
+				parent === undefined ? undefined : { conversationId: parent, workspace: `${SANDBOX_WORKSPACE}/${parent}` };
+			const cwd =
+				main === undefined
+					? `${SANDBOX_WORKSPACE}/${conversationId}`
+					: `${main.workspace}/${subagentLabel(conversationId)}`;
+			return new WorkspaceEnv(
+				{ connection, id: `tga-sandbox:${sandbox}`, cwd },
 				{ kind: "sandbox" },
 				conversationId,
-			),
+				main,
+			);
+		},
 		close: () => connection.close(),
 	};
 }

@@ -8,7 +8,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineTask, type RunningTask, type TaskRuntime } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { dateTimeText } from "../../shared/time-parts.ts";
+import { dateTimeText, durationText } from "../../shared/time-parts.ts";
 import { type Place, WorkspaceEnv } from "../execution-env.ts";
 import { BACKGROUND_HEADER, HEADER_END } from "../header-line.ts";
 import { clip } from "../web/clip.ts";
@@ -110,29 +110,6 @@ export function wrapperScript(dir: string, files: BackgroundFiles): string {
 		`echo $code > ${files.exit}`,
 		"exit $code",
 	].join("\n");
-}
-
-/**
- * 用时的写法（6.3）：为零的单位不写，满 1 小时不写秒，比如"45 秒""12 分 30 秒""2 小时 5 分"；不到 1 秒写"不到 1 秒"。
- */
-export function durationText(ms: number): string {
-	const seconds = Math.floor(ms / 1000);
-	if (seconds < 1) return "不到 1 秒";
-	const hours = Math.floor(seconds / 3600);
-	const units: [number, string][] =
-		hours > 0
-			? [
-					[hours, "小时"],
-					[Math.floor((seconds % 3600) / 60), "分"],
-				]
-			: [
-					[Math.floor(seconds / 60), "分"],
-					[seconds % 60, "秒"],
-				];
-	return units
-		.filter(([value]) => value > 0)
-		.map(([value, unit]) => `${value} ${unit}`)
-		.join(" ");
 }
 
 /** 命令的写法：空白（包括换行）合成一个空格，超过 200 个字只写前 200 个，加"…"。 */

@@ -66,13 +66,17 @@ export function entryTitle(entry: EntryRecord): string | undefined {
 	return entry.kind === "pi.user" && message?.role === "user" ? titleOf(message.content) : undefined;
 }
 
-/** 所有对话的编号和各自最新的条目编号（还没有条目时为 0），分页读，在调用方的一次只读提交里读完。 */
+/**
+ * 所有对话的编号和各自最新的条目编号（还没有条目时为 0），分页读，在调用方的一次只读提交里读完。有归属的对话
+ * （子 agent 的子对话，B-7 的 6.8）不收：子 agent 的回答已经送回主对话，在主对话里搜得到。
+ */
 export async function latestEntries(tx: Tx): Promise<{ conversationId: ConversationId; latest: number }[]> {
 	const found: { conversationId: ConversationId; latest: number }[] = [];
 	let cursor: Cursor | undefined;
 	do {
 		const page = await tx.scanConversations({}, 100, cursor);
 		for (const record of page.items) {
+			if (record.owner !== undefined) continue;
 			found.push({ conversationId: record.id, latest: (await tx.latestEntryId(record.id)) ?? 0 });
 		}
 		cursor = page.next;
