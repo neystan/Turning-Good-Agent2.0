@@ -1,6 +1,6 @@
 // 全文索引 memory/index.db（阶段文档 B-5 的 6.3）：用 Node 自带的 node:sqlite 打开，只有后端用。
-// 里面是笔记和对话消息两张全文表。它是派生的：内容都能从笔记文件和 tga.db 重建，删掉、打不开、版本不对时，
-// 启动时删掉重建，也不进备份。
+// 里面是笔记和对话消息两张全文表，还有笔记的向量（B-5b 的 6.4）。它是派生的：内容都能从笔记文件和 tga.db 重建，
+// 向量能重算；删掉、打不开、版本不对时，启动时删掉重建，也不进备份。
 // 切词在这里（indexTerms()）：汉字按相邻两字，其他文字用 Intl.Segmenter；写入和查询用同一个函数。
 import { existsSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -8,8 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 /** 切法的版本号：改了切词的规则（indexTerms()）就加一，旧的索引在启动时删掉重建。 */
 export const TOKENIZER_VERSION = 1;
 
-/** 表结构的版本号，存在 SQLite 的 user_version 里；改了表结构就加一。 */
-const SCHEMA_VERSION = 2;
+/** 表结构的版本号，存在 SQLite 的 user_version 里；改了表结构就加一。3：加了笔记的向量（B-5b）。 */
+const SCHEMA_VERSION = 3;
 
 /** 查询最多用这么多个词：很长的消息只看前面的部分。 */
 export const MAX_QUERY_TERMS = 100;
@@ -171,6 +171,9 @@ export type NoteHit = { readonly id: string; readonly score: number };
 /** 索引里的一条笔记：编号和原文。 */
 export type IndexedNote = { readonly id: string; readonly content: string };
 
+/** 存着的一条笔记的向量：编号、算的时候笔记内容的哈希、向量。 */
+export type StoredVector = { readonly id: string; readonly hash: string; readonly vector: Float32Array };
+
 /** 索引里的一条对话消息：条目编号、所在的对话、谁说的、时间（毫秒）和原文。 */
 export type IndexedMessage = {
 	readonly entryId: number;
@@ -285,11 +288,65 @@ export class SearchIndex {
 		});
 	}
 
-	/** 删掉一条笔记（按编号），同时记下文件现在的大小和修改时间。在一个事务里做完。 */
+	/** 删掉一条笔记（按编号）和它的向量，同时记下文件现在的大小和修改时间。在一个事务里做完。 */
 	deleteNote(scope: string, id: string, stamp: string): void {
 		this.#transaction(() => {
 			this.#db.prepare("DELETE FROM notes WHERE id = ?").run(id);
+			this.#db.prepare("DELETE FROM note_vectors WHERE id = ?").run(id);
 			this.#setStamp(scope, stamp);
+		});
+	}
+
+	/** 存着的笔记的向量是用哪个模型算的（Vectorizer.model）；还没记过时为 undefined。 */
+	vectorModel(): string | undefined {
+		const row = this.#db.prepare("SELECT value FROM meta WHERE key = 'vector_model'").get() as
+			| { value: string }
+			| undefined;
+		return row?.value;
+	}
+
+	/** 换了模型：清空笔记的向量，记下新的模型名。在一个事务里做完。 */
+	resetVectors(model: string): void {
+		this.#transaction(() => {
+			this.#db.exec("DELETE FROM note_vectors");
+			this.#db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('vector_model', ?)").run(model);
+		});
+	}
+
+	/** 存着的所有笔记的向量。向量按 32 位浮点存，读出来是复制的一份；字节数不是 4 的倍数的（坏了）跳过。 */
+	noteVectors(): StoredVector[] {
+		const rows = this.#db.prepare("SELECT id, hash, vector FROM note_vectors").all() as {
+			id: string;
+			hash: string;
+			vector: Uint8Array;
+		}[];
+		return rows.flatMap(({ id, hash, vector: bytes }) =>
+			bytes.byteLength % 4 === 0
+				? [
+						{
+							id,
+							hash,
+							vector: new Float32Array(
+								bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+							),
+						},
+					]
+				: [],
+		);
+	}
+
+	/** 存一条笔记的向量（按编号覆盖）；hash 是算的时候笔记内容的哈希。 */
+	putVector(id: string, hash: string, vector: Float32Array): void {
+		this.#db
+			.prepare("INSERT OR REPLACE INTO note_vectors (id, hash, vector) VALUES (?, ?, ?)")
+			.run(id, hash, new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength));
+	}
+
+	/** 删掉这些笔记的向量（没有的不管）。在一个事务里做完。 */
+	deleteVectors(ids: Iterable<string>): void {
+		this.#transaction(() => {
+			const remove = this.#db.prepare("DELETE FROM note_vectors WHERE id = ?");
+			for (const id of ids) remove.run(id);
 		});
 	}
 
@@ -485,7 +542,8 @@ function removeIndexFiles(path: string): void {
  * 建表：meta 记切法和 ICU 的版本；notes 是笔记的全文表（切好的词、编号、范围、原文，只有词参与检索），
  * 打开 FTS5 的 secure-delete，删掉的笔记不留在索引里；note_files 记每个笔记文件索引时的大小和修改时间；
  * messages 是对话消息的全文表（rowid 是条目编号；切好的词、对话、谁说的、时间、原文，只有词参与检索），
- * history 记每个对话补到了哪个条目和它的标题。最后写 user_version，表示建好了。
+ * history 记每个对话补到了哪个条目和它的标题；note_vectors 是笔记的向量（编号、算的时候内容的哈希、32 位浮点的向量），
+ * 用哪个模型算的记在 meta 的 vector_model 里（第一次存向量前才写）。最后写 user_version，表示建好了。
  */
 function createSchema(db: DatabaseSync): void {
 	db.exec(`
@@ -493,6 +551,7 @@ function createSchema(db: DatabaseSync): void {
 		CREATE VIRTUAL TABLE notes USING fts5(words, id UNINDEXED, scope UNINDEXED, content UNINDEXED, tokenize = 'porter unicode61');
 		INSERT INTO notes (notes, rank) VALUES ('secure-delete', 1);
 		CREATE TABLE note_files (scope TEXT PRIMARY KEY, stamp TEXT NOT NULL) STRICT;
+		CREATE TABLE note_vectors (id TEXT PRIMARY KEY, hash TEXT NOT NULL, vector BLOB NOT NULL) STRICT;
 		CREATE VIRTUAL TABLE messages USING fts5(words, conversation UNINDEXED, role UNINDEXED, time UNINDEXED, content UNINDEXED, tokenize = 'porter unicode61');
 		INSERT INTO messages (messages, rank) VALUES ('secure-delete', 1);
 		CREATE TABLE history (conversation INTEGER PRIMARY KEY, last_entry INTEGER NOT NULL, title TEXT NOT NULL) STRICT;

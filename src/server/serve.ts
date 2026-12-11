@@ -10,7 +10,8 @@ import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
 import { type Execution, openExecution } from "./execution-env.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
 import { ensureRootConversation, openHarness } from "./harness.ts";
-import { Memory } from "./memory/memory.ts";
+import { prepareEmbedder } from "./memory/embedder.ts";
+import { Memory, type VectorizerLoader } from "./memory/memory.ts";
 import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
 import { StartupError } from "./startup-error.ts";
@@ -37,6 +38,11 @@ export type ServerOptions = {
 	 * exa 是 Exa 的地址和请求超时。tga serve 不传。
 	 */
 	web?: { readonly fetch?: WebFetchOptions; readonly exa?: ExaOptions };
+	/**
+	 * 笔记的向量器（B-5b）：开始监听以后在后台调用，好了以后三处改用打分。tga serve 传 prepareEmbedder（第一次启动时
+	 * 下载模型文件）；测试传假的，或者不传：不传就不用向量，三处照 B-5 的关键词，也不下载。
+	 */
+	embedder?: VectorizerLoader;
 };
 
 /** 一个已经启动的后端。 */
@@ -44,6 +50,8 @@ export type Server = {
 	/** 实际监听的端口。 */
 	port: number;
 	harness: Harness;
+	/** 记忆：笔记、全文索引和笔记的向量。测试用它等后台的向量工作做完（vectorsIdle()）。 */
+	memory: Memory;
 	/** 根对话（编号 1）。 */
 	root: Conversation;
 	/** 访问令牌，握手时检查。 */
@@ -62,8 +70,8 @@ export type Server = {
 /**
  * 按顺序启动后端：建数据目录（只有自己能进，0700）、加单实例锁、清理上次没写完的临时文件、准备令牌、读取 models.json、
  * 建 Exa 的连接（不联网）和工具的执行环境（不启动守护进程）、打开笔记和全文索引、打开 Harness、确保根对话存在、
- * 开始监听，最后才接着做上次没做完的工作，并在后台补对话的索引。任何一步失败，都先释放已经拿到的网关、Harness、
- * Exa 的连接、执行环境、全文索引和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
+ * 开始监听，最后才接着做上次没做完的工作，并在后台补对话的索引、准备笔记的向量器（给了 embedder 时）。任何一步失败，
+ * 都先释放已经拿到的网关、Harness、Exa 的连接、执行环境、全文索引和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
  */
 export async function startServer(options: ServerOptions): Promise<Server> {
 	const { dataDir } = options;
@@ -105,8 +113,18 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		harness.resume();
 		const opened = harness;
 		memory.startBackfill((read) => opened.commit(read, BACKGROUND_CONTEXT));
+		if (options.embedder !== undefined) memory.startVectors(options.embedder);
 		const close = closer(harness, exa, execution, memory, gateway, releaseLock);
-		return { port: gateway.port, harness, root, token, sandbox: options.sandbox, failed: failed.promise, close };
+		return {
+			port: gateway.port,
+			harness,
+			memory,
+			root,
+			token,
+			sandbox: options.sandbox,
+			failed: failed.promise,
+			close,
+		};
 	} catch (error) {
 		// 要报告的是启动失败的原因；关闭时再出的错不再抛出，免得盖住它。顺序和 closer() 一样。
 		gateway?.stopAccepting();
@@ -122,7 +140,8 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 }
 
 /**
- * 生成后端的关闭函数，重复调用时返回同一个结果。顺序：停止接受新连接；停下后台补对话的索引（补完正在补的那一批）；
+ * 生成后端的关闭函数，重复调用时返回同一个结果。顺序：停止接受新连接；停下后台补对话的索引（补完正在补的那一批）
+ * 和笔记的向量（中止模型文件的下载，补算完正在算的那一条），释放向量模型；
  * 关闭 Harness（所有 watch 以 ended 结束，正在进行的模型请求被停下，下次启动时重新发送；正在执行的工具被中止）；
  * 断开 Exa 的连接（没连过时什么都不做）；
  * 断开执行环境的连接（守护进程结束它起的所有命令再退出，这时已经没有工具调用在用它）；关掉全文索引；
@@ -187,7 +206,13 @@ export async function runServer(data: string | undefined, port: number, sandbox?
 
 	let server: Server;
 	try {
-		server = await startServer({ dataDir, port, sandbox, log: printLog });
+		server = await startServer({
+			dataDir,
+			port,
+			sandbox,
+			log: printLog,
+			embedder: (signal) => prepareEmbedder(dataDir, printLog, signal),
+		});
 	} catch (error) {
 		// 预料之中的失败只打印说明；其他异常是程序错误，打印调用栈。
 		process.stderr.write(`${error instanceof StartupError ? error.message : inspect(error)}\n`);

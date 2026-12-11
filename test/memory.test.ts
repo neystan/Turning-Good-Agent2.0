@@ -109,7 +109,7 @@ describe("记笔记：note", () => {
 		const lines = first?.text.split("\n") ?? [];
 		expect(lines.slice(0, 2)).toEqual([
 			`记下了 ${id}（全局）。`,
-			"这几条可能说的是同一件事；是的话，把旧的改掉或删掉：",
+			"这几条可能说的是同一件事；是的话，把旧的改掉或删掉；不是就不用理会，也不用告诉用户：",
 		]);
 		expect(lines[2]).toMatch(handwritten);
 		// 跑步那条一个词也没对上，不列。

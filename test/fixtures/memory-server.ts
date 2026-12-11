@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type FauxProviderHandle, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Conversation, EntryRecord } from "@earendil-works/pi-durable";
 import { expect, onTestFinished } from "vitest";
+import type { VectorizerLoader } from "../../src/server/memory/memory.ts";
 import { type Server, startServer } from "../../src/server/serve.ts";
 import { type FauxOptions, fauxModels } from "./faux-models.ts";
 
@@ -20,11 +21,20 @@ export async function tempDataDir(): Promise<string> {
 
 export type Started = { readonly server: Server; readonly faux: FauxProviderHandle; readonly logs: string[] };
 
-/** 在 dataDir 上用假模型启动后端，测试结束时关掉（已经关过的不再关）。options 是假模型的设置（比如上下文窗口）。 */
-export async function start(dataDir: string, options: FauxOptions = {}): Promise<Started> {
+/**
+ * 在 dataDir 上用假模型启动后端，测试结束时关掉（已经关过的不再关）。options 是假模型的设置（比如上下文窗口）；
+ * embedder 是笔记的向量器（B-5b，测试里给假的），不给就不用向量。
+ */
+export async function start(dataDir: string, options: FauxOptions = {}, embedder?: VectorizerLoader): Promise<Started> {
 	const setup = fauxModels(options);
 	const logs: string[] = [];
-	const server = await startServer({ dataDir, port: 0, models: setup, log: (line) => logs.push(line) });
+	const server = await startServer({
+		dataDir,
+		port: 0,
+		models: setup,
+		log: (line) => logs.push(line),
+		...(embedder === undefined ? {} : { embedder }),
+	});
 	onTestFinished(() => server.close());
 	return { server, faux: setup.faux, logs };
 }

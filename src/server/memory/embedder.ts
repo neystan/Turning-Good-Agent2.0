@@ -56,10 +56,14 @@ const HUGGING_FACE = "https://huggingface.co";
 /** 下载时超过这么久没收到数据就放弃：连不上、卡住时不一直等。按"多久没动静"算、不按总时长，网慢时大文件也下得完。 */
 const IDLE_TIMEOUT_MS = 60_000;
 
-/** 下载的选项：网址前缀和多久没收到数据就放弃。测试时换成本地的 HTTP 服务和很短的时间。 */
+/**
+ * 下载的选项：网址前缀和多久没收到数据就放弃（测试时换成本地的 HTTP 服务和很短的时间）；signal 触发时中止下载
+ * （后端关闭时：不然正在下的文件会拖住进程退出）。
+ */
 export type DownloadOptions = {
 	readonly baseUrl?: string;
 	readonly idleTimeoutMs?: number;
+	readonly signal?: AbortSignal;
 };
 
 /**
@@ -108,7 +112,7 @@ async function sha256Of(path: string): Promise<string> {
 /**
  * 下载一个模型文件到 target：先写到旁边的临时文件（<文件名>.<UUID>.tmp，只有自己能读写），边收边算 sha256，
  * 收完落盘；大小和 sha256 都对了再改名放到位，所以 target 上要么没有文件、要么是完整的。超过 idleTimeoutMs
- * 没收到数据就中止。失败时删掉临时文件，抛出的错误写明文件名和原因。
+ * 没收到数据、或者 options.signal 触发时中止。失败时删掉临时文件，抛出的错误写明文件名和原因。
  */
 async function download(file: ModelFile, target: string, options: DownloadOptions): Promise<void> {
 	const url = `${options.baseUrl ?? HUGGING_FACE}/${file.repo}/resolve/${file.revision}/${file.path}`;
@@ -121,8 +125,11 @@ async function download(file: ModelFile, target: string, options: DownloadOption
 		clearTimeout(timer);
 		timer = setTimeout(() => controller.abort(), idleMs);
 	};
+	const signal =
+		options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
 	try {
-		const response = await fetch(url, { signal: controller.signal });
+		if (options.signal?.aborted) throw new Error("已中止");
+		const response = await fetch(url, { signal });
 		if (!response.ok || response.body === null) throw new Error(`HTTP ${response.status}`);
 		const hash = createHash("sha256");
 		let size = 0;
@@ -146,7 +153,11 @@ async function download(file: ModelFile, target: string, options: DownloadOption
 		await rename(temp, target);
 	} catch (error) {
 		await rm(temp, { force: true });
-		const reason = controller.signal.aborted ? `超过 ${idleMs / 1000} 秒没收到数据` : fetchReason(error);
+		const reason = options.signal?.aborted
+			? "已中止"
+			: controller.signal.aborted
+				? `超过 ${idleMs / 1000} 秒没收到数据`
+				: fetchReason(error);
 		throw new Error(`下载 ${file.name} 失败：${reason}`);
 	} finally {
 		clearTimeout(timer);
@@ -171,6 +182,19 @@ export type EmbedKind = "query" | "passage";
  * 128 个约 0.12 秒（DECISIONS 2026-12-11"向量的查询只取前 128 个词块"）。
  */
 export const MAX_TOKENS: Readonly<Record<EmbedKind, number>> = { query: 128, passage: 512 };
+
+/**
+ * 模型的名字，存在索引里：笔记的向量是用哪个模型、哪种截法算的。换了模型文件的版本或笔记的截法，名字跟着变，
+ * 存着的向量清空重算。
+ */
+export const VECTOR_MODEL = `multilingual-e5-small-int8@${MODEL_FILE.revision.slice(0, 12)}+${TOKENIZER_FILE.revision.slice(0, 12)}/passage-${MAX_TOKENS.passage}`;
+
+/** Memory 用到的向量器：模型的名字、算向量、关闭。真实的是 Embedder；测试用假的。 */
+export type Vectorizer = {
+	readonly model: string;
+	embed(text: string, kind: EmbedKind): Promise<Float32Array>;
+	close(): Promise<void>;
+};
 
 /** 分词：文字进去，出来 sentencepiece 的编号。真实的是 sentencepiece 的 encodeIds()；测试时换成假的。 */
 export type Tokenizer = (text: string) => number[];
@@ -208,7 +232,8 @@ export function poolAndNormalize(hidden: Float32Array, tokens: number): Float32A
  * 算向量的。一次算一句：请求排一个队，前一句算完再算下一句；某一句出错只影响它自己。
  * close() 以后不再接新的请求，等排着的算完再释放推理的资源。
  */
-export class Embedder {
+export class Embedder implements Vectorizer {
+	readonly model = VECTOR_MODEL;
 	readonly #tokenize: Tokenizer;
 	readonly #encoder: Encoder;
 	/** 最后一个排进来的请求，出错也当作做完了：下一个请求接在它后面。 */
@@ -272,4 +297,23 @@ export class Embedder {
 		this.#closing ??= this.#queue.then(() => this.#encoder.release());
 		return this.#closing;
 	}
+}
+
+/**
+ * tga serve 用的向量器：准备数据目录里的模型文件（第一次启动时下载，下载了就记一行日志，写明用了多久），再加载。
+ * signal 触发时中止下载（后端关闭）。出错时抛出，由调用方记日志、退回关键词。
+ */
+export async function prepareEmbedder(
+	dataDir: string,
+	log: (line: string) => void,
+	signal?: AbortSignal,
+): Promise<Embedder> {
+	const dir = modelDir(dataDir);
+	const started = performance.now();
+	const downloaded = await ensureModelFiles(dir, MODEL_FILES, log, { signal });
+	if (downloaded.length > 0) {
+		const seconds = ((performance.now() - started) / 1000).toFixed(0);
+		log(`下载好了向量模型的文件 ${downloaded.join("、")}，用了 ${seconds} 秒`);
+	}
+	return Embedder.load(dir);
 }

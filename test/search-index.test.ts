@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { indexTerms, MAX_QUERY_TERMS, queryTerms, SearchIndex } from "../src/server/memory/search-index.ts";
+import { unit } from "./fixtures/fake-vectorizer.ts";
 
 /** 新建一个临时目录，测试结束时删掉。 */
 async function tempDir(): Promise<string> {
@@ -229,5 +230,46 @@ describe("对话的索引", () => {
 		expect(ids(index.literalMessages(["猫"], { conversationId: 1 }, 10))).toEqual([1]);
 		expect(index.literalMessages(["100%"], {}, 10)).toEqual([]);
 		expect(index.literalMessages([], {}, 10)).toEqual([]);
+	});
+});
+
+describe("笔记的向量", () => {
+	it("存、读、按编号覆盖、删；删笔记时连同它的向量一起删；模型的名字变了就清空", async () => {
+		const { index, path } = await openIndex();
+		expect(index.vectorModel()).toBeUndefined();
+		expect(index.noteVectors()).toEqual([]);
+
+		index.resetVectors("fake-1");
+		expect(index.vectorModel()).toBe("fake-1");
+		index.putNote("global", { id: "n1", content: "车险 2027-03-15 到期。" }, "1:1");
+		index.putNote("global", { id: "n2", content: "车的年检 2027-06 到期。" }, "2:2");
+		index.putVector("n1", "旧的哈希", unit(1, 0));
+		index.putVector("n1", "哈希一", unit(0.6, 0.8));
+		index.putVector("n2", "哈希二", unit(0, 1));
+		const stored = index.noteVectors().sort((a, b) => a.id.localeCompare(b.id));
+		expect(stored.map(({ id, hash }) => [id, hash])).toEqual([
+			["n1", "哈希一"],
+			["n2", "哈希二"],
+		]);
+		expect(Array.from(stored[0]?.vector.slice(0, 2) ?? [])).toEqual([Math.fround(0.6), Math.fround(0.8)]);
+		expect(stored[0]?.vector).toHaveLength(384);
+
+		index.deleteNote("global", "n1", "3:3");
+		expect(index.noteVectors().map((row) => row.id)).toEqual(["n2"]);
+		index.deleteVectors(["n2", "没有这条"]);
+		expect(index.noteVectors()).toEqual([]);
+
+		index.putVector("n2", "哈希二", unit(0, 1));
+		index.resetVectors("fake-2");
+		expect(index.vectorModel()).toBe("fake-2");
+		expect(index.noteVectors()).toEqual([]);
+
+		// 关掉再打开，存着的向量和模型的名字都在。
+		index.putVector("n2", "哈希二", unit(0, 1));
+		index.close();
+		const reopened = SearchIndex.open(path, () => {});
+		expect(reopened.vectorModel()).toBe("fake-2");
+		expect(reopened.noteVectors().map((row) => row.id)).toEqual(["n2"]);
+		reopened.close();
 	});
 });

@@ -22,7 +22,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
       │  和 server/extension（系统提示片段、时间标记、改装写编辑 bash、外部内容提示）
       │  extension 里的网页工具 server/web：web_search → Exa 公开 MCP；web_fetch → 网站、Jina Reader
       │  extension 里的 TGA.md：server/tga-md ⇄ <数据目录>/TGA.md（每次请求前读，edit_tga_md 改）
-      │  extension 里的笔记：server/memory ⇄ <数据目录>/memory/（笔记文件、全文索引 index.db、附上记录）
+      │  extension 里的笔记：server/memory ⇄ <数据目录>/memory/（笔记文件、全文索引和笔记的向量 index.db、附上记录）、<数据目录>/models/（向量模型）
       │     note 和 recall 用；发请求前的钩子给用户消息附上笔记
       │     对话的索引：经只读提交读 tga.db 的条目，补进 index.db（启动后在后台补，搜对话前补）
       ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env
@@ -50,7 +50,7 @@ src/
 ├─ shared/   atomic-write.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
 │            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts  compaction-summary.ts
-│            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts
+│            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts  memory/scoring.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
@@ -73,12 +73,12 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 - `serve-command.ts`：`serveCommand()` 是 `tga serve`：解析参数，参数没问题时才用动态 import 加载 `serve.ts`，交给 `runServer()`。它只用 Node 自带的模块，所以 `tga serve --help` 和参数出错时不加载后端（pi-durable、pi-mcp 等），马上就有输出。`--sandbox` 由 `sandboxProblem()` 检查：不是 Linux、容器名不合规时给出原因。容器名会成为 `podman` 的一个参数，所以不能以减号开头；它导出给测试用，平台作为参数传入，哪个系统上都测得到两种情况。
 - `serve.ts`：
-  - `startServer()` 按顺序启动后端，返回端口、Harness、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。数据目录用 0o700 建；拿到单实例锁以后先清理 models.json 和 TGA.md 残留的临时文件（`removeLeftoverTemps()`）。网关开始监听以后才调 `harness.resume()`，然后用 `memory.startBackfill()` 在后台补对话的索引（读条目用 `harness.commit()` 的只读提交，不等它补完）；启动失败时按 `closer()` 的顺序释放已经拿到的网关、Harness、Exa 的连接、执行环境和锁。
+  - `startServer()` 按顺序启动后端，返回端口、Harness、`Memory`（测试用它等后台的向量工作）、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。数据目录用 0o700 建；拿到单实例锁以后先清理 models.json 和 TGA.md 残留的临时文件（`removeLeftoverTemps()`）。网关开始监听以后才调 `harness.resume()`，然后用 `memory.startBackfill()` 在后台补对话的索引（读条目用 `harness.commit()` 的只读提交，不等它补完），给了 `embedder` 时再用 `memory.startVectors()` 在后台准备向量器（`tga serve` 给 `prepareEmbedder()`；测试给假的，或者不给，不给就不用向量）；启动失败时按 `closer()` 的顺序释放已经拿到的网关、Harness、Exa 的连接、执行环境和锁。
   - 模型配置：读 models.json 启动时用 `fileModelConfig()`；测试直接传入假模型时用 `fixedModelConfig()`，不读也不写文件。建好的配置交给 Harness（取当前的 Models）和网关（请求处理）。
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
   - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。`ServerOptions.sandbox` 是容器名，给了就是容器模式。
   - 用 `Memory.open()` 打开笔记和全文索引（`server/memory/memory.ts`），交给 `openHarness()`。启动失败时也关掉全文索引。
-  - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，停下后台补对话的索引（`memory.stopBackground()`，补完正在补的那一批），关闭 Harness，断开 Exa 的连接，断开执行环境的连接，关掉全文索引，关闭所有连接，释放锁。
+  - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，停下后台补对话的索引和笔记的向量（`memory.stopBackground()`：补完正在补的那一批，中止模型文件的下载，补算完正在算的那一条，再释放向量器），关闭 Harness，断开 Exa 的连接，断开执行环境的连接，关掉全文索引，关闭所有连接，释放锁。
   - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息（最后一行写明工具在哪里执行，按 `startServer()` 实际收到、记在 `Server.sandbox` 上的容器名写，不按命令行参数写：参数没传到后端时，这一行就对不上），等 Ctrl+C 或存储出错，然后关闭。
   - `reportLine()` 把 pi-durable 的后台报告写成一行日志：种类，报告里有的任务、没有任务时的对话、扩展名、原因、重启次数、出错的宿主回调，最后是错误。导出给测试用。
 - `startup-error.ts`：`StartupError`，表示预料之中的启动失败，只打印说明。
@@ -158,6 +158,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 编号：来源行开头的编号；没有来源行（手写的）、来源行改坏了、编号和别的文件重了的，用 `handwrittenId()` 按内容算。解析时传入别的文件已占用的编号（`taken`），所以解析的先后（`byScope()`：global 在前，对话按编号从小到大）决定重复的编号归谁。
   - `NoteFiles`：内存里的笔记文件。`refresh(scopes)` 比较文件的大小和修改时间（`fileStamp()`，纳秒）；有变了的，再把其他笔记文件也比一遍，变了的放进同一轮，按 `byScope()` 的顺序重新读、解析，这一轮的文件旧内容里的编号不算占用（手工把一条笔记剪到另一个文件时，不会和旧内容里的自己撞上编号），返回重新读过的范围；读不了的记一行日志、记下原因。`state()` 给出一个范围现在的大小、修改时间和笔记，读不了的给不出，调用方就不动它的索引。`file()` 在读不了时抛错，免得在读不了的文件上改写；`find()` 按编号在所有文件里找；`write()` 恢复 BOM 和换行，经 `writeAtomically()` 写入，第一次写时建目录（0o700）。
 - `search-index.ts`：全文索引 `memory/index.db`，用 `node:sqlite` 的同步接口。
+  - 笔记的向量（B-5b，表结构版本 3）：表 `note_vectors`（编号、算的时候内容的哈希、32 位浮点的向量），模型的名字记在 `meta` 的 `vector_model`。`vectorModel()`、`resetVectors()`（换了模型：清空、记下新名字）、`noteVectors()`（读出全部，字节数不对的跳过）、`putVector()`、`deleteVectors()`；`deleteNote()` 在同一个事务里删掉它的向量。
   - `indexTerms()` 是切词：汉字按相邻两字，去掉带虚字的；其他文字用 `Intl.Segmenter`；去掉 `STOP_WORDS`。`queryTerms()` 去重、最多 `MAX_QUERY_TERMS` 个。改切词规则时把 `TOKENIZER_VERSION` 加一，改表结构时把 `SCHEMA_VERSION` 加一，旧索引在启动时重建。
   - `SearchIndex.open()` 先用 `staleReason()` 只读检查（版本号、切法、ICU 的版本），不能用时删掉文件重建（`createSchema()`）；每次打开都设 `PRAGMA secure_delete`，FTS5 的 secure-delete 在建表时打开。不用 WAL。
   - 表：`notes`（FTS5，`porter unicode61`，只有切好的词参与检索，编号、范围、原文不参与），`note_files`（每个范围的文件索引时的大小和修改时间），`messages`（FTS5，对话消息：`rowid` 是条目编号，切好的词参与检索，对话、谁说的、时间、原文不参与），`history`（每个对话补到了哪个条目、标题），`meta`（切法和 ICU 的版本）。
@@ -177,12 +178,15 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `attachedNotes()` 给协议的请求用；`onAttached()` 登记监听者，写了有笔记的记录、`#purge()` 改了记录时由 `#emit()` 通知（网关推送）。
   - `backfill()` 补对话的索引：一次只读提交读出各对话最新的条目编号，和 `historyProgress()` 一样的不扫；要补的每批读 `BACKFILL_BATCH` 条、写进索引，再用 `setImmediate()` 让出事件循环。只收条目自己的对话编号等于这个对话的。`startBackfill()` 在后台补一次，补进了消息时记一行日志；`stopBackground()` 设上 `#closing`，正在补的补完这一批就停，等它停下。`searchHistory()` 先 `backfill()` 再查（BM25，没有结果再按字面），每条带上标题、时间和 `snippet()`；`readHistory()` 交给 `readStretch()`。
   - `addNote()`、`editNote()`、`deleteNote()` 写文件、更新索引，`deleteNote()` 再交给 `#purge()` 从各对话的附上记录里清掉这一条；来源由 `#source()` 从调用方给的 `Writer`（对话、条目、时钟）生成，时间按启动时读到的系统时区写。`searchNotes()` 先 BM25，没有结果再按字面。命中的编号回到 `NoteFiles` 里取笔记，读不了的文件里的不返回。
+  - 笔记的向量（B-5b）：`startVectors(load)` 在后台拿到向量器（`Vectorizer`），在队列里读出存着的向量（`vectorModel()` 和向量器的名字不同就先 `resetVectors()`）放进内存（`#vectors`：编号 → 内容的哈希和向量），`#refresh("all")` 以后用 `#checkVectors()` 把还没有向量、内容变了的放进待算（`#pendingVectors`），再 `#kickFill()`；加载失败记一行日志，这次运行照关键词。`#fillVectors()` 在后台一条一条补算：在队列里取笔记，在队列外算（向量器自己排队），回到队列里内容没变才存（`#storeVector()`），每条之间 `setImmediate()`。`#kickFill()` 保证同一时间只有一个补算的循环，把它并进 `#vectorWork`；`vectorsIdle()` 等 `#vectorWork` 做完（关闭和测试用）。`stopBackground()` 另外中止加载（`#stop`）、等向量的工作停下，再关掉向量器。
+  - 三处用打分（`scoring.ts` 的 `rank()`，候选由 `#ranked()` 从 `NoteFiles` 取、关键词分用 BM25 前 `KEYWORD_CANDIDATES` 条）：`#attachable()` 取 ≥ `ATTACH_MIN_SCORE` 的前 `ATTACH_LIMIT` 条；`searchNotes()` 取分数大于 0 的前 `limit` 条；`addNote()` 先 `#embedNote()` 当场算新笔记的向量，再在全局和写它的对话里取 ≥ `SIMILAR_MIN_SCORE` 的前 `SIMILAR_LIMIT` 条（开头先 `#refresh()` 这两个范围）。`#queryVector()` 算用户消息和搜索词的向量，没有向量器或出错（记一行日志）时为 `undefined`，这时三处照 B-5 的关键词。`editNote()` 也 `#embedNote()`；`deleteNote()` 和 `#refresh()` 发现的手工删除连同向量一起删。
+- `scoring.ts`：打分（B-5b）。`vectorScore()` 把余弦相似度 0.80–0.95 换到 0–1，`keywordScore()` 把 BM25 的分数 b 换成 b ÷ (b + 10)，`rank()` 按 0.7 × 向量分 + 0.3 × 关键词分给候选排序，只要分数大于 0 的。`ATTACH_MIN_SCORE`（0.45）、`SIMILAR_MIN_SCORE`（0.8）、`KEYWORD_CANDIDATES`（50）是常量，不做成配置。
 - `tools.ts`：`note`、`recall` 两个工具和片段 `memory` 的文字。
   - `createNoteTool(memory)`：参数用 pi-schema 写成一层；按动作检查参数（`NOTE_USAGE`）、整理和检查内容（`checkedContent()`），写入前检查中止；`writerOf()` 在一次只读的 `api.commit()` 里从后往前找最近的 `pi.user` 条目（`latestUserEntry()`），时钟用 `api.now()`；编号是 `n` 加 `api.taskId`。
   - `createRecallTool(memory)`：三个动作 `search_notes`、`search_history`、`read_history`；只读、`replay: "safe"`、同时执行；`limit`、`before`、`after` 超过 20 按 20。搜对话用 `latestUserEntry()` 找出正在回答的这一问，交给 `HistoryFilter` 的 `cutoff` 去掉；读条目用这次调用的 `api.commit()`。
   - 说明（`NOTE_DESCRIPTION`、`RECALL_DESCRIPTION`）用英文，结果和报错用中文；`details` 给 CLI 的结果行用（`render.ts`）。
-- `embedder.ts`：笔记的向量（B-5b）。还没有接到 `Memory` 和 `serve.ts`，B-5b 第 2 步接上。
-  - `ensureModelFiles()` 准备数据目录 `models/multilingual-e5-small/` 里的模型文件。`MODEL_FILES` 是模型 `model_quantized.onnx` 和分词表 `sentencepiece.bpe.model`，Hugging Face 上的仓库、提交、大小和 sha256 都写死。先删掉残留的临时文件（`removeLeftoverTempsIn()`）；在、而且大小和 sha256 都对的不动，不然用 `fetch` 从 `https://huggingface.co/<仓库>/resolve/<提交>/<路径>` 下载到临时文件，边收边算 sha256，超过 60 秒没收到数据就中止，大小和 sha256 都对了才改名放到位。准备不好就抛错，写明是哪个文件、什么原因。
+- `embedder.ts`：笔记的向量模型（B-5b）。`Vectorizer` 是 `Memory` 用到的向量器（模型的名字、`embed()`、`close()`），`Embedder` 是真实的，测试用假的（`test/fixtures/fake-vectorizer.ts`）。`prepareEmbedder()` 是 `tga serve` 给 `startServer()` 的：`ensureModelFiles()` 以后 `Embedder.load()`，下载了文件时记一行日志。`VECTOR_MODEL` 是模型的名字，含模型文件的版本和笔记的截法。
+  - `ensureModelFiles()` 准备数据目录 `models/multilingual-e5-small/` 里的模型文件，`signal` 触发时（后端关闭）中止下载。`MODEL_FILES` 是模型 `model_quantized.onnx` 和分词表 `sentencepiece.bpe.model`，Hugging Face 上的仓库、提交、大小和 sha256 都写死。先删掉残留的临时文件（`removeLeftoverTempsIn()`）；在、而且大小和 sha256 都对的不动，不然用 `fetch` 从 `https://huggingface.co/<仓库>/resolve/<提交>/<路径>` 下载到临时文件，边收边算 sha256，超过 60 秒没收到数据就中止，大小和 sha256 都对了才改名放到位。准备不好就抛错，写明是哪个文件、什么原因。
   - `Embedder.load()` 动态导入 `@sctg/sentencepiece-js`（分词）和 `onnxruntime-node`（推理，1 个线程、图优化全开）：用不到向量时不加载原生库，原生库坏了也只是这里出错。`embed(text, kind)` 加前缀（`query: `、`passage: `）、分词，`modelIds()` 按 XLM-R 的规则换成模型的编号、按 `MAX_TOKENS` 截断（查询 128、笔记 512），推理，`poolAndNormalize()` 求平均再归一化，得到 384 维的向量。请求排一个队，一次算一句，某一句出错只影响它自己；`close()` 等排着的算完再释放推理的会话。
   - 推理在主线程上同步执行，耗时随长度涨，所以查询只取前 128 个词块（DECISIONS 2026-12-11"向量的查询只取前 128 个词块"）。
 
@@ -329,7 +333,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 笔记文件和笔记的全文索引只经 `Memory` 改：一个后端只建一个（`startServer()` 里），它的操作排一个队，每个操作先 `#refresh()` 跟上手工改动再写。以后新增改笔记的途径（比如后台整理）也走这个队，否则同时改会丢掉别人的修改，索引也会和文件对不上。
 - 附上记录只经 `Memory` 改，和笔记文件排同一个队：附上（写记录）和删笔记（清记录）不能交错。附上记录是派生的数据，不进 tga.db，原始对话不变；以后要从别处改它（比如删除对话），也走这个队。
 - 发请求前的钩子先附上笔记、再加时间标记：标记要在消息最前面，附上的那段在最后；两者都只用于这一次请求。
-- 全文索引是派生的：删掉、坏了、切法变了都要能从笔记文件和 tga.db 重建，不往里放别处没有的数据。对话的索引只读 tga.db，不写；以后用户要求删除对话或消息时，要连同这里收进来的消息一起删掉（AGENTS.md 的架构约束：删除时连同派生内容一起删除）。改了切词的规则或表结构，就把 `TOKENIZER_VERSION` 或 `SCHEMA_VERSION` 加一，旧索引在启动时重建，不做迁移。
+- 全文索引是派生的：删掉、坏了、切法变了都要能从笔记文件和 tga.db 重建，不往里放别处没有的数据；笔记的向量也一样，能重算，删笔记时连同它的向量一起删。对话的索引只读 tga.db，不写；以后用户要求删除对话或消息时，要连同这里收进来的消息一起删掉（AGENTS.md 的架构约束：删除时连同派生内容一起删除）。改了切词的规则或表结构，就把 `TOKENIZER_VERSION` 或 `SCHEMA_VERSION` 加一，旧索引在启动时重建，不做迁移。
 - `Memory` 关掉全文索引是在 Harness 关闭之后：这时已经没有工具调用在用它。后台补对话的索引在 Harness 关闭之前停下：它读条目要用 Harness 的提交。
 - CLI 显示来自后端的文字前，一律先去掉控制序列：工具的参数、输出和网页标题经过 `safeLines()`（或在它之上的 `oneLine()`），其他文字经过 `safeText()`。它们可能来自磁盘上的任意文件或网页，不能让其中的控制序列和控制字符控制终端。新增显示后端文字的地方也要这样做。
 - web_fetch 的网络请求（包括发给 Jina Reader 的）都经过 `download.ts` 的下载器：每个连接建立时检查实际要连的 IP，重定向的目标重新检查网址。不要改用 fetch 或另开连接，否则域名先解析到公网、连接时再解析到内网（DNS 重绑定）和重定向到内网就拦不住了。

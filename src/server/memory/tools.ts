@@ -130,7 +130,7 @@ export function createNoteTool(memory: Memory) {
 				}
 				const lines = [`记下了 ${outcome.note.id}（${label}）。`];
 				if (outcome.similar.length > 0) {
-					lines.push("这几条可能说的是同一件事；是的话，把旧的改掉或删掉：");
+					lines.push("这几条可能说的是同一件事；是的话，把旧的改掉或删掉；不是就不用理会，也不用告诉用户：");
 					lines.push(...outcome.similar.map((note) => noteLine(note, current)));
 				}
 				return { output: text(lines.join("\n")), details: noteDetails("add", outcome.note) };

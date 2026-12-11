@@ -191,6 +191,23 @@ describe("模型文件", () => {
 		expect(await readdir(dir)).toEqual([]);
 	});
 
+	it("后端关闭（signal 触发）时中止下载，不留临时文件", async () => {
+		const { baseUrl } = await startServer((_path, response) => {
+			response.writeHead(200, { "Content-Length": a.body.length });
+			response.write(a.body.subarray(0, 2));
+		});
+		const dir = await newModelDir();
+		const controller = new AbortController();
+		const pending = ensureModelFiles(dir, [a.file], () => {}, { baseUrl, signal: controller.signal });
+		setTimeout(() => controller.abort(), 50);
+		await expect(pending).rejects.toThrow("下载 model.onnx 失败：已中止");
+		expect(await readdir(dir)).toEqual([]);
+		// 已经中止了：不再去下
+		await expect(ensureModelFiles(dir, [a.file], () => {}, { baseUrl, signal: controller.signal })).rejects.toThrow(
+			"下载 model.onnx 失败：已中止",
+		);
+	});
+
 	it("先删掉上次没下完留下的临时文件", async () => {
 		const { baseUrl } = await startServer(serving(new Map([[urlPath(a.file), a.body]])));
 		const dir = await newModelDir();
