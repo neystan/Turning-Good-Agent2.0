@@ -1,4 +1,5 @@
-// 测试用：记忆（B-5）的测试共用的后端和读取函数：在临时数据目录上用假模型启动后端，发消息，读条目、工具结果和笔记文件。
+// 测试用：记忆（B-5）和定时任务（B-6）的测试共用的后端和读取函数：在临时数据目录上用假模型启动后端，发消息，
+// 读条目、工具结果和笔记文件。
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type FauxProviderHandle, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Conversation, EntryRecord } from "@earendil-works/pi-durable";
 import { expect, onTestFinished } from "vitest";
+import type { Clock } from "../../src/server/harness.ts";
 import type { VectorizerLoader } from "../../src/server/memory/memory.ts";
 import { type Server, startServer } from "../../src/server/serve.ts";
 import { type FauxOptions, fauxModels } from "./faux-models.ts";
@@ -23,9 +25,14 @@ export type Started = { readonly server: Server; readonly faux: FauxProviderHand
 
 /**
  * 在 dataDir 上用假模型启动后端，测试结束时关掉（已经关过的不再关）。options 是假模型的设置（比如上下文窗口）；
- * embedder 是笔记的向量器（B-5b，测试里给假的），不给就不用向量。
+ * embedder 是笔记的向量器（B-5b，测试里给假的），不给就不用向量；clock 是 Harness 的假时钟（B-6），不给就用真的时钟。
  */
-export async function start(dataDir: string, options: FauxOptions = {}, embedder?: VectorizerLoader): Promise<Started> {
+export async function start(
+	dataDir: string,
+	options: FauxOptions = {},
+	embedder?: VectorizerLoader,
+	clock?: Clock,
+): Promise<Started> {
 	const setup = fauxModels(options);
 	const logs: string[] = [];
 	const server = await startServer({
@@ -34,6 +41,7 @@ export async function start(dataDir: string, options: FauxOptions = {}, embedder
 		models: setup,
 		log: (line) => logs.push(line),
 		...(embedder === undefined ? {} : { embedder }),
+		...(clock === undefined ? {} : { clock }),
 	});
 	onTestFinished(() => server.close());
 	return { server, faux: setup.faux, logs };

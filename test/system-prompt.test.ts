@@ -168,10 +168,11 @@ describe("系统提示片段的内容", () => {
 	});
 
 	it("片段拿不到 TGA 的执行环境时抛错，不返回空：这样 pi-durable 沿用已经显示的内容", () => {
-		// 片段 environment 用不到记忆。
+		// 片段 environment 用不到记忆和取消定时任务的函数。
 		const section = tgaExtension(
 			"data",
 			{ exa: new ExaConnection(), log: () => {} },
+			undefined as never,
 			undefined as never,
 		).sections?.find((item) => item.key === "environment");
 		if (section === undefined) throw new Error("TGA 扩展没有片段 environment");

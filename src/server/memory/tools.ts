@@ -61,8 +61,11 @@ function checkedContent(content: string): string {
 	return normalized;
 }
 
-/** 这个对话里最近的一条用户消息（就是正在回答的那条）的条目编号：在一次只读提交里从后往前找；没有时为 undefined。 */
-function latestUserEntry(api: ToolExecutionApi, context: Context): Promise<number | undefined> {
+/**
+ * 这个对话里最近的一条用户消息（就是正在回答的那条）的条目编号：在一次只读提交里从后往前找；没有时为 undefined。
+ * 定时任务记"建它时正在回答的那条消息"也用它（schedule/tool.ts）。
+ */
+export function latestUserEntry(api: ToolExecutionApi, context: Context): Promise<number | undefined> {
 	return api.commit(async (tx) => {
 		let cursor: Parameters<typeof tx.scanEntries>[2];
 		do {

@@ -1,6 +1,6 @@
 # 阶段 B-6：定时任务
 
-状态：讨论完成（2026-12-11）；第 1 步（核实）已完成，结果见 9.1；其余排在 B-5b（笔记的向量检索）之后实施。讨论和决定见 DECISIONS 2026-12-11"定时任务（B-6）"和"定时任务（B-6）：不区分定时任务送来的消息"，调研见 [research/agent-scheduled-tasks.md](../research/agent-scheduled-tasks.md)。
+状态：讨论完成（2026-12-11）；第 1 步（核实，结果见 9.1）、第 2 步（定时任务本身）已完成，下一步是第 3 步。讨论和决定见 DECISIONS 2026-12-11"定时任务（B-6）"和"定时任务（B-6）：不区分定时任务送来的消息"，调研见 [research/agent-scheduled-tasks.md](../research/agent-scheduled-tasks.md)。
 
 ## 1. 目标
 
@@ -63,6 +63,8 @@
 | `src/server/schedule/tool.ts`（新） | 工具 `schedule`：说明、参数、建、列出、取消；上限 50 个 |
 | `src/server/extension.ts` | 装上任务 `tga.schedule` 和工具 `schedule`（排在 `recall` 后面） |
 | `src/server/harness.ts`、`serve.ts` | Harness 打开以后填上给工具用的引用（取消要用）；测试用的假时钟（`ServerOptions.clock`）交给 Harness |
+| `src/server/time-parts.ts`（新） | 按时区拆出日期、星期、时分和时差，时间标记和定时任务共用（从 `extension.ts` 挪出来） |
+| `src/server/memory/tools.ts` | 导出 `latestUserEntry()`，定时任务记"建它时正在回答的那条消息"也用它 |
 | `src/server/memory/` 里自动附上取消息文字的地方（现在是 `recall.ts` 的 `userText()`，B-5b 以后以实际位置为准） | 自动附上时，先去掉定时任务消息开头那行再找 |
 | `src/cli/ui/render.ts` | `schedule` 的调用行和结果行 |
 | `package.json`、`package-lock.json` | 加 croner 11.1.0（写死版本号） |

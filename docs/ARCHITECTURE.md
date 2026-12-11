@@ -49,8 +49,9 @@ src/
 ├─ protocol/messages.ts
 ├─ shared/   atomic-write.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
-│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts  compaction-summary.ts
+│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts  compaction-summary.ts  time-parts.ts
 │            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts  memory/scoring.ts
+│            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
@@ -78,6 +79,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
   - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。`ServerOptions.sandbox` 是容器名，给了就是容器模式。
   - 用 `Memory.open()` 打开笔记和全文索引（`server/memory/memory.ts`），交给 `openHarness()`。启动失败时也关掉全文索引。
+  - `ServerOptions.clock` 是只给测试用的 Harness 时钟（`Clock`：`now` 和 `setTimer`），原样交给 `openHarness()`；`tga serve` 不传。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，停下后台补对话的索引和笔记的向量（`memory.stopBackground()`：补完正在补的那一批，中止模型文件的下载，补算完正在算的那一条，再释放向量器），关闭 Harness，断开 Exa 的连接，断开执行环境的连接，关掉全文索引，关闭所有连接，释放锁。
   - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息（最后一行写明工具在哪里执行，按 `startServer()` 实际收到、记在 `Server.sandbox` 上的容器名写，不按命令行参数写：参数没传到后端时，这一行就对不上），等 Ctrl+C 或存储出错，然后关闭。
   - `reportLine()` 把 pi-durable 的后台报告写成一行日志：种类，报告里有的任务、没有任务时的对话、扩展名、原因、重启次数、出错的宿主回调，最后是错误。导出给测试用。
@@ -99,7 +101,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`shared/atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
   - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
-  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web, memory)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数，`memory` 是笔记）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`）和 `onReport`，其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
+  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web, memory, abortTask)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数，`memory` 是笔记）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`）、`onReport` 和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`），其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
+  - `abortTask` 是给 `schedule` 取消定时任务用的函数：工具接口里没有能中止别人的任务的操作，要用 `Harness.abortTask()`，可扩展要在 Harness 打开之前装好。所以先交给扩展一个函数，`Harness.open()` 成功以后才接上打开的 Harness；在那之前调用（正常不会发生）抛错。
   - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
   - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
 - `execution-env.ts`：工具的执行环境。
@@ -123,11 +126,12 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
       - 本机模式下再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上前一条的变量和调用方传的，用 `inheritEnv: false` 交给父类；调用方本来就不继承时不加副本。本机的守护进程带着后端的全部环境变量，所以不能让命令继承它；容器里的守护进程只有容器自己的，照常继承，前一条的变量叠加在上面。
   - `EnvConnection` 是 pi-env 的 `Connection` 的子类，只改出错说明：`info()`、`session()`、`request()` 抛出连接类的失败（`isConnectionLost()`）时，换成"执行环境不可用：<原因>"。执行环境的每个操作都经过这三个方法，所以读、写、编辑、bash 的说明一起变。`lostReason()` 从 pi-env 的说明里取出一行原因，导出给测试用；它认 pi-env 1.5.0 在启动命令的输出前面加的那一行 `remote stderr:`。
   - `logOutput()` 把 pi-env 交出的诊断输出逐行写进后端日志：去掉控制序列和控制字符，开头加"执行环境："，截到 200 个字符。
-- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory)` 生成。建扩展时（后端启动时）读一次系统时区，片段和时间标记都用它。
-  - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)`、`createEditTgaMdTool(dataDir)`、`createNoteTool(memory)` 和 `createRecallTool(memory)`，按这个顺序。CodingTools 先装，新加的工具都排在工具清单的最后，pi-durable 对已有的对话只是加上它们。
+- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, abortTask)` 生成。建扩展时（后端启动时）读一次系统时区，片段、时间标记和定时任务都用它。
+  - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)`、`createEditTgaMdTool(dataDir)`、`createNoteTool(memory)`、`createRecallTool(memory)` 和 `createScheduleTool(schedule, timeZone, abortTask)`，按这个顺序。CodingTools 先装，新加的工具都排在工具清单的最后，pi-durable 对已有的对话只是加上它们。
+  - 任务：定时任务的定义 `scheduleTask(timeZone)`（`schedule/task.ts`）放在扩展的 `tasks` 里，pi-durable 按名字 `tga.schedule` 找到它；同一个定义也交给 `schedule` 工具建任务用。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()`：`WEB_TOOLS` 里的工具（web_search、web_fetch）成功时，在 `output` 最前面单独加一段 `EXTERNAL_CONTENT_NOTICE`；出错的结果和其他工具的结果原样返回。
   - 提示词片段 `tga_md`、`memory` 和 `environment`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`memory` 是固定的 `MEMORY_SECTION`（`memory/tools.ts`）；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取工作文件夹和 `place`：本机模式由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出，容器模式由 `sandboxEnvironmentText()` 按工作文件夹和时区拼出；讲时间标记的那一句两种模式共用（`timeLine()`）。拿不到 `WorkspaceEnv` 时抛错。
-  - `GenerationTask` 的 `beforeRequest` 钩子：先交给 `memory.attach()` 附上笔记（给它一个从新到旧读这个对话条目的函数，用 pi-durable 的 `HookApi.entries`），再用 `stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `Intl.DateTimeFormat` 的 `longOffset` 格式化，格式化器按时区缓存（每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍）。压缩摘要靠 pi-durable 固定的开头认出来（`compaction-summary.ts`）。
+  - `GenerationTask` 的 `beforeRequest` 钩子：先交给 `memory.attach()` 附上笔记（给它一个从新到旧读这个对话条目的函数，用 pi-durable 的 `HookApi.entries`），再用 `stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `time-parts.ts` 的 `timeParts()` 拆出日期、星期、时分和时差。压缩摘要靠 pi-durable 固定的开头认出来（`compaction-summary.ts`）。
   - `wrapTool` 改装 CodingTools 的写、编辑、bash，标成 `executionMode: "sequential"`。bash 的执行函数先用 `bashTimeout()` 补上默认超时、限制上限，再交给 pi 的 bash；说明里讲超时的那句换掉，参数用 pi-schema 照原样重建，只改 `timeout` 的说明。`wrapTool` 只按名字找工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
   - 在 `upgrade` 事件里做握手检查。
@@ -150,6 +154,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
 - `compaction-summary.ts`：`isCompactionSummary()` 认出 pi-durable 的压缩摘要（以一条用户消息的样子出现在请求里，开头是固定的一句英文 `SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。加时间标记、附上笔记都跳过它。
 - `text-file.ts`：给人看、也让人手工改的文本文件（TGA.md、笔记文件）共用的读写细节：`readRawText()` 严格按 UTF-8 读原文（不存在时为 `undefined`），`normalizeText()` 去掉 BOM、换行统一成 `\n`，`restoreFormat()` 写回时恢复原来的 BOM 和换行，`errorCode()` 取错误代号。
+- `time-parts.ts`：`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。时间标记（`extension.ts`）和定时任务（`schedule/cron.ts`）都用它。
 
 **记忆（server/memory/）**
 
@@ -182,13 +187,29 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 三处用打分（`scoring.ts` 的 `rank()`，候选由 `#ranked()` 从 `NoteFiles` 取、关键词分用 BM25 前 `KEYWORD_CANDIDATES` 条）：`#attachable()` 取 ≥ `ATTACH_MIN_SCORE` 的前 `ATTACH_LIMIT` 条；`searchNotes()` 取分数大于 0 的前 `limit` 条；`addNote()` 先 `#embedNote()` 当场算新笔记的向量，再在全局和写它的对话里取 ≥ `SIMILAR_MIN_SCORE` 的前 `SIMILAR_LIMIT` 条（开头先 `#refresh()` 这两个范围）。`#queryVector()` 算用户消息和搜索词的向量，没有向量器或出错（记一行日志）时为 `undefined`，这时三处照 B-5 的关键词。`editNote()` 也 `#embedNote()`；`deleteNote()` 和 `#refresh()` 发现的手工删除连同向量一起删。
 - `scoring.ts`：打分（B-5b）。`vectorScore()` 把余弦相似度 0.80–0.95 换到 0–1，`keywordScore()` 把 BM25 的分数 b 换成 b ÷ (b + 10)，`rank()` 按 0.7 × 向量分 + 0.3 × 关键词分给候选排序，只要分数大于 0 的。`ATTACH_MIN_SCORE`（0.45）、`SIMILAR_MIN_SCORE`（0.8）、`KEYWORD_CANDIDATES`（50）是常量，不做成配置。
 - `tools.ts`：`note`、`recall` 两个工具和片段 `memory` 的文字。
-  - `createNoteTool(memory)`：参数用 pi-schema 写成一层；按动作检查参数（`NOTE_USAGE`）、整理和检查内容（`checkedContent()`），写入前检查中止；`writerOf()` 在一次只读的 `api.commit()` 里从后往前找最近的 `pi.user` 条目（`latestUserEntry()`），时钟用 `api.now()`；编号是 `n` 加 `api.taskId`。
+  - `createNoteTool(memory)`：参数用 pi-schema 写成一层；按动作检查参数（`NOTE_USAGE`）、整理和检查内容（`checkedContent()`），写入前检查中止；`writerOf()` 在一次只读的 `api.commit()` 里从后往前找最近的 `pi.user` 条目（`latestUserEntry()`，导出给 `schedule` 记"建它时正在回答的那条消息"），时钟用 `api.now()`；编号是 `n` 加 `api.taskId`。
   - `createRecallTool(memory)`：三个动作 `search_notes`、`search_history`、`read_history`；只读、`replay: "safe"`、同时执行；`limit`、`before`、`after` 超过 20 按 20。搜对话用 `latestUserEntry()` 找出正在回答的这一问，交给 `HistoryFilter` 的 `cutoff` 去掉；读条目用这次调用的 `api.commit()`。
   - 说明（`NOTE_DESCRIPTION`、`RECALL_DESCRIPTION`）用英文，结果和报错用中文；`details` 给 CLI 的结果行用（`render.ts`）。
 - `embedder.ts`：笔记的向量模型（B-5b）。`Vectorizer` 是 `Memory` 用到的向量器（模型的名字、`embed()`、`close()`），`Embedder` 是真实的，测试用假的（`test/fixtures/fake-vectorizer.ts`）。`prepareEmbedder()` 是 `tga serve` 给 `startServer()` 的：`ensureModelFiles()` 以后 `Embedder.load()`，下载了文件时记一行日志。`VECTOR_MODEL` 是模型的名字，含模型文件的版本和笔记的截法。
   - `ensureModelFiles()` 准备数据目录 `models/multilingual-e5-small/` 里的模型文件，`signal` 触发时（后端关闭）中止下载。`MODEL_FILES` 是模型 `model_quantized.onnx` 和分词表 `sentencepiece.bpe.model`，Hugging Face 上的仓库、提交、大小和 sha256 都写死。先删掉残留的临时文件（`removeLeftoverTempsIn()`）；在、而且大小和 sha256 都对的不动，不然用 `fetch` 从 `https://huggingface.co/<仓库>/resolve/<提交>/<路径>` 下载到临时文件，边收边算 sha256，超过 60 秒没收到数据就中止，大小和 sha256 都对了才改名放到位。准备不好就抛错，写明是哪个文件、什么原因。
   - `Embedder.load()` 动态导入 `@sctg/sentencepiece-js`（分词）和 `onnxruntime-node`（推理，1 个线程、图优化全开）：用不到向量时不加载原生库，原生库坏了也只是这里出错。`embed(text, kind)` 加前缀（`query: `、`passage: `）、分词，`modelIds()` 按 XLM-R 的规则换成模型的编号、按 `MAX_TOKENS` 截断（查询 128、笔记 512），推理，`poolAndNormalize()` 求平均再归一化，得到 384 维的向量。请求排一个队，一次算一句，某一句出错只影响它自己；`close()` 等排着的算完再释放推理的会话。
   - 推理在主线程上同步执行，耗时随长度涨，所以查询只取前 128 个词块（DECISIONS 2026-12-11"向量的查询只取前 128 个词块"）。
+
+**定时任务（server/schedule/）**
+
+- `cron.ts`：时间，只用调用方传进来的时刻（Harness 的时钟），不读 `Date.now()`。
+  - `parseCron()` 按空白拆开、先查是不是正好 5 段（croner 的 5 段模式也接受 `@daily`），再建一个只用来算时间的 croner `Cron`（不传回调，不挂定时器；`mode: "5-part"`，按给定时区）；写错时抛错，写明错在哪，附上 `CRON_USAGE`。
+  - `checkCron()` 建定时任务时用：整理好的写法和以后的前几次，一次都没有时抛错（以后不会再响）。`nextRun()` 是周期的定时任务送出以后算下一次。都严格晚于给定时刻。
+  - `dueText()` 写成 `2026-12-12 周六 09:00`（`time-parts.ts`）；`lateText()` 写晚了多少，不到 1 分钟时为 `undefined`。
+- `task.ts`：定时任务的定义 `scheduleTask(timeZone)`，种类 `SCHEDULE_KIND`（`tga.schedule`），版本 1；输入是 `ScheduleInput`，checkpoint 是 `wait` 或 `deliver` 加这一次的原定时间 `due`。
+  - `wait`：`sleepUntil(firstDue)`，醒来进 `deliver`。
+  - `deliver()`：`runtime.conversation()` 拿到要送到的对话（不在时 `runtime.report()` 记一行，以失败结束）；周期的先用 `nextRun()` 从"现在"和 `due` 中晚的那个往后算下一次；再在一次 `runtime.commit()` 里先 `handle.submit()` 一条 input（`whenBusy: "followUp"`，`requestId` 是 `schedule:<任务编号>:<due>`，文字由 `deliveryText()` 拼），然后返回睡眠或完成，和送消息一起写入。pi-durable 要求送消息排在这次提交的第一次表写入之前。
+  - `abort`：直接以 aborted 结束。
+  - `scheduleLabel()` 是编号的写法（`s` 加任务编号）。
+- `tool.ts`：`createScheduleTool(task, timeZone, abortTask)` 建 `schedule`：参数用 pi-schema 写成一层；按顺序执行，不声明可以重跑；说明 `SCHEDULE_DESCRIPTION` 用英文，结果和报错用中文，`details` 给 CLI 用。
+  - `create()`：检查内容（`checkedContent()`）、`checkCron()`、上限 `SCHEDULE_LIMIT`，`latestUserEntry()`（`memory/tools.ts`）找出正在回答的消息，写入前检查中止，再 `api.createTask()` 建属于对话（`ownership: { kind: "conversation" }`）的后台任务（`background: true`）；在工具里建，pi-durable 不给它加 `abandonOnRestart`。
+  - `list()`：`liveSchedules()` 在一次只读的 `api.commit()` 里用 `tx.scanTasks({ kind, abortRequested: false })` 分页扫，`liveSchedule()` 去掉终态和结束途中的，在提交里复制出要用的字段（提交结束以后不能再读记录里的对象）。
+  - `cancel()`：在一次只读提交里用 `tx.task()` 读出记录，是还在等的定时任务才交给 `abortTask`（`Harness.abortTask()`，由 `harness.ts` 接上）；它返回 `terminal`（查过以后、取消之前恰好响完）时同样报找不到。
 
 **网页工具（server/web/）**
 
@@ -322,7 +343,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 密钥只出现在 `addProvider` 请求和 models.json 里：CLI 不把它放进状态、提示和输入框的历史，后端不把它写进日志、回应和报错。
 - 模型配置只在 `model-config.ts` 里换。重新读取和添加厂商排队进行，不能交错：添加要先读出文件再写回，中间插进别的读写会丢掉别人的改动，或者换上旧的那份。添加写好后直接换上写之前检查过的那份，不再重新读文件。
 - Harness 拿到的是取当前配置的函数，不要改成传一份固定的 `Models`：换了配置要对之后的请求马上生效。
-- 有副作用的工具（写文件、执行命令、改 TGA.md、改笔记，以及以后发消息之类的工具）要在定义里声明 `executionMode: "sequential"`；只读的工具保持默认（`recall` 显式写了 `parallel`）。这样同一次回答里有先后关系的调用按模型给出的顺序执行，只有读的一轮才同时执行。网页工具保持默认：web_search 只读；web_fetch 虽然写全文文件，但文件名每次调用都不同，模型事先也不知道，不存在先后问题。
+- 有副作用的工具（写文件、执行命令、改 TGA.md、改笔记、建和取消定时任务，以及以后发消息之类的工具）要在定义里声明 `executionMode: "sequential"`；只读的工具保持默认（`recall` 显式写了 `parallel`）。这样同一次回答里有先后关系的调用按模型给出的顺序执行，只有读的一轮才同时执行。网页工具保持默认：web_search 只读；web_fetch 虽然写全文文件，但文件名每次调用都不同，模型事先也不知道，不存在先后问题。
 - 执行环境只由 `Execution.env()` 建，命令只经 `WorkspaceEnv.exec()` 执行：守护进程带着后端的全部环境变量，工具起的进程拿到的必须是过滤后的副本。
 - `Execution.env()` 不能做读写、不能抛错：pi-durable 每次调用工具、每次准备请求前都调用它，它一抛错这次调用就出错，连用不到执行环境的 web_search 和 `edit_tga_md` 也一样。连不上守护进程，是之后某一次操作自己的出错。
 - 后端自己不替模型打开文件、不起命令：四个工具和 web_fetch 存全文都经执行环境，交给守护进程。以后新增要碰模型的文件的工具也这样做，换成容器以后它们才一起被隔离。
@@ -339,6 +360,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - web_fetch 的网络请求（包括发给 Jina Reader 的）都经过 `download.ts` 的下载器：每个连接建立时检查实际要连的 IP，重定向的目标重新检查网址。不要改用 fetch 或另开连接，否则域名先解析到公网、连接时再解析到内网（DNS 重绑定）和重定向到内网就拦不住了。
 - 结果里带着外部网站内容的工具，名字要在 `extension.ts` 的 `WEB_TOOLS` 里，结果才会带上外部内容提示。以后新增这类工具（比如读邮件）时一并加上。
 - Exa 的连接只有一个，由 `startServer()` 建、交给扩展；关闭后端时在 Harness 关闭之后断开，这时已经没有工具调用在用它。
+- 定时任务和 `schedule` 只用 Harness 的时钟（`runtime.now()`、`api.now()`），算时间时把它交给 croner，不读 `Date.now()`：测试换成假时钟才对得上，以后 Harness 的时钟换了也一样。
+- 定时任务送消息和决定下一步（接着睡或结束）在同一次 `runtime.commit()` 里：拆开的话，崩溃在两者之间就会重送，或者送了却没睡下。`ScheduleInput` 建好以后不变，改时间、改内容都是取消再建；以后要改格式就把版本加一并写 `migrate`。
 - CLI 重发消息时 `requestId` 不变，由 pi-durable 去重。CLI 只在切换对话时发 `unwatch`，退出时直接断开。
 - CLI 只处理当前对话的推送：
   - 推送按 `conversationId` 过滤；
@@ -368,6 +391,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 | `ws` | 8.23.1 | WebSocket 服务端和客户端 |
 | `onnxruntime-node` | 1.30.0 | 在 CPU 上跑笔记的向量模型；包里带着各平台的原生库 |
 | `@sctg/sentencepiece-js` | 1.3.3 | Google sentencepiece 的 WASM 版，给向量模型分词 |
+| `croner` | 11.1.0 | 按时区算 cron 的下一次（定时任务）；没有依赖 |
 
 - onnxruntime-node 的安装脚本在 Linux x64 上默认另外从 NuGet 下载 GPU 用的 CUDA 文件。CI、服务器和 Linux 上安装时都设环境变量 `ONNXRUNTIME_NODE_INSTALL=skip`，不下。不写进 `.npmrc`：npm 11 对这种它不认识的设置报警告，说下一个大版本起不再支持。
 - onnxruntime-node 和 @sctg/sentencepiece-js 只在 `Embedder.load()` 里动态导入。
@@ -411,6 +435,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `trace-imports.ts`：子进程用 `node --import` 预先加载，之后每加载一个模块就往标准错误写一行，用来检查 `tga serve --help` 不加载后端。
   - `fake-terminal.ts`：实现 pi-tui `Terminal` 接口的假终端，用来测试界面的按键和显示。行数默认 50，测内容高过一屏的情况时调小。
   - `view.ts`：把 `TranscriptView` 展开成完整的视图，再从中取出用户消息、回答等。
+  - `memory-server.ts`：笔记和定时任务的测试共用：在临时数据目录上用假模型启动后端（`start()`，可以给向量器和假时钟），发消息，读条目、工具结果和笔记文件。
+  - `fake-clock.ts`：Harness 的假时钟 `FakeClock`（pi-durable 没有现成的）。`now` 返回一个变量；`setTimer` 记下回调和到期时间，挂上时就到期的在事件循环的下一轮调用，其余的等测试拨钟（`advanceTo()`）；只用来释放内存的后台定时器直接拒绝（pi-durable 允许）。`jumpTo()` 不调用回调直接拨钟，模拟停机期间时间过去了。
 - 几种不好测的情况：
   - 心跳：后端的心跳用 vitest 的假定时器，只替换 `setInterval`。CLI 的心跳超时只替换 `setTimeout`、`clearTimeout`，配合一个从不 ping 的简易后端。握手卡住也这样测：简易后端前面加 TCP 代理，丢掉后端发来的数据，101 到不了 CLI。不为测试加配置项。
   - 断线时停掉 watch：网关只把 watch 记在连接上，从外面看不到。用 `vi.spyOn` 盯住 pi-durable 对话实现类原型上的 `watch()`（从 `server.root` 取原型），拿到网关打开的句柄，断开连接以后看它的 `closed` 是不是以 `stopped` 结束。
@@ -476,6 +502,9 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 搜对话和看前后文（`history.test.ts`）：`snippet()` 直接测；经过后端时，在别的对话里调用 `recall`，结果和条目的编号、时间对比。思考（`fauxThinking`）、工具调用和结果、系统提示（TGA.md）、附上的笔记、压缩摘要里各放一个特别的词，搜不到；压缩照下面"压缩"的办法。后台补索引和测试里的提问谁先谁后不一定，看补索引的日志前先删掉 index.db，让它从头补。
     - 自动附上（`attach.test.ts`）：假模型的回答函数记下每次请求的消息，去掉时间标记以后看每条用户消息后面附了什么。重试用一个可以重试的出错回答（`stopReason: "error"`，说明是 overloaded），pi-durable 默认等 2 秒再请求；重启用同一个数据目录再启动一次；压缩照下面"压缩"的办法。"B-5 以前的消息"是先删掉附上记录、再重启。推送用两个协议客户端，一个在看这个对话、一个没在看。
     - CLI：附上的几行用构造好的状态测排列（紧接在用户消息下面）；连接什么时候问、推送和回应谁为准，用简易后端测（扣住回应、在此期间推送、断线重连）；界面另有一条接真实后端，模型先记一条，下一条消息附上它。pi-tui 只写出变了的行，附上的几行和状态栏的刷新交错写出，接真实后端的那条分开查每一行。
+  - 定时任务（B-6）：
+    - 不碰 Harness 的部分直接测（`schedule-time.test.ts`）：cron 的检查、下一次、开头那行，时区都写明（夏令时用柏林的 2026-03-29 和 2026-10-25），不依赖本机时区。
+    - `schedule.test.ts` 经过后端，后端用假时钟：假模型用 `fauxToolCall` 调用 `schedule`，拨钟让定时任务到点。后端按系统时区算时间，期望的时间也用测试进程读到的系统时区和 `cron.ts` 的函数算。建好以后先等任务睡下再拨钟。对话正忙：假模型的回答函数等测试放行才返回。Esc：回答函数等到这次请求的中止信号才返回（假模型拿到回答以后才看中止信号，不这样 `abort()` 会一直等）。停机：关掉后端，`jumpTo()` 跨过几次原定时间，用同一个数据目录和时钟再启动。
   - 源码文本：`source-text.test.ts` 按字节检查 `src/` 和 `test/` 的 .ts 文件里没有 U+FEFF 字符本身。它在编辑器和 diff 里看不见，要写成转义；AI 工具的参数里写的转义，有时会被转成字符本身。
   - 改错检查：阶段收尾时，把这个阶段的产品代码一处一处故意改错，看测试能不能发现。改错写成精确替换放在临时脚本里，每处只跑相关的测试，跑完立即恢复原文；先在没改过的代码上跑一遍对照。在 Windows 上，脚本里的路径盘符要大写，小写时 vitest 认不出测试文件，一个测试也不跑，退出码照样是 1，看上去像是"发现了"。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。

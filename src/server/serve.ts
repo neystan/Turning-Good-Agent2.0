@@ -9,7 +9,7 @@ import { removeLeftoverTemps } from "../shared/atomic-write.ts";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
 import { type Execution, openExecution } from "./execution-env.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
-import { ensureRootConversation, openHarness } from "./harness.ts";
+import { type Clock, ensureRootConversation, openHarness } from "./harness.ts";
 import { prepareEmbedder } from "./memory/embedder.ts";
 import { Memory, type VectorizerLoader } from "./memory/memory.ts";
 import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
@@ -43,6 +43,8 @@ export type ServerOptions = {
 	 * 下载模型文件）；测试传假的，或者不传：不传就不用向量，三处照 B-5 的关键词，也不下载。
 	 */
 	embedder?: VectorizerLoader;
+	/** 测试用：Harness 的时钟（假时钟，拨钟就能让定时任务到点）。tga serve 不传，用 pi-durable 的默认值。 */
+	clock?: Clock;
 };
 
 /** 一个已经启动的后端。 */
@@ -105,6 +107,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 			{ exa, fetch: options.web?.fetch, log },
 			execution.env,
 			memory,
+			options.clock,
 		);
 		const root = await ensureRootConversation(harness, defaultModel);
 		gateway = await startGateway({ harness, models: modelConfig, memory, token, port: options.port, log });

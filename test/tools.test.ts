@@ -215,7 +215,7 @@ describe("执行顺序", () => {
 		expect(results[1]!.text).toContain("hello");
 	}, 20_000);
 
-	it("写、编辑、bash、edit_tga_md、note 标成按顺序执行，recall 同时执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）；两个网页工具和 recall 声明可以重跑", async () => {
+	it("写、编辑、bash、edit_tga_md、note、schedule 标成按顺序执行，recall 同时执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）；两个网页工具和 recall 声明可以重跑", async () => {
 		const { server } = await startTestServer();
 		const agent = await server.root.agent(BACKGROUND_CONTEXT);
 		// 新的工具排在最后：之前建的对话，pi-durable 只是加上新的，已有的工具不动。
@@ -229,6 +229,7 @@ describe("执行顺序", () => {
 			"edit_tga_md",
 			"note",
 			"recall",
+			"schedule",
 		]);
 		const modes = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.executionMode ?? "默认"]));
 		expect(modes).toEqual({
@@ -241,6 +242,7 @@ describe("执行顺序", () => {
 			edit_tga_md: "sequential",
 			note: "sequential",
 			recall: "parallel",
+			schedule: "sequential",
 		});
 		// 可以重跑的工具，后端在调用中途退出后，重启时由 pi-durable 重新执行；其他的用 pi 的默认，不重跑。
 		const replays = Object.fromEntries(agent.tools.map((tool) => [tool.name, tool.replay ?? "默认"]));
@@ -254,16 +256,20 @@ describe("执行顺序", () => {
 			edit_tga_md: "默认",
 			note: "默认",
 			recall: "safe",
+			schedule: "默认",
 		});
 	});
 });
 
 describe("bash 的超时", () => {
 	it("改装后的 bash：没给超时按 120 秒，超过 600 秒按 600 秒；说明写明默认值和上限", async () => {
-		// 改装工具用不到数据目录、Exa、日志和记忆，随便给一个；Exa 的连接不搜索就不联网。
-		const wrap = tgaExtension("data", { exa: new ExaConnection(), log: () => {} }, undefined as never).wraps?.find(
-			(item) => "tool" in item && item.tool === "bash",
-		);
+		// 改装工具用不到数据目录、Exa、日志、记忆和取消定时任务的函数，随便给一个；Exa 的连接不搜索就不联网。
+		const wrap = tgaExtension(
+			"data",
+			{ exa: new ExaConnection(), log: () => {} },
+			undefined as never,
+			undefined as never,
+		).wraps?.find((item) => "tool" in item && item.tool === "bash");
 		if (wrap === undefined || !("tool" in wrap)) throw new Error("TGA 扩展没有改装 bash");
 		// 用一个只记下超时的 bash 代替 pi 的 bash，看改装后交给它的值。
 		const timeouts: unknown[] = [];

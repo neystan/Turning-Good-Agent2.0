@@ -1,5 +1,5 @@
 // TGA 自己的扩展 tga：系统提示里的 TGA.md、笔记的说明和运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash，
-// 网页工具，网页工具结果开头的外部内容提示，修改 TGA.md 的工具，以及记笔记、找记忆的工具。
+// 网页工具，网页工具结果开头的外部内容提示，修改 TGA.md 的工具，记笔记、找记忆的工具，以及定时任务和它的工具。
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	type Cursor,
@@ -20,7 +20,10 @@ import { isCompactionSummary } from "./compaction-summary.ts";
 import { WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
 import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools.ts";
+import { scheduleTask } from "./schedule/task.ts";
+import { type AbortTask, createScheduleTool } from "./schedule/tool.ts";
 import { createEditTgaMdTool, readTgaMd, tgaMdSection } from "./tga-md.ts";
+import { timeParts } from "./time-parts.ts";
 import { createWebFetchTool, type WebFetchOptions } from "./web/web-fetch.ts";
 import { createWebSearchTool, type ExaConnection } from "./web/web-search.ts";
 
@@ -55,17 +58,6 @@ const bashParameters = obj(
 	},
 	{ open: true },
 );
-
-/** Intl 给出的英文星期缩写对应的中文。 */
-const WEEKDAYS: Readonly<Record<string, string>> = {
-	Mon: "周一",
-	Tue: "周二",
-	Wed: "周三",
-	Thu: "周四",
-	Fri: "周五",
-	Sat: "周六",
-	Sun: "周日",
-};
 
 /** process.platform 对应的系统名；没列出的照原样写。 */
 const SYSTEM_NAMES: Readonly<Record<string, string>> = { win32: "Windows", linux: "Linux", darwin: "macOS" };
@@ -102,42 +94,10 @@ function sequential<Tool extends ToolRegistration>(tool: Tool): Tool {
 	return { ...tool, executionMode: "sequential" };
 }
 
-/**
- * 各时区的日期格式化器。每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍，
- * 所以每个时区只建一次。实际只有后端的系统时区一个，测试里另有几个。
- */
-const formatters = new Map<string, Intl.DateTimeFormat>();
-
-/** 取给定时区的格式化器，第一次用到时新建。时区名不对时 Intl 抛错，不放进缓存。 */
-function formatterFor(timeZone: string): Intl.DateTimeFormat {
-	let format = formatters.get(timeZone);
-	if (format === undefined) {
-		format = new Intl.DateTimeFormat("en-US", {
-			timeZone,
-			year: "numeric",
-			month: "2-digit",
-			day: "2-digit",
-			weekday: "short",
-			hour: "2-digit",
-			minute: "2-digit",
-			hourCycle: "h23",
-			timeZoneName: "longOffset",
-		});
-		formatters.set(timeZone, format);
-	}
-	return format;
-}
-
 /** 时间标记：把毫秒时间戳按给定时区写成 [YYYY-MM-DD 周X HH:mm ±hh:mm]。时差按那一刻算，有夏令时的时区冬天和夏天不同。 */
 export function timeStamp(timestamp: number, timeZone: string): string {
-	const parts = Object.fromEntries(
-		formatterFor(timeZone)
-			.formatToParts(timestamp)
-			.map((part) => [part.type, part.value]),
-	);
-	// 时差为零时 longOffset 只写 GMT，其他时候是 GMT+08:00 这样。
-	const offset = parts.timeZoneName === "GMT" ? "+00:00" : parts.timeZoneName.slice("GMT".length);
-	return `[${parts.year}-${parts.month}-${parts.day} ${WEEKDAYS[parts.weekday]} ${parts.hour}:${parts.minute} ${offset}]`;
+	const { date, weekday, time, offset } = timeParts(timestamp, timeZone);
+	return `[${date} ${weekday} ${time} ${offset}]`;
 }
 
 /**
@@ -225,12 +185,20 @@ function environmentSection(env: ExecutionEnv | undefined, timeZone: string): st
  *   读保持 pi 的默认，只有读的一轮照常同时执行；
  * - 网页工具 web_search（经 web.exa 调用 Exa）和 web_fetch，以及 afterTool 钩子 markExternal：
  *   网页工具成功的结果开头加上外部内容提示；
- * - 修改 TGA.md 的工具 edit_tga_md（createEditTgaMdTool），以及记笔记的 note、找记忆的 recall（都经 memory），
- *   按这个顺序排在工具清单的最后，所以对已有的对话只是加上新的工具。
- * 系统时区在建扩展时（后端启动时）读一次，片段和时间标记都用它，所以改了系统时区要重启后端才生效。
+ * - 修改 TGA.md 的工具 edit_tga_md（createEditTgaMdTool），记笔记的 note、找记忆的 recall（都经 memory），
+ *   以及定时任务的工具 schedule，按这个顺序排在工具清单的最后，所以对已有的对话只是加上新的工具；
+ * - 定时任务 tga.schedule（scheduleTask）：schedule 建的后台睡眠任务，到点往建它的对话里送一条用户消息。
+ *   abortTask 是 Harness.abortTask()，取消定时任务要用，由 harness.ts 在 Harness 打开以后接上。
+ * 系统时区在建扩展时（后端启动时）读一次，片段、时间标记和定时任务都用它，所以改了系统时区要重启后端才生效。
  */
-export function tgaExtension(dataDir: string, web: WebTools, memory: Memory): Extension<ToolRegistration> {
+export function tgaExtension(
+	dataDir: string,
+	web: WebTools,
+	memory: Memory,
+	abortTask: AbortTask,
+): Extension<ToolRegistration> {
 	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const schedule = scheduleTask(timeZone);
 	return defineExtension<ToolRegistration>({
 		name: "tga",
 		tools: [
@@ -239,7 +207,9 @@ export function tgaExtension(dataDir: string, web: WebTools, memory: Memory): Ex
 			createEditTgaMdTool(dataDir),
 			createNoteTool(memory),
 			createRecallTool(memory),
+			createScheduleTool(schedule, timeZone, abortTask),
 		],
+		tasks: [schedule],
 		sections: [
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
 			section("memory", () => MEMORY_SECTION),
