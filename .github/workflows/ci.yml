@@ -22,7 +22,10 @@ jobs:
         with:
           node-version: "24"
           cache: npm
+      # onnxruntime-node 在 Linux x64 上安装时默认会另外下载 CUDA 的文件，TGA 只用 CPU，不下。
       - run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       # 容器模式的测试（test/sandbox.test.ts）用这个镜像建容器；Podman 是运行器自带的。
       - run: podman build -t tga-sandbox deploy/sandbox
       - run: npm run check

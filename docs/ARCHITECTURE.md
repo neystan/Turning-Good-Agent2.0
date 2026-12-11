@@ -50,7 +50,7 @@ src/
 ├─ shared/   atomic-write.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
 │            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts  compaction-summary.ts
-│            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts
+│            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
 test/
@@ -181,6 +181,10 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `createNoteTool(memory)`：参数用 pi-schema 写成一层；按动作检查参数（`NOTE_USAGE`）、整理和检查内容（`checkedContent()`），写入前检查中止；`writerOf()` 在一次只读的 `api.commit()` 里从后往前找最近的 `pi.user` 条目（`latestUserEntry()`），时钟用 `api.now()`；编号是 `n` 加 `api.taskId`。
   - `createRecallTool(memory)`：三个动作 `search_notes`、`search_history`、`read_history`；只读、`replay: "safe"`、同时执行；`limit`、`before`、`after` 超过 20 按 20。搜对话用 `latestUserEntry()` 找出正在回答的这一问，交给 `HistoryFilter` 的 `cutoff` 去掉；读条目用这次调用的 `api.commit()`。
   - 说明（`NOTE_DESCRIPTION`、`RECALL_DESCRIPTION`）用英文，结果和报错用中文；`details` 给 CLI 的结果行用（`render.ts`）。
+- `embedder.ts`：笔记的向量（B-5b）。还没有接到 `Memory` 和 `serve.ts`，B-5b 第 2 步接上。
+  - `ensureModelFiles()` 准备数据目录 `models/multilingual-e5-small/` 里的模型文件。`MODEL_FILES` 是模型 `model_quantized.onnx` 和分词表 `sentencepiece.bpe.model`，Hugging Face 上的仓库、提交、大小和 sha256 都写死。先删掉残留的临时文件（`removeLeftoverTempsIn()`）；在、而且大小和 sha256 都对的不动，不然用 `fetch` 从 `https://huggingface.co/<仓库>/resolve/<提交>/<路径>` 下载到临时文件，边收边算 sha256，超过 60 秒没收到数据就中止，大小和 sha256 都对了才改名放到位。准备不好就抛错，写明是哪个文件、什么原因。
+  - `Embedder.load()` 动态导入 `@sctg/sentencepiece-js`（分词）和 `onnxruntime-node`（推理，1 个线程、图优化全开）：用不到向量时不加载原生库，原生库坏了也只是这里出错。`embed(text, kind)` 加前缀（`query: `、`passage: `）、分词，`modelIds()` 按 XLM-R 的规则换成模型的编号、按 `MAX_TOKENS` 截断（查询 128、笔记 512），推理，`poolAndNormalize()` 求平均再归一化，得到 384 维的向量。请求排一个队，一次算一句，某一句出错只影响它自己；`close()` 等排着的算完再释放推理的会话。
+  - 推理在主线程上同步执行，耗时随长度涨，所以查询只取前 128 个词块（DECISIONS 2026-12-11"向量的查询只取前 128 个词块"）。
 
 **网页工具（server/web/）**
 
@@ -358,7 +362,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 | `turndown` | 7.2.5 | HTML 转 Markdown |
 | `piscina` | 5.4.0 | 线程池：web_fetch 的正文提取在单独的线程里执行 |
 | `ws` | 8.23.1 | WebSocket 服务端和客户端 |
+| `onnxruntime-node` | 1.30.0 | 在 CPU 上跑笔记的向量模型；包里带着各平台的原生库 |
+| `@sctg/sentencepiece-js` | 1.3.3 | Google sentencepiece 的 WASM 版，给向量模型分词 |
 
+- onnxruntime-node 的安装脚本在 Linux x64 上默认另外从 NuGet 下载 GPU 用的 CUDA 文件。CI、服务器和 Linux 上安装时都设环境变量 `ONNXRUNTIME_NODE_INSTALL=skip`，不下。不写进 `.npmrc`：npm 11 对这种它不认识的设置报警告，说下一个大版本起不再支持。
+- onnxruntime-node 和 @sctg/sentencepiece-js 只在 `Embedder.load()` 里动态导入。
 - piscina 的可选依赖 `@napi-rs/nice`（调线程优先级的原生模块，按平台装一个）会跟着装上；TGA 不设线程优先级，不会加载它。
 
 - 开发用：`typescript` 7.0.2、`vitest` 4.1.12、`@biomejs/biome` 2.3.5、`@types/node` 24.19.4、`@types/ws` 8.18.2、`@types/turndown` 5.0.6。所有依赖都写精确版本，`.npmrc` 设了 `save-exact=true`。
@@ -369,8 +377,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 用 Node 24 直接运行 `.ts` 源码（擦除类型后执行），没有构建步骤。tsc 只做类型检查，打开了 `erasableSyntaxOnly`，导入时写 `.ts` 后缀。
 - Windows 上 bash 工具要用 Git Bash（Git for Windows）：pi-env 的守护进程照 pi-durable 的办法找（pi-env 的 README），先找 `Program Files\Git\bin\bash.exe`，再找 PATH 里的 bash。测试里的工具调用也用它。Git 不在 Program Files 时，装了 WSL 的电脑上 PATH 里先找到的可能是 `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`（WSL 的应用执行别名），命令就跑进了 WSL：`tools.test.ts` 里两个环境变量的用例会失败。在 Windows 设置的"应用执行别名"里关掉它。Linux 上用 `/bin/bash`。
 - Linux 上的检查：
-  - GitHub Actions（`.github/workflows/ci.yml`）：每次推送在 `ubuntu-24.04` 上 `npm ci`，用 Podman 构建镜像 `tga-sandbox`（容器模式的测试要用），再跑 check、lint、test；用到的 actions 按提交 SHA 固定版本。
-  - 本机用 WSL2 的 Ubuntu 24.04（和服务器同一个版本）排查 Linux 上才出现的问题：把工作区同步进去再跑，不在 `/mnt` 下直接跑。容器模式的测试要先装好 Podman（`apt install podman slirp4netns uidmap`），并以跑测试的账户构建一次镜像：`podman build -t tga-sandbox deploy/sandbox`；改了 Containerfile 要重新构建。
+  - GitHub Actions（`.github/workflows/ci.yml`）：每次推送在 `ubuntu-24.04` 上 `npm ci`（设 `ONNXRUNTIME_NODE_INSTALL=skip`），用 Podman 构建镜像 `tga-sandbox`（容器模式的测试要用），再跑 check、lint、test；用到的 actions 按提交 SHA 固定版本。
+  - 本机用 WSL2 的 Ubuntu 24.04（和服务器同一个版本）排查 Linux 上才出现的问题：把工作区同步进去再跑，不在 `/mnt` 下直接跑；装依赖时也设 `ONNXRUNTIME_NODE_INSTALL=skip`。容器模式的测试要先装好 Podman（`apt install podman slirp4netns uidmap`），并以跑测试的账户构建一次镜像：`podman build -t tga-sandbox deploy/sandbox`；改了 Containerfile 要重新构建。
 - 脚本：
   - `npm run check`：tsc；
   - `npm run lint`：biome check；

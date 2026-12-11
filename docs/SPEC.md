@@ -1127,7 +1127,7 @@ type Push =
   - 这些选项里，`NoNewPrivileges` 和靠系统调用过滤实现的限制，会被后端经 `podman exec` 在容器里起的进程继承（容器里经后端执行的每条命令都带着）。逐项实测，加了的这些只拦容器里本来就做不了的事（改主机名、改时钟、读内核日志、实时调度等），容器里的行为和不加时只差一处：容器里的普通用户用不了 sudo（root 不受影响，root 换成别的用户也照常）。
   - 没加的和原因（都是实测到会连带改变容器里的行为）：`RestrictSUIDSGID`（容器里设不了 suid、sgid 位，带这种文件的软件包装不上）、`LockPersonality`（容器里用不了 `linux32`）、`SystemCallArchitectures=native`（容器里跑不了 32 位程序）、`OOMScoreAdjust`（容器里的命令会继承它，变得和后端一样不容易被结束；容器有 2 GiB 的内存上限，不靠它排先后）。`RestrictNamespaces`、`MemoryDenyWriteExecute` 本来就不打算加：前者妨碍 `podman exec` 和以后的浏览器，后者妨碍 Node 的即时编译。
   - rootless Podman 的每条命令都要先进入它自己的一套命名空间，这套命名空间由一个常驻的小进程（暂停进程）留着；它不在时，下一条 Podman 命令会新建一套，要用带特权位的 `newuidmap`。加固以后后端建不了，只能进已有的。所以容器的服务停着（暂停进程通常随它一起结束）、或者刚开机容器还没起来时，后端调用 Podman 只是出错，不会把 Podman 的状态弄乱；出错说明是 Podman 关于 `newuidmap` 的那一句，重启容器的服务就恢复。各种出错说明对应什么情况见 deploy/README.md 9.6。
-- 更新：服务器上 `git pull`、`npm ci --omit=dev`，再重启容器的服务和后端的服务；开发者电脑上的代码要是同一个提交。容器要重启，是因为守护进程从 `node_modules` 挂进容器，`npm ci` 换掉 `node_modules` 以后重启才挂得上新的。重启后端会打断正在进行的回答，重启后重新生成（第 7 节）。
+- 更新：服务器上 `git pull`、`npm ci --omit=dev`（设环境变量 `ONNXRUNTIME_NODE_INSTALL=skip`，不下 onnxruntime-node 在 Linux x64 上默认另外下载的 CUDA 文件），再重启容器的服务和后端的服务；开发者电脑上的代码要是同一个提交。容器要重启，是因为守护进程从 `node_modules` 挂进容器，`npm ci` 换掉 `node_modules` 以后重启才挂得上新的。重启后端会打断正在进行的回答，重启后重新生成（第 7 节）。
 - models.json 由开发者自己复制到服务器。之后查看和修改 models.json、TGA.md 的办法见第 8 节"TGA.md 的位置"。
 
 ### 9.2 备份

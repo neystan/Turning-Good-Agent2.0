@@ -56,11 +56,11 @@
    sudo adduser --system --group --home /home/tga --shell /usr/sbin/nologin tga
    ```
 
-4. 代码：放在 `/opt/tgagent`，归 root，tga 只能读，所以模型改不了 TGA 自己的代码。只装运行要用的依赖。
+4. 代码：放在 `/opt/tgagent`，归 root，tga 只能读，所以模型改不了 TGA 自己的代码。只装运行要用的依赖。安装时设 `ONNXRUNTIME_NODE_INSTALL=skip`：笔记的向量模型用的 onnxruntime-node 在 Linux x64 上默认会另外从 NuGet 下载 GPU 用的 CUDA 文件，TGA 只用 CPU，用不到。经 `sudo env` 设，sudo 默认不把环境变量带过去。新一些的 npm 会报几行 `npm warn install-scripts`，只是提示有依赖带安装脚本，脚本照样运行，不用处理。
 
    ```bash
    sudo git clone <本仓库的地址> /opt/tgagent
-   cd /opt/tgagent && sudo npm ci --omit=dev
+   cd /opt/tgagent && sudo env ONNXRUNTIME_NODE_INSTALL=skip npm ci --omit=dev
    ```
 
 5. 数据目录和 models.json：先建好只有 tga 能进的数据目录。
@@ -101,7 +101,7 @@
 ## 3. 更新
 
 ```bash
-cd /opt/tgagent && sudo git pull --ff-only && sudo npm ci --omit=dev
+cd /opt/tgagent && sudo git pull --ff-only && sudo env ONNXRUNTIME_NODE_INSTALL=skip npm ci --omit=dev
 sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 ```
 

@@ -29,7 +29,7 @@
 
 注意：这样运行时，模型的工具以运行后端的账户身份执行，能读、改、删这个账户能访问的任何文件（包括 models.json 里的密钥），也能联网，既不确认也不隔离，只适合在自己的电脑上试用。网页内容可能诱导模型去做这些事。网页搜索的查询会发给 Exa；直接读不了的网页，网址会发给 Jina Reader，由它代为读取。TGA.md 的全文随每次请求发给模型厂商，不要往里写密钥、证件号之类的信息；网页内容也可能诱导模型往里写东西，TGA 的每次修改都会显示在命令行客户端上。
 
-1. 安装：`npm install`，再运行 `npm link`，之后就能使用 `tga` 命令。
+1. 安装：`npm install`，再运行 `npm link`，之后就能使用 `tga` 命令。在 Linux x64 上安装时设环境变量 `ONNXRUNTIME_NODE_INSTALL=skip`（比如 `ONNXRUNTIME_NODE_INSTALL=skip npm install`）：笔记的向量模型用的 onnxruntime-node 默认会另外下载 GPU 用的 CUDA 文件，TGA 用不到。
 2. 写模型配置 `~/.tgagent/server/models.json`，例如 `{ "providers": { "deepseek": { "apiKey": "<你的密钥>" } } }`，用 UTF-8 编码保存。格式见 [docs/SPEC.md](docs/SPEC.md) 第 4 节。之后也可以在命令行客户端里用 `/model add` 添加厂商或更换密钥。
 3. 在一个终端里运行 `tga serve`，启动后端。
 4. 在另一个终端里运行 `tga cli`。第一次它会建好配置文件 `~/.tgagent/cli/config.json`，提示里面没有 token，然后退出：把 `~/.tgagent/server/token` 的内容填进配置文件的 `token` 字段，再运行一次。
