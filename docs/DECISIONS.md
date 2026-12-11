@@ -740,3 +740,49 @@ B-2 整体审查后我定下的。开发者要求审查发现的中等及以上�
 - 和开发者最初的说法一致：定时任务送来的就是一条用户消息，前面加一个提示模板。
 
 细节见 docs/phases/done/phase-b-6.md 的 6.4、6.7 和 9.1。
+
+## 2026-12-11 后台长任务与子 agent（B-7）
+
+后台命令：
+
+- bash 加参数 `run_in_background`：命令在后台跑，不占住对话，工具马上返回编号、日志路径和一条现成的停止命令。跑完以后，守着它的后台任务往发起它的对话送一条用户消息，开头一行写明是哪条命令、退出码、用了多久。前台照旧（默认 2 分钟、最多 10 分钟、超时结束）；前台给的超时超过 10 分钟时，按后台跑。不做"到超时自动转后台"、"等 10 秒先交回"和 CLI 上手动转后台。
+- 送回的消息：对话正忙时插话（steer），空着时开始新的一轮。不另写"这不是用户发的"，靠开头那行认（和 B-6 一样）。在收件箱里排队时按 Esc，会和别的排队消息一起被撤回，接受（和 B-6 一样）。
+- 后端重启：不接回、不自动重跑命令，送一条"被打断了"告诉模型，由模型决定，和前台的 bash 一致。守着命令的任务在起命令之前先记下"下一步是检查"，重启后只看退出码文件，不再起命令。
+- 不加列出、停止后台命令的工具，也不把定时任务、后台命令统一成一个工具：看进度读日志文件，停就运行结果里给的停止命令。开发者在对话里按 Esc 不停后台命令。
+- 上限：所有对话加起来同时最多 10 条，满了出错、不排队，出错说明列出正在跑的。每条默认最多跑 30 分钟，`timeout` 最多 2 小时，到点结束并送回"超时被结束了"。日志放在容器的 `/tmp/tga-bg/`，不限大小，起新命令时删掉 7 天前的文件。
+- Windows 本机模式不支持后台命令，Linux（服务器的容器、WSL2、GitHub Actions）照常。
+
+子 agent：
+
+- 一个通用的工具 `subagent`，三个动作：派、发、停。派去做什么是主模型写的任务；什么时候派、别派、会多花钱写在工具说明里，由模型自己判断。用途先是"交出又长又多步的活"和"要读很多材料的查资料"；B-10 的后台整理以后用同一套。
+- 只做后台：工具马上返回编号，子 agent 的回答作为一条用户消息送回主对话，和后台命令一样插话或开一轮。能接着给同一个子 agent 发消息（pi-durable 示例 22 的做法：锚任务拥有子对话，每条消息一个送信任务）。用"停"停掉的不送回消息。不做关闭和自动过期，真正删除等"删除整个对话"一起做。
+- 子 agent 不带主对话的历史，只带主模型写的任务；带 TGA.md，另加一段说明（它是主 agent 派出来做事的，回答交给主 agent）；照常自动附上笔记。
+- 子 agent 不能用 `note`、`edit_tga_md`、`schedule`、`subagent` 和后台命令，其余工具照常。
+- 子 agent 在主对话的工作文件夹里干活，浏览器用自己的。模型和派它那一刻的主对话一样，不加配置，也不让模型自己选。
+- `/list` 不列子对话，搜对话（`recall`）不收子对话；开发者能用 `/switch` 切过去看它的过程，也能直接跟它说话，那时的回答只留在子对话里。
+- 上限：同一个对话同时最多 10 个子 agent 在干活，不设所有对话加起来的总数，满了出错、不排队。处理一条消息默认最多 30 分钟，`timeout` 最多 2 小时，到点停掉，送回"超时被停了"。
+- "往某个对话送一条消息、等这一条的回答、送回另一个对话"写成单独的部件，子 agent 用它，阶段 C 的 Router 给 worker 派活时直接用。子 agent 和 worker 不一样的地方（归任务管、不进 `/list`、不能记笔记），B-7 只按子 agent 做。
+- 派子 agent 那次调用的结果里带子对话的编号，以后桌面端在主对话里看子 agent 时用。
+
+理由：
+
+- 做后台命令：Claude Code、OpenCode、OpenClaw、Hermes、dsh、Letta Code、Gemini CLI、Qwen Code 都做。pi 的核心不做（旧 README："No background bash. Use tmux."），但 pi 是人坐在旁边用的编程工具；TGA 常驻，多数时候没人看着，跑完要有人告诉模型（docs/research/agent-background-subagents.md 第 2、3 节）。
+- 只加参数、不自动转：pi-durable 1.5.0 的 bash 只有 `command`、`timeout` 两个参数，到时由 pi-env 直接结束整组进程；要"转"，得把 bash 的执行整个换成自己写的。Gemini CLI、Qwen Code、Hermes 也不按超时自动转；超时超过 10 分钟改成后台是 Hermes 的做法。
+- 插话：Claude Code、OpenCode、dsh 对后台的结果是这样做的。后台命令是这个对话为手头的事起的，结果早点到更有用；插话最多等到当前这一步做完，被 Esc 撤掉的机会比排队小。OpenClaw、Hermes 和 B-6 是排在这次回答之后。
+- 不接回：更新代码时容器本来就重启，接回只救得了后端崩溃；接回要让命令脱离后端、记进程号、定时去查、防进程号被重用，是 OpenClaw、Hermes 的做法，Hermes 在沙箱里跑的也不接回。Claude Code、dsh、Letta Code、Agent Zero 都不接回。不自动重跑：命令可能已经做了一半，后端不知道做到哪一步，交给看得到对话和日志的模型（调研 6.1、6.8）。
+- 不加工具：开发者定。主流里 OpenClaw、Hermes、dsh、Gemini CLI 都给模型列出和停止的工具，Claude Code 只给停止；统一查所有任务以后在 B-8 做任务状态时再看。停止命令能现成给出，是因为 pi-env 给每条命令单独开一个进程组。
+- 30 分钟、2 小时：开发者定，照 Claude Code 没人看着时后台命令的默认值。10 条：dsh 每个 agent 同时最多 10 个，满了拒绝、不排队。7 天：OpenCode、Hermes 都留 7 天。
+- Windows 不支持：没有 Linux 那样的进程组，停不干净（STATUS"等待开发者决定"第 3 条同类），bash 和读文件的路径写法也不一样；照 B-4 浏览器的先例，本机模式只用来试新代码。
+- 一个通用的派子 agent 工具：开发者说子 agent"具体如何实现就是提示词的不同"。Hermes、OpenClaw、Gemini CLI 都只有一个通用的派发工具。
+- 只做后台：开发者定。Claude Code（交互时）、OpenClaw、Hermes、Letta Code 默认后台，OpenCode 只有后台。代价：一次派几个、最后要汇总时，结果陆续送回，对话空着时每来一条就开一轮，多几次请求。
+- 能接着发：Claude Code、Codex、OpenCode、OpenClaw、Hermes、Letta、Agent Zero 都能；追问不用重新交代；和阶段 C 里 Router 反复给同一个 worker 发消息是一个样子，以后不用返工。
+- 不带历史：多数产品不带（Claude Code、Gemini CLI、OpenCode、OpenClaw 默认、Hermes、Agent Zero、dsh-superagent、Manus）；带的话主对话越长，每个子 agent 每次请求越贵。
+- 带 TGA.md 和笔记：和 OpenClaw、Hermes 不同，它们不让子 agent 带人设、用户画像和长期记忆。TGA 只有开发者一个用户；TGA.md 里的规矩子 agent 也该守，用户的事查资料时用得上；子对话默认就带，不用另做。
+- 去掉写记忆：只由主 agent 看了子 agent 的结论再决定记什么；Hermes 也不让子 agent 写记忆（"no writes to shared MEMORY.md"），Cognition 2026 年的文章也建议改东西的事只交给一个 agent。去掉 `schedule`：子 agent 建的定时任务会送进子对话，没人接；OpenClaw、Hermes、dsh 都禁。不嵌套：Gemini CLI、Hermes 默认也不能。不起后台命令：它跑完的消息送回子对话，没人再送回主对话。
+- 主对话的文件夹：Claude Code、Codex、OpenCode、Gemini CLI 的子 agent 都在同一个目录里干活；主对话的文件子 agent 直接用，它的结果主模型拿来就用。
+- 模型一样：各家默认都和派它的一方一样；开发者用的 deepseek-flash 本来就便宜，以后嫌贵再照 OpenClaw、Hermes 加配置。
+- 不列、不收：Claude Code、Gemini CLI、Hermes、OpenClaw（默认）、Letta 都不把子 agent 放进会话列表；B-6 也是这个理由（每做一件事多一个对话，`/list` 会被淹没）。子 agent 的回答已经送回主对话，搜对话再收一份会重复。能直接说话是现状，不用另做；Claude Code、OpenCode、Agent Zero、dsh 的 worker 也能。
+- 每个对话 10 个：开发者定。
+- 不关闭：pi-durable 1.5.0 没有删除对话的接口；闲着的子 agent 不跑、不花钱、不占内存，只占 tga.db 的一点空间。
+
+调研见 docs/research/agent-background-subagents.md，细节见 docs/phases/phase-b-7.md。
