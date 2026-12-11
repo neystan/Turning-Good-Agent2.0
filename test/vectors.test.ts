@@ -1,11 +1,11 @@
 // 笔记的向量（阶段文档 B-5b）：用假的向量器启动后端，看自动附上、搜笔记、记一条后列出相似的怎么用打分，
 // 向量怎么跟着笔记走，向量器出错和关闭时怎么办。假的向量器给出的余弦相似度是测试定的（fixtures/fake-vectorizer.ts）。
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type AssistantMessage, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ATTACH_HEADER } from "../src/server/memory/recall.ts";
 import { fakeVectorizer } from "./fixtures/fake-vectorizer.ts";
 import { ask, calls, newConversation, results, start, tempDataDir } from "./fixtures/memory-server.ts";
@@ -52,6 +52,21 @@ function storedVectors(dataDir: string): Map<string, string> {
 	try {
 		const rows = db.prepare("SELECT id, hash FROM note_vectors").all() as { id: string; hash: string }[];
 		return new Map(rows.map((row) => [row.id, row.hash]));
+	} finally {
+		db.close();
+	}
+}
+
+/** 索引里存着的一条笔记的向量；没有时为 undefined。另开一个只读的连接去读。 */
+function storedVector(dataDir: string, id: string): Float32Array | undefined {
+	const db = new DatabaseSync(join(dataDir, "memory", "index.db"), { readOnly: true });
+	try {
+		const row = db.prepare("SELECT vector FROM note_vectors WHERE id = ?").get(id) as
+			| { vector: Uint8Array }
+			| undefined;
+		if (row === undefined) return undefined;
+		const bytes = row.vector;
+		return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 	} finally {
 		db.close();
 	}
@@ -153,6 +168,27 @@ describe("搜笔记（向量）", () => {
 		const literal = await server.memory.searchNotes("猫", ["global"], 5);
 		expect(literal.map((note) => note.content)).toEqual(["团子是一只橘猫"]);
 	});
+
+	it("不给范围时搜全局和所有对话的笔记；最多 limit 条", async () => {
+		const dataDir = await tempDataDir();
+		await writeNotes(dataDir, "global.md", "全局笔记", [CAR.insurance]);
+		await writeNotes(dataDir, "conversations/1.md", "对话 1 的笔记", ["车险报价：A 公司 4200 元"]);
+		await writeNotes(dataDir, "conversations/2.md", "对话 2 的笔记", ["车险到期前要比价"]);
+		const fake = fakeVectorizer({
+			[`passage: ${CAR.insurance}`]: [1, 0],
+			"passage: 车险报价：A 公司 4200 元": [1, 0],
+			"passage: 车险到期前要比价": [1, 0],
+			[`query: ${CAR.paraphrase}`]: [1, 0],
+		});
+		const { server } = await start(dataDir, {}, async () => fake);
+		await server.memory.vectorsIdle();
+
+		const all = await server.memory.searchNotes(CAR.paraphrase, undefined, 5);
+		expect(all.map((note) => note.content).sort()).toEqual(
+			[CAR.insurance, "车险报价：A 公司 4200 元", "车险到期前要比价"].sort(),
+		);
+		expect(await server.memory.searchNotes(CAR.paraphrase, undefined, 2)).toHaveLength(2);
+	});
 });
 
 describe("记一条后列出相似的（向量）", () => {
@@ -200,6 +236,26 @@ describe("记一条后列出相似的（向量）", () => {
 		expect(lines.slice(2).some((line) => line.endsWith("本对话，手写）"))).toBe(true);
 		expect(fake.calls).toContain(`passage: ${added}`);
 	});
+
+	it("最多列 3 条", async () => {
+		const dataDir = await tempDataDir();
+		const piano = "朵朵每周五下午 4 点在少年宫上钢琴课";
+		// 五条切出来的词都一样（只差标点），向量也一样，都够 0.8 分
+		const variants = ["。", "！", "；", "？", "……"].map((mark) => `${piano}${mark}`);
+		// 别的笔记多一些：几乎每条都有的词，BM25 的分数很低
+		const others = Array.from({ length: 30 }, (_, i) => `第 ${i + 10} 号柜子放冬衣`);
+		await writeNotes(dataDir, "global.md", "全局笔记", [...variants, ...others]);
+		const added = `${piano}，改到周六上午`;
+		const fake = fakeVectorizer(Object.fromEntries([...variants, added].map((text) => [`passage: ${text}`, [1, 0]])));
+		const { server } = await start(dataDir, {}, async () => fake);
+		await server.memory.vectorsIdle();
+
+		const outcome = await server.memory.addNote("global", added, "n1", {
+			conversationId: server.root.id,
+			time: Date.now(),
+		});
+		expect(outcome.kind === "added" ? outcome.similar.length : -1).toBe(3);
+	});
 });
 
 describe("向量跟着笔记走", () => {
@@ -237,6 +293,91 @@ describe("向量跟着笔记走", () => {
 		await writeFile(join(dataDir, "memory", "global.md"), "# 全局笔记\n\n");
 		await server.memory.searchNotes("猫", ["global"], 5);
 		expect(storedVectors(dataDir).size).toBe(0);
+	});
+
+	it("手工改了一条的内容（编号不变）：在后台重算它的向量", async () => {
+		const dataDir = await tempDataDir();
+		const fake = fakeVectorizer({});
+		const { server } = await start(dataDir, {}, async () => fake);
+		await server.memory.vectorsIdle();
+		await server.memory.addNote("global", CAR.insurance, "n1", { conversationId: server.root.id, time: Date.now() });
+
+		// 只改内容那一行，编号和来源那一行不动；长度也变了，后端一定看得出文件变了
+		const path = join(dataDir, "memory", "global.md");
+		await writeFile(path, (await readFile(path, "utf8")).replace(CAR.insurance, "车险 2027-04-01 到期（换了公司）"));
+		const [note] = await server.memory.searchNotes("车险", ["global"], 5);
+		await server.memory.vectorsIdle();
+		expect(note?.id).toBe("n1");
+		expect(fake.calls).toContain("passage: 车险 2027-04-01 到期（换了公司）");
+		expect(storedVectors(dataDir).get("n1")).toBe(sha256("车险 2027-04-01 到期（换了公司）"));
+	});
+
+	it("改一条时算不出新的向量：不再用旧的向量，留给后台补算", async () => {
+		const dataDir = await tempDataDir();
+		const fake = fakeVectorizer({
+			[`passage: ${CAR.insurance}`]: [1, 0],
+			[`query: ${CAR.paraphrase}`]: [1, 0],
+		});
+		const { server, logs } = await start(dataDir, {}, async () => fake);
+		await server.memory.vectorsIdle();
+		const writer = { conversationId: server.root.id, time: Date.now() };
+		await server.memory.addNote("global", CAR.insurance, "n1", writer);
+		expect((await server.memory.searchNotes(CAR.paraphrase, ["global"], 5)).map((note) => note.id)).toEqual(["n1"]);
+
+		fake.failOn = "钢琴";
+		await server.memory.editNote("n1", "朵朵每周五上钢琴课", writer);
+		await server.memory.vectorsIdle();
+		expect(logs).toContain("算笔记 n1 的向量时出错，留给后台补算：假的向量器出错");
+		// 后台也试了一次（这里还是出错，就跳过）
+		expect(logs).toContain("补算笔记 n1 的向量时出错，先跳过：假的向量器出错");
+		// 车险那个旧的向量不再用：换了说法问车险，找不到改过的这条
+		expect(await server.memory.searchNotes(CAR.paraphrase, ["global"], 5)).toEqual([]);
+	});
+
+	it("后台补算到一半时笔记被改了：不存旧内容的向量", async () => {
+		const dataDir = await tempDataDir();
+		await writeNotes(dataDir, "global.md", "全局笔记", ["团子是一只橘猫"]);
+		const fake = fakeVectorizer({
+			"passage: 团子是一只橘猫": [1, 0],
+			"passage: 团子是一只狸花猫": [0, 1],
+		});
+		const release = fake.hold("passage: 团子是一只橘猫");
+		const { server } = await start(dataDir, {}, async () => fake);
+		await vi.waitFor(() => expect(fake.calls).toContain("passage: 团子是一只橘猫"));
+
+		const [cat] = await server.memory.searchNotes("橘猫", ["global"], 5);
+		await server.memory.editNote(cat?.id ?? "", "团子是一只狸花猫", {
+			conversationId: server.root.id,
+			time: Date.now(),
+		});
+		release();
+		await server.memory.vectorsIdle();
+		expect(Array.from(storedVector(dataDir, cat?.id ?? "")?.slice(0, 2) ?? [])).toEqual([0, 1]);
+	});
+
+	it("索引里坏了的向量（字节数不对、维数不对）不用，重新算", async () => {
+		const dataDir = await tempDataDir();
+		await writeNotes(dataDir, "global.md", "全局笔记", [CAR.insurance, CAR.inspection]);
+		const first = fakeVectorizer({});
+		const one = await start(dataDir, {}, async () => first);
+		await one.server.memory.vectorsIdle();
+		await one.server.close();
+
+		const idOf = new Map([...storedVectors(dataDir)].map(([id, hash]) => [hash, id]));
+		const db = new DatabaseSync(join(dataDir, "memory", "index.db"));
+		try {
+			const put = db.prepare("UPDATE note_vectors SET vector = ? WHERE id = ?");
+			put.run(new Uint8Array([1, 2, 3, 4, 5]), idOf.get(sha256(CAR.insurance)) ?? "");
+			put.run(new Uint8Array(new Float32Array(100).fill(0.1).buffer), idOf.get(sha256(CAR.inspection)) ?? "");
+		} finally {
+			db.close();
+		}
+
+		const second = fakeVectorizer({});
+		const two = await start(dataDir, {}, async () => second);
+		await two.server.memory.vectorsIdle();
+		expect(second.calls.sort()).toEqual([`passage: ${CAR.inspection}`, `passage: ${CAR.insurance}`].sort());
+		expect(two.logs.some((line) => line.startsWith("读取笔记的向量时出错"))).toBe(false);
 	});
 
 	it("重启以后从索引里读出来，不重算；模型的名字变了就全部重算", async () => {
@@ -322,6 +463,36 @@ describe("关闭", () => {
 		await server.close();
 		expect(aborted).toBe(true);
 		expect(logs.some((line) => line.includes("向量模型用不了"))).toBe(false);
+	});
+
+	it("加载到一半时关闭（加载停不下来）：加载好的向量器马上释放，不再使用", async () => {
+		const dataDir = await tempDataDir();
+		const fake = fakeVectorizer({});
+		const { server, logs } = await start(
+			dataDir,
+			{},
+			(signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(fake))),
+		);
+		await server.close();
+		expect(fake.closed).toBe(true);
+		expect(logs.some((line) => line.startsWith("向量模型准备好了"))).toBe(false);
+	});
+
+	it("关闭时等正在补算的那一条算完、存好，再释放向量器", async () => {
+		const dataDir = await tempDataDir();
+		await writeNotes(dataDir, "global.md", "全局笔记", ["团子是一只橘猫"]);
+		const fake = fakeVectorizer({});
+		const release = fake.hold("passage: 团子是一只橘猫");
+		const { server } = await start(dataDir, {}, async () => fake);
+		await vi.waitFor(() => expect(fake.calls).toContain("passage: 团子是一只橘猫"));
+
+		const closing = server.close();
+		// 先让关闭往前走一段，再放行那一条：不等它的话，向量器这时已经被关掉了
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		release();
+		await closing;
+		expect(fake.events).toEqual(["算完 passage: 团子是一只橘猫", "关闭"]);
+		expect(storedVectors(dataDir).size).toBe(1);
 	});
 
 	it("关闭时释放向量器", async () => {

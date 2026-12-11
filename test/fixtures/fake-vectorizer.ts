@@ -14,12 +14,16 @@ export function unit(...parts: number[]): Float32Array {
 }
 
 export type FakeVectorizer = Vectorizer & {
-	/** 算过的文字，按先后，写成"种类: 文字"。 */
+	/** 开始算的文字，按先后，写成"种类: 文字"。 */
 	readonly calls: string[];
+	/** 算完和关闭的先后：算完一句记"算完 种类: 文字"，关闭记"关闭"。 */
+	readonly events: string[];
 	/** 关过没有。 */
 	readonly closed: boolean;
 	/** 文字里含有它时出错（测试"算向量出错"）。 */
 	failOn: string | undefined;
+	/** 让"种类: 文字"正好是 key 的那一句停在算的中途，调用返回的函数才接着算（测试"算到一半时……"）。 */
+	hold(key: string): () => void;
 };
 
 /**
@@ -30,33 +34,59 @@ export type FakeVectorizer = Vectorizer & {
 export function fakeVectorizer(table: Record<string, readonly number[]>, model = "fake-1"): FakeVectorizer {
 	const spare = new Map<string, number>();
 	const calls: string[] = [];
+	const events: string[] = [];
+	const holds = new Map<string, Promise<void>>();
 	let closed = false;
 	const fake: FakeVectorizer = {
 		model,
 		calls,
+		events,
 		get closed() {
 			return closed;
 		},
 		failOn: undefined,
+		/** 记下一道闸：算到 key 那一句时等它打开；返回的函数打开它。 */
+		hold(key: string): () => void {
+			let release = () => {};
+			holds.set(
+				key,
+				new Promise<void>((resolve) => {
+					release = resolve;
+				}),
+			);
+			return () => {
+				holds.delete(key);
+				release();
+			};
+		},
 		async embed(text: string, kind: EmbedKind): Promise<Float32Array> {
 			const key = `${kind}: ${text}`;
 			if (closed) throw new Error("向量模型已经关了");
 			if (fake.failOn !== undefined && text.includes(fake.failOn)) throw new Error("假的向量器出错");
 			calls.push(key);
-			const parts = table[key];
-			if (parts !== undefined) return unit(...parts);
-			let dim = spare.get(key);
-			if (dim === undefined) {
-				dim = FIRST_SPARE + spare.size;
-				spare.set(key, dim);
-			}
-			const vector = new Float32Array(DIMENSIONS);
-			vector[dim] = 1;
+			await holds.get(key);
+			const vector = vectorOf(key);
+			events.push(`算完 ${key}`);
 			return vector;
 		},
 		async close(): Promise<void> {
 			closed = true;
+			events.push("关闭");
 		},
 	};
+
+	/** 一句的向量：表里有的照表，没有的占一个专属的维度。 */
+	function vectorOf(key: string): Float32Array {
+		const parts = table[key];
+		if (parts !== undefined) return unit(...parts);
+		let dim = spare.get(key);
+		if (dim === undefined) {
+			dim = FIRST_SPARE + spare.size;
+			spare.set(key, dim);
+		}
+		const vector = new Float32Array(DIMENSIONS);
+		vector[dim] = 1;
+		return vector;
+	}
 	return fake;
 }

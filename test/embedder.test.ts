@@ -11,9 +11,14 @@ import {
 	type Encoder,
 	ensureModelFiles,
 	MAX_TOKENS,
+	MODEL_FILE,
 	type ModelFile,
+	modelDir,
 	modelIds,
 	poolAndNormalize,
+	prepareEmbedder,
+	TOKENIZER_FILE,
+	VECTOR_MODEL,
 } from "../src/server/memory/embedder.ts";
 
 /** 新建一个临时目录，测试结束时删掉。 */
@@ -191,6 +196,26 @@ describe("模型文件", () => {
 		expect(await readdir(dir)).toEqual([]);
 	});
 
+	it("下载慢但一直有数据进来：总时长超过时限也下得完（时限按多久没收到数据算）", async () => {
+		const { baseUrl } = await startServer((_path, response) => {
+			// 每 60 毫秒给一个字节，总共约 0.7 秒，比时限（0.2 秒）长得多
+			response.writeHead(200, { "Content-Length": a.body.length });
+			let sent = 0;
+			const timer = setInterval(() => {
+				response.write(a.body.subarray(sent, sent + 1));
+				sent++;
+				if (sent >= a.body.length) {
+					clearInterval(timer);
+					response.end();
+				}
+			}, 60);
+			response.on("close", () => clearInterval(timer));
+		});
+		const dir = await newModelDir();
+		expect(await ensureModelFiles(dir, [a.file], () => {}, { baseUrl, idleTimeoutMs: 200 })).toEqual(["model.onnx"]);
+		expect(await readFile(join(dir, "model.onnx"), "utf8")).toBe("假的模型");
+	});
+
 	it("后端关闭（signal 触发）时中止下载，不留临时文件", async () => {
 		const { baseUrl } = await startServer((_path, response) => {
 			response.writeHead(200, { "Content-Length": a.body.length });
@@ -208,6 +233,14 @@ describe("模型文件", () => {
 		);
 	});
 
+	it("prepareEmbedder 把 signal 交给下载：已经中止时不下载，报已中止", async () => {
+		const dataDir = await tempDir();
+		await expect(prepareEmbedder(dataDir, () => {}, AbortSignal.abort())).rejects.toThrow(
+			"下载 model_quantized.onnx 失败：已中止",
+		);
+		expect(await readdir(modelDir(dataDir))).toEqual([]);
+	});
+
 	it("先删掉上次没下完留下的临时文件", async () => {
 		const { baseUrl } = await startServer(serving(new Map([[urlPath(a.file), a.body]])));
 		const dir = await newModelDir();
@@ -220,6 +253,12 @@ describe("模型文件", () => {
 });
 
 describe("编号和向量", () => {
+	it("模型的名字含两个文件的版本和笔记的截法：换了哪一样，存着的向量都会清空重算", () => {
+		expect(VECTOR_MODEL).toContain(MODEL_FILE.revision.slice(0, 12));
+		expect(VECTOR_MODEL).toContain(TOKENIZER_FILE.revision.slice(0, 12));
+		expect(VECTOR_MODEL).toContain(`passage-${MAX_TOKENS.passage}`);
+	});
+
 	it("sentencepiece 的编号换成模型的：加 1，未知词换成 3，前后加 0 和 2", () => {
 		expect(modelIds([5, 0, 9], 512)).toEqual([0, 6, 3, 10, 2]);
 		expect(modelIds([], 512)).toEqual([0, 2]);
