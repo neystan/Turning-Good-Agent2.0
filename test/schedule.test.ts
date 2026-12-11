@@ -204,6 +204,7 @@ describe("建：schedule create", () => {
 		faux.setResponses([
 			calls(
 				["schedule", { action: "create", content: "提醒用户喝水。" }],
+				["schedule", { action: "create", cron: "0 9 * * *" }],
 				["schedule", { action: "create", cron: "0 9 * *", content: "提醒用户喝水。" }],
 				["schedule", { action: "create", cron: "@daily", content: "提醒用户喝水。" }],
 				["schedule", { action: "create", cron: "61 9 * * *", content: "提醒用户喝水。" }],
@@ -217,11 +218,24 @@ describe("建：schedule create", () => {
 		]);
 		await ask(conversation, "试试各种写法");
 		const all = await results(conversation);
-		expect(all.map((result) => result.isError)).toEqual([true, true, true, true, true, true, true, false, true]);
-		const [missing, four, daily, invalid, never, empty, long, , noId] = all.map((result) => result.text);
-		expect(missing).toContain(
-			"建（create）要给 cron 和 content：cron 是 5 段的 cron（比如 0 9 * * *），content 是到点时要做的事；recurring 选填，默认 true（周期），只一次的填 false",
-		);
+		expect(all.map((result) => result.isError)).toEqual([
+			true,
+			true,
+			true,
+			true,
+			true,
+			true,
+			true,
+			true,
+			false,
+			true,
+		]);
+		const [noCron, noContent, four, daily, invalid, never, empty, long, , noId] = all.map((result) => result.text);
+		for (const missing of [noCron, noContent]) {
+			expect(missing).toContain(
+				"建（create）要给 cron 和 content：cron 是 5 段的 cron（比如 0 9 * * *），content 是到点时要做的事；recurring 选填，默认 true（周期），只一次的填 false",
+			);
+		}
 		expect(four).toContain(`cron「0 9 * *」有 4 段。${CRON_USAGE}`);
 		expect(daily).toContain(`cron「@daily」有 1 段。${CRON_USAGE}`);
 		expect(invalid).toMatch(/cron「61 9 \* \* \*」写得不对（.*61.*）。cron 要 5 段/u);
@@ -337,6 +351,43 @@ describe("列出和取消：schedule list、cancel", () => {
 			details: { action: "list", count: 0 },
 		});
 	});
+
+	it("取消只认定时任务：别的还在运行的任务（另一个对话正在进行的回答）报找不到，也不会被中止", async () => {
+		const dataDir = await tempDataDir();
+		const clock = new FakeClock(T0);
+		const { server, faux } = await startAt(dataDir, clock);
+		const a = await newConversation(server);
+		const b = await newConversation(server);
+		// 对话 B 的回答先不返回，等测试放行；这期间它的任务一直在运行。
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		faux.setResponses([
+			async () => {
+				started.resolve();
+				await release.promise;
+				return fauxAssistantMessage("B 的长任务做完了。");
+			},
+		]);
+		await b.submit({ type: "input", content: "B 的长任务" }, ctx);
+		await started.promise;
+		const running = await server.harness.commit(async (tx) => {
+			const page = await tx.scanTasks({ conversationId: b.id, status: "running" }, 10);
+			return page.items.map((task) => ({ id: task.id, kind: task.kind }));
+		}, ctx);
+		const target = running.find((task) => task.kind !== "tga.schedule");
+		if (target === undefined) throw new Error("对话 B 里没有正在运行的任务");
+
+		faux.setResponses([calls(["schedule", { action: "cancel", id: `s${target.id}` }]), fauxAssistantMessage("好")]);
+		await ask(a, "取消它");
+		const cancelled = (await results(a)).at(-1);
+		expect(cancelled).toMatchObject({ toolName: "schedule", isError: true });
+		expect(cancelled?.text).toContain(`找不到还在等的定时任务 s${target.id}，可能已经响完或者取消了；用 list 看看`);
+
+		release.resolve();
+		await b.waitForIdle(ctx);
+		expect((await answerTexts(b)).at(-1)).toBe("B 的长任务做完了。");
+		expect((await server.harness.getTask(target.id, ctx))?.abortRequested).toBe(false);
+	});
 });
 
 describe("到点", () => {
@@ -373,7 +424,7 @@ describe("到点", () => {
 		);
 	});
 
-	it("对话正忙时：消息排在这次回答后面；一次性的送出就结束", async () => {
+	it("对话正忙时：消息排在这次回答后面，回答中途一轮工具调用做完时也不插进来；一次性的送出就结束，列出时不再有它", async () => {
 		const dataDir = await tempDataDir();
 		const clock = new FakeClock(T0);
 		const { server, faux } = await startAt(dataDir, clock);
@@ -386,15 +437,18 @@ describe("到点", () => {
 		const due = runsOf("0 15 12 12 *", 1)[0]!;
 		await sleeping(server, id);
 
-		// 模型的回答先不返回，对话一直在回答，等测试放行。
+		// 模型的第一次回答先不返回，对话一直在回答，等测试放行；放行以后先调用一次 recall，这一轮做完再给出回答。
+		// 排在后面（followUp）的消息不会在这一轮做完时并进这次回答；插话（steer）的会。
 		const started = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
+		const seen: string[] = [];
 		faux.setResponses([
 			async () => {
 				started.resolve();
 				await release.promise;
-				return fauxAssistantMessage("长任务做完了。");
+				return calls(["recall", { action: "search_notes", query: "房东" }]);
 			},
+			noting(seen, fauxAssistantMessage("长任务做完了。")),
 			fauxAssistantMessage("该给房东打电话了。"),
 		]);
 		await conversation.submit({ type: "input", content: "做个长任务" }, ctx);
@@ -414,6 +468,15 @@ describe("到点", () => {
 			`［定时任务 ${id}，只一次，原定 ${at(due)}］\n提醒用户给房东打电话。`,
 		]);
 		expect((await answerTexts(conversation)).slice(-2)).toEqual(["长任务做完了。", "该给房东打电话了。"]);
+		// 工具调用那一轮做完、接着请求模型时，最后一条用户消息还是"做个长任务"。
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toContain("做个长任务");
+		expect(seen[0]).not.toContain("［定时任务");
+
+		// 响完的一次性任务不再算在等的里面。
+		faux.setResponses([calls(["schedule", { action: "list" }]), fauxAssistantMessage("好")]);
+		await ask(conversation, "现在有哪些定时任务？");
+		expect((await results(conversation)).at(-1)?.text).toBe("现在没有定时任务。");
 	});
 
 	it("按 Esc（网关的 abort）不会取消定时任务", async () => {

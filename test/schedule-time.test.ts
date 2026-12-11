@@ -130,6 +130,7 @@ describe("时间的写法", () => {
 		expect(lateText(MINUTE)).toBe("1 分");
 		expect(lateText(45 * MINUTE + 59_000)).toBe("45 分");
 		expect(lateText(2 * HOUR + 30 * MINUTE)).toBe("2 小时 30 分");
+		expect(lateText(23 * HOUR + 30 * MINUTE)).toBe("23 小时 30 分");
 		expect(lateText(DAY + 3 * HOUR)).toBe("1 天 3 小时");
 		expect(lateText(DAY + 5 * MINUTE)).toBe("1 天 5 分");
 		expect(lateText(2 * DAY + 2 * HOUR + 30 * MINUTE)).toBe("2 天 2 小时 30 分");

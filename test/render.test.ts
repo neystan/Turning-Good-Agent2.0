@@ -406,7 +406,8 @@ describe("工具调用的显示", () => {
 			textOf(entryView(resultEntry({ name: "schedule", output: ["……"], details }), argsAre(args)), 60);
 		const next = Date.UTC(2026, 11, 12, 1, 0);
 		const { date, weekday, time } = timeParts(next, Intl.DateTimeFormat().resolvedOptions().timeZone);
-		const create = { action: "create", cron: " 0  9 * * * ", content: "给用户写今天的简报：\n查天气。" };
+		// 模型给的内容前面带着换行和空格：调用行照样显示内容的第一行。
+		const create = { action: "create", cron: " 0  9 * * * ", content: "\n 给用户写今天的简报：\n查天气。" };
 		const created = shown(create, { action: "create", id: "s5200", recurring: true, cron: "0 9 * * *", next });
 		expect(created).toEqual([
 			"▸ schedule  0 9 * * * 给用户写今天的简报：…",

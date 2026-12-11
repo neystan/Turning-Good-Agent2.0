@@ -304,7 +304,7 @@ const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
  */
 function scheduleLine(fields: Record<string, unknown>): string | undefined {
 	const { action, id, next, count } = fields;
-	if (action === "create" && typeof id === "string" && typeof next === "number" && Number.isFinite(next)) {
+	if (action === "create" && typeof id === "string" && typeof next === "number") {
 		const { date, weekday, time } = timeParts(next, LOCAL_TIME_ZONE);
 		return `设好了 ${oneLine(id)}，下次 ${date.slice("YYYY-".length)} ${weekday} ${time}`;
 	}
