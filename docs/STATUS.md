@@ -46,6 +46,7 @@ B-3（敏感操作确认）不单独做，也不在 B-4 里做，推后到 agent
 - [agent-browser.md](./research/agent-browser.md)：agent 怎么操作浏览器、浏览器在哪运行、怎么查看和接管、登录、对外操作走接口还是浏览器、确认怎么做，B-4 前调研（2026-12-10）。
 - [agent-memory.md](./research/agent-memory.md)：agent 的长期记忆分几层、谁来记、怎么存和检索、怎么进上下文、记什么来源、怎么防投毒、怎么连同派生的内容一起删，B-5 前调研（2026-12-10）。
 - [agent-scheduled-tasks.md](./research/agent-scheduled-tasks.md)：agent 的定时任务谁来建、时间怎么表示（时区、夏令时）、到点在哪跑、停机错过的补不补、醒来那一轮给模型什么、怎么让不在线的用户看到、怎么防失控和提示注入，以及 pi-durable 1.5.0 的睡眠和唤醒，B-6 前调研（2026-12-10）。
+- [agent-background-subagents.md](./research/agent-background-subagents.md)：agent 的后台命令（怎么转到后台、跑完怎么告诉模型、重启以后怎样）和子 agent（前台还是后台、带不带父对话和记忆、用什么工具和模型、子会话给不给人看、上限和花费），以及 pi-durable 1.5.0 的子代理和 pi-env 起的后台进程，B-7 前调研（2026-12-11）。
 
 这些文档里引用的旧决策和 STATUS 编号（如"DECISIONS 2026-10-31""STATUS 待决 5"）已经失效，原文见 git 历史。
 
