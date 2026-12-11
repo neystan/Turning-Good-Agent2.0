@@ -170,6 +170,8 @@ function text(value: string) {
 /**
  * 按后台跑：在一次提交里先数还在跑的后台命令（满 10 条出错，不排队），再建一个属于这个对话、标成后台的任务
  * （对话的 Esc、空闲等待碰不到它；在工具里建、属于对话，重启后照样接着做）。马上返回编号、时限、日志路径和停止命令。
+ * pi 的 bash 声明了结构化输出（给 executeTool() 的调用方和代码模式用，格式是 output、truncated、exitCode），改装后的结果也要给，
+ * 不然 pi-durable 每次都报 extension_error：output 是给模型的这段文字，退出码写 0（后台命令起来了），另带编号和日志路径。
  */
 async function startBackground(
 	command: string,
@@ -190,14 +192,14 @@ async function startBackground(
 	}, context);
 	const id = backgroundLabel(taskId);
 	const files = backgroundFiles(dir, taskId);
+	const output = [
+		`后台命令 ${id} 开始跑了，最多跑 ${durationText(timeoutSeconds * 1000)}；跑完后会收到一条以［后台命令 ${id} …］开头的消息。`,
+		`输出写在 ${files.log}，随时可以读。`,
+		`要停掉它：${stopCommand(files)}`,
+	].join("\n");
 	return {
-		output: text(
-			[
-				`后台命令 ${id} 开始跑了，最多跑 ${durationText(timeoutSeconds * 1000)}；跑完后会收到一条以［后台命令 ${id} …］开头的消息。`,
-				`输出写在 ${files.log}，随时可以读。`,
-				`要停掉它：${stopCommand(files)}`,
-			].join("\n"),
-		),
+		output: text(output),
+		structuredOutput: { output, truncated: false, exitCode: 0, background: true, id, log: files.log },
 		details: { background: true, id, log: files.log, timeoutSeconds },
 	};
 }

@@ -92,8 +92,8 @@ function lastToolResult(context: ModelContext): string {
 }
 
 describe.runIf(linux)("后台命令：起、跑完、停、超时", () => {
-	it("起了马上返回编号、日志路径和停止命令；跑完送回跑完了，对话空着时开始新的一轮；.pid 删掉，.exit 留着", async () => {
-		const { faux, conversation, dir } = await setup();
+	it("起了马上返回编号、日志路径和停止命令；跑完送回跑完了，对话空着时开始新的一轮；.pid 删掉，.exit 留着；后端没有后台报告", async () => {
+		const { faux, conversation, dir, logs } = await setup();
 		faux.setResponses([
 			calls(["bash", { command: "echo hello; sleep 1; echo world", run_in_background: true }]),
 			fauxAssistantMessage("开始了"),
@@ -126,6 +126,8 @@ describe.runIf(linux)("后台命令：起、跑完、停、超时", () => {
 		await waitForAnswer(conversation, "收到了");
 		expect(existsSync(`${dir}/${id}.pid`)).toBe(false);
 		expect(readFileSync(`${dir}/${id}.exit`, "utf8").trim()).toBe("0");
+		// pi 的 bash 声明了结构化输出，后台的结果也要给，不然 pi-durable 每次都报 extension_error（B-7 部署后在服务器的日志里发现）。
+		expect(logs.filter((line) => line.includes("后台报告"))).toEqual([]);
 	}, 30_000);
 
 	it("对话正忙时插话：当前这一步做完以后并进这一轮，模型在同一轮里接着回答，不另开一轮", async () => {
