@@ -1,7 +1,7 @@
 // 定时任务的时间（阶段文档 B-6 的 6.2）：检查 5 段 cron，按系统时区算下一次；时间和"晚了多少"的写法。
 // 只用调用方传进来的时刻（Harness 的时钟），不读 Date.now()，测试里换成假时钟也对得上。
 import { Cron } from "croner";
-import { timeParts } from "../time-parts.ts";
+import { timeParts } from "../../shared/time-parts.ts";
 
 /** cron 写错时给模型的写法说明（6.3）。 */
 export const CRON_USAGE =

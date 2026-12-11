@@ -17,6 +17,7 @@ import {
 	QueueView,
 	statusText,
 } from "../src/cli/ui/render.ts";
+import { timeParts } from "../src/shared/time-parts.ts";
 
 /** 组件按 width 渲染后的文字：去掉颜色等控制序列和行尾空格。同时检查每行都不超过宽度。 */
 function textOf(component: Component, width = 40): string[] {
@@ -398,6 +399,46 @@ describe("工具调用的显示", () => {
 			"  本对话的条目 5101 到 5140",
 		]);
 		expect(shown(read)).toEqual(["▸ recall  条目 5123 前后", "  完成"]);
+	});
+
+	it("schedule：调用行写 cron 和内容的第一行、列出、编号；结果行写设好了和下次的时间（这台电脑的时区）、几个定时任务、取消了", () => {
+		const shown = (args: CallArgs, details?: unknown) =>
+			textOf(entryView(resultEntry({ name: "schedule", output: ["……"], details }), argsAre(args)), 60);
+		const next = Date.UTC(2026, 11, 12, 1, 0);
+		const { date, weekday, time } = timeParts(next, Intl.DateTimeFormat().resolvedOptions().timeZone);
+		const create = { action: "create", cron: " 0  9 * * * ", content: "给用户写今天的简报：\n查天气。" };
+		const created = shown(create, { action: "create", id: "s5200", recurring: true, cron: "0 9 * * *", next });
+		expect(created).toEqual([
+			"▸ schedule  0 9 * * * 给用户写今天的简报：…",
+			`  设好了 s5200，下次 ${date.slice(5)} ${weekday} ${time}`,
+		]);
+		expect(created[1]).toMatch(/^ {2}设好了 s5200，下次 \d{2}-\d{2} 周[一二三四五六日] \d{2}:\d{2}$/u);
+		expect(shown({ action: "list" }, { action: "list", count: 3 })).toEqual(["▸ schedule  列出", "  3 个定时任务"]);
+		expect(shown({ action: "list" }, { action: "list", count: 0 })).toEqual(["▸ schedule  列出", "  没有定时任务"]);
+		const cancel = { action: "cancel", id: "s5200" };
+		expect(shown(cancel, { action: "cancel", id: "s5200", recurring: true, cron: "0 9 * * *" })).toEqual([
+			"▸ schedule  s5200",
+			"  取消了 s5200",
+		]);
+		// 拿不到要用的字段时写完成；参数认不出时调用行只写工具名。
+		expect(shown({ action: "create", cron: "0 9 * * *" }, { action: "create", id: "s5200" })).toEqual([
+			"▸ schedule  0 9 * * *",
+			"  完成",
+		]);
+		expect(shown(cancel, { action: "cancel" })).toEqual(["▸ schedule  s5200", "  完成"]);
+		expect(shown({ action: "create" })).toEqual(["▸ schedule", "  完成"]);
+		// 出错照常显示原因。
+		const failed = resultEntry({
+			name: "schedule",
+			isError: true,
+			diagnostics: [
+				{ severity: "error", message: "定时任务最多 50 个，现在已经有 50 个；先用 list 看看，取消不用的" },
+			],
+		});
+		expect(textOf(entryView(failed, argsAre(create)), 80)).toEqual([
+			"▸ schedule  0 9 * * * 给用户写今天的简报：…",
+			"  出错：定时任务最多 50 个，现在已经有 50 个；先用 list 看看，取消不用的",
+		]);
 	});
 
 	it("edit_tga_md 出错和正在运行：和其他工具一样，红色的原因，灰色的运行中，调用行都不写参数", () => {

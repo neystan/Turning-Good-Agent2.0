@@ -504,4 +504,33 @@ describe("笔记", () => {
 			`  〔${note?.details?.id}｜记：对话 ${conversation.id} · 条目 ${delivered?.id} · ${minuteText(first, systemZone)}〕`,
 		);
 	});
+
+	it("自动附上不拿开头那行去搜：只和开头那行的字对得上的笔记不附，和内容对得上的照常附上", async () => {
+		const dataDir = await tempDataDir();
+		const clock = new FakeClock(T0);
+		const { server, faux } = await startAt(dataDir, clock);
+		const conversation = await newConversation(server);
+		const other = await newConversation(server);
+		// 先建定时任务、再记笔记：建的那句话附不上这两条，到点时它们都还没在这个对话里附过。
+		const id = await create(conversation, faux, { cron: "0 9 * * *", content: "给用户写今天的简报：查天气。" });
+		const first = runsOf("0 9 * * *", 1)[0]!;
+		await sleeping(server, id);
+		faux.setResponses([
+			calls(
+				["note", { action: "add", scope: "global", content: "公司的定时任务周期原定每周六检查。" }],
+				["note", { action: "add", scope: "global", content: "用户的简报要先写天气。" }],
+			),
+			fauxAssistantMessage("记下了"),
+		]);
+		await ask(other, "记两条笔记");
+
+		const seen: string[] = [];
+		faux.setResponses([noting(seen, fauxAssistantMessage("今天的简报：晴。"))]);
+		await clock.advanceTo(first);
+		await waitForUsers(conversation, 2);
+		// 模型看到的那条消息：开头那行和内容都在，后面附上的只有和内容对得上的那条。
+		expect(seen[0]).toContain(`［定时任务 ${id}，周期，原定 ${at(first)}］\n给用户写今天的简报：查天气。`);
+		expect(seen[0]).toContain("- 用户的简报要先写天气。");
+		expect(seen[0]).not.toContain("公司的定时任务周期原定每周六检查。");
+	});
 });

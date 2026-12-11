@@ -47,9 +47,9 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
 src/
 ├─ main.ts
 ├─ protocol/messages.ts
-├─ shared/   atomic-write.ts
+├─ shared/   atomic-write.ts  time-parts.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
-│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts  compaction-summary.ts  time-parts.ts
+│            gateway.ts  handlers.ts  conversations.ts  tga-md.ts  text-file.ts  compaction-summary.ts
 │            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts  memory/scoring.ts
 │            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
@@ -131,7 +131,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 任务：定时任务的定义 `scheduleTask(timeZone)`（`schedule/task.ts`）放在扩展的 `tasks` 里，pi-durable 按名字 `tga.schedule` 找到它；同一个定义也交给 `schedule` 工具建任务用。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()`：`WEB_TOOLS` 里的工具（web_search、web_fetch）成功时，在 `output` 最前面单独加一段 `EXTERNAL_CONTENT_NOTICE`；出错的结果和其他工具的结果原样返回。
   - 提示词片段 `tga_md`、`memory` 和 `environment`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`memory` 是固定的 `MEMORY_SECTION`（`memory/tools.ts`）；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取工作文件夹和 `place`：本机模式由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出，容器模式由 `sandboxEnvironmentText()` 按工作文件夹和时区拼出；讲时间标记的那一句两种模式共用（`timeLine()`）。拿不到 `WorkspaceEnv` 时抛错。
-  - `GenerationTask` 的 `beforeRequest` 钩子：先交给 `memory.attach()` 附上笔记（给它一个从新到旧读这个对话条目的函数，用 pi-durable 的 `HookApi.entries`），再用 `stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `time-parts.ts` 的 `timeParts()` 拆出日期、星期、时分和时差。压缩摘要靠 pi-durable 固定的开头认出来（`compaction-summary.ts`）。
+  - `GenerationTask` 的 `beforeRequest` 钩子：先交给 `memory.attach()` 附上笔记（给它一个从新到旧读这个对话条目的函数，用 pi-durable 的 `HookApi.entries`），再用 `stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `shared/time-parts.ts` 的 `timeParts()` 拆出日期、星期、时分和时差。压缩摘要靠 pi-durable 固定的开头认出来（`compaction-summary.ts`）。
   - `wrapTool` 改装 CodingTools 的写、编辑、bash，标成 `executionMode: "sequential"`。bash 的执行函数先用 `bashTimeout()` 补上默认超时、限制上限，再交给 pi 的 bash；说明里讲超时的那句换掉，参数用 pi-schema 照原样重建，只改 `timeout` 的说明。`wrapTool` 只按名字找工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
   - 在 `upgrade` 事件里做握手检查。
@@ -154,7 +154,6 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
 - `compaction-summary.ts`：`isCompactionSummary()` 认出 pi-durable 的压缩摘要（以一条用户消息的样子出现在请求里，开头是固定的一句英文 `SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。加时间标记、附上笔记都跳过它。
 - `text-file.ts`：给人看、也让人手工改的文本文件（TGA.md、笔记文件）共用的读写细节：`readRawText()` 严格按 UTF-8 读原文（不存在时为 `undefined`），`normalizeText()` 去掉 BOM、换行统一成 `\n`，`restoreFormat()` 写回时恢复原来的 BOM 和换行，`errorCode()` 取错误代号。
-- `time-parts.ts`：`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。时间标记（`extension.ts`）和定时任务（`schedule/cron.ts`）都用它。
 
 **记忆（server/memory/）**
 
@@ -170,7 +169,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `searchNotes()` 按 BM25 查（`bm25()` 越小越相关，换成越大越相关的分数）；`literalNotes()` 每个关键词一个 `LIKE`，按命中几个排序；范围用 `json_each()` 传进 SQL。写入的方法都在一个事务里做完。
   - 对话消息：`addMessages()` 收一批（已有的条目编号跳过），连同补到的位置和标题（还没有标题时才记）在一个事务里写；`searchMessages()`、`literalMessages()` 和笔记的两种查法一样，范围是 `HistoryFilter`（只搜一个对话、去掉一个对话里从某个条目起的消息）；`historyProgress()`、`historyTitle()` 读补到的位置和标题。
 - `recall.ts`：自动附上的数据和文字。
-  - `withAttached()` 把附上的笔记拼进一条用户消息（文字消息后面加空行和 `attachedBlock()`，列表在最后加一段文字），`userText()` 取消息的文字去找笔记。`ATTACH_LIMIT`、`ATTACH_HEADER` 是条数上限和那一段开头的说明。
+  - `withAttached()` 把附上的笔记拼进一条用户消息（文字消息后面加空行和 `attachedBlock()`，列表在最后加一段文字），`userText()` 取消息的文字去找笔记，定时任务送来的消息先用 `withoutScheduleHeader()`（`schedule/task.ts`）去掉开头那行。`ATTACH_LIMIT`、`ATTACH_HEADER` 是条数上限和那一段开头的说明。
   - `AttachedRecords`：`memory/attached/<对话编号>.jsonl`，第一次用到时读进内存（按消息的时间），认不出的行跳过；`append()` 往文件末尾加一行（上次写到一半、末尾没有换行时先补一个），`purge()` 从所有对话的记录里去掉一批笔记，改了的文件整份重写，内存里的记录原地换掉，返回改了的记录。
 - `history.ts`：对话的原话，读条目都在调用方给的只读提交（`ReadCommit`）里：后台补索引用 `Harness.commit()`，工具里用 `ToolExecutionApi.commit()`。
   - `indexedMessage()` 把一个条目变成要收进索引的消息（`pi.user` 的文字、`pi.assistant` 的 text 块，其他条目和没有文字的不收），`entryTitle()` 取标题（`conversations.ts` 的 `titleOf()`），`latestEntries()` 读出所有对话和各自最新的条目编号。`BACKFILL_BATCH` 是补索引时每批读几条。
@@ -200,12 +199,13 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `cron.ts`：时间，只用调用方传进来的时刻（Harness 的时钟），不读 `Date.now()`。
   - `parseCron()` 按空白拆开、先查是不是正好 5 段（croner 的 5 段模式也接受 `@daily`），再建一个只用来算时间的 croner `Cron`（不传回调，不挂定时器；`mode: "5-part"`，按给定时区）；写错时抛错，写明错在哪，附上 `CRON_USAGE`。
   - `checkCron()` 建定时任务时用：整理好的写法和以后的前几次，一次都没有时抛错（以后不会再响）。`nextRun()` 是周期的定时任务送出以后算下一次。都严格晚于给定时刻。
-  - `dueText()` 写成 `2026-12-12 周六 09:00`（`time-parts.ts`）；`lateText()` 写晚了多少，不到 1 分钟时为 `undefined`。
+  - `dueText()` 写成 `2026-12-12 周六 09:00`（`shared/time-parts.ts`）；`lateText()` 写晚了多少，不到 1 分钟时为 `undefined`。
 - `task.ts`：定时任务的定义 `scheduleTask(timeZone)`，种类 `SCHEDULE_KIND`（`tga.schedule`），版本 1；输入是 `ScheduleInput`，checkpoint 是 `wait` 或 `deliver` 加这一次的原定时间 `due`。
   - `wait`：`sleepUntil(firstDue)`，醒来进 `deliver`。
   - `deliver()`：`runtime.conversation()` 拿到要送到的对话（不在时 `runtime.report()` 记一行，以失败结束）；周期的先用 `nextRun()` 从"现在"和 `due` 中晚的那个往后算下一次；再在一次 `runtime.commit()` 里先 `handle.submit()` 一条 input（`whenBusy: "followUp"`，`requestId` 是 `schedule:<任务编号>:<due>`，文字由 `deliveryText()` 拼），然后返回睡眠或完成，和送消息一起写入。pi-durable 要求送消息排在这次提交的第一次表写入之前。
   - `abort`：直接以 aborted 结束。
   - `scheduleLabel()` 是编号的写法（`s` 加任务编号）。
+  - 开头那行的前缀和结尾（`HEADER_START`、`HEADER_END`）只在这里：`deliveryText()` 用它们拼，`withoutScheduleHeader()` 用它们认出并去掉第一行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。改开头那行的写法时两边一起变。
 - `tool.ts`：`createScheduleTool(task, timeZone, abortTask)` 建 `schedule`：参数用 pi-schema 写成一层；按顺序执行，不声明可以重跑；说明 `SCHEDULE_DESCRIPTION` 用英文，结果和报错用中文，`details` 给 CLI 用。
   - `create()`：检查内容（`checkedContent()`）、`checkCron()`、上限 `SCHEDULE_LIMIT`，`latestUserEntry()`（`memory/tools.ts`）找出正在回答的消息，写入前检查中止，再 `api.createTask()` 建属于对话（`ownership: { kind: "conversation" }`）的后台任务（`background: true`）；在工具里建，pi-durable 不给它加 `abandonOnRestart`。
   - `list()`：`liveSchedules()` 在一次只读的 `api.commit()` 里用 `tx.scanTasks({ kind, abortRequested: false })` 分页扫，`liveSchedule()` 去掉终态和结束途中的，在提交里复制出要用的字段（提交结束以后不能再读记录里的对象）。
@@ -237,6 +237,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `writeAtomically()` 先写同一目录的临时文件 `<文件名>.<UUID>.tmp`（0o600）并落盘，再用 `renameWithRetry()` 改名替换：Windows 上遇到 EPERM、EACCES、EBUSY 时稍等再试，最多 10 次，按次数算、不按时间（后端被同步任务占住时计时器等不到）。失败时删掉临时文件，再把错误抛出去。后端的 models.json、TGA.md、笔记文件和 CLI 的配置文件共用。
   - 路径是符号链接时，`resolveTarget()` 先用 `realpath()` 找到它最终指向的文件，临时文件写在那个文件旁边，改名替换的也是它，链接保留；解析不了时（比如文件还不存在）用给定的路径。npm 的 write-file-atomic 也这样做。
   - `removeLeftoverTemps()` 删掉一个文件上次没写完留下的临时文件（进程在写入中途被强行结束时会留下），删不掉的交给日志，不抛错。它也经 `resolveTarget()`，到临时文件实际所在的目录去找。`startServer()` 拿到单实例锁以后，对 models.json 和 TGA.md 各调一次；CLI 不清理配置文件的残留（SPEC 第 2 节）。`removeLeftoverTempsIn()` 删掉一个目录里所有的残留临时文件，不进子目录，给里面文件很多的 `memory/` 用（`Memory.open()` 调用）。
+- `time-parts.ts`：只用 JavaScript 自带的 `Intl`，`server/` 和 `cli/` 都用它。`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。后端的时间标记（`extension.ts`）、定时任务（`schedule/cron.ts`）和 CLI 的 `schedule` 结果行（`ui/render.ts`）都用它。
 
 **CLI（cli/）**
 
@@ -280,7 +281,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 填的内容不经过输入框 `Editor`，所以不进它的历史；密钥填完后只显示"已填写"。
   - 后端给的厂商名经过 `safeText()` 再显示。
 - `ui/render.ts`：显示规则，只把数据变成 pi-tui 的组件或文字，不碰终端。
-  - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`，参数由 `callArgument()` 取：各工具按顺序取哪几个参数记在 `CALL_ARGUMENTS`，记成 `null` 的工具不显示参数，`edit_tga_md` 就是这样；`recall` 没有关键词时写"条目 N 前后"）、bash 输出的最后几行（`tailLines()`）、成功时的结果行（`doneLines()`：读、写、编辑写"完成"，网页工具从 `details` 取结果条数、标题、经 Jina、全文文件，`edit_tga_md` 由 `tgaMdChangeLines()` 列出删掉和加上的行，`note`、`recall` 由 `noteLine()`、`recallLine()` 写一行，范围按结果条目所在的对话说"本对话"）或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
+  - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`，参数由 `callArgument()` 取：各工具按顺序取哪几个参数记在 `CALL_ARGUMENTS`，记成 `null` 的工具不显示参数，`edit_tga_md` 就是这样；`recall` 没有关键词时写"条目 N 前后"；`schedule` 由 `scheduleArgument()` 按动作取：建时是 cron 加内容、列出时是"列出"、取消时是编号）、bash 输出的最后几行（`tailLines()`）、成功时的结果行（`doneLines()`：读、写、编辑写"完成"，网页工具从 `details` 取结果条数、标题、经 Jina、全文文件，`edit_tga_md` 由 `tgaMdChangeLines()` 列出删掉和加上的行，`note`、`recall` 由 `noteLine()`、`recallLine()` 写一行，范围按结果条目所在的对话说"本对话"；`schedule` 由 `scheduleLine()` 写一行，建的下次时间用 `shared/time-parts.ts` 按这台电脑的时区 `LOCAL_TIME_ZONE` 写）或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
   - `LiveToolsView`：正在运行的调用。可以反复 `update()`。
   - `attachedNotesView()`：用户消息下面附上的笔记，灰色、缩进两格，"附上了 N 条记忆"和每条一行"编号 内容"，按宽度截断（和工具调用一样用 `ToolCallView`）。
   - 每次工具调用是一个 `ToolCallView`，渲染时按宽度截断每行。工具的参数和输出先经过 `safeLines()`：去掉控制序列、制表符换成空格、按行拆开，再把剩下的控制字符换成空格。网页标题、网址、文件名和 TGA.md 的行经过 `oneLine()`，拼成一行。
@@ -503,8 +504,9 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 自动附上（`attach.test.ts`）：假模型的回答函数记下每次请求的消息，去掉时间标记以后看每条用户消息后面附了什么。重试用一个可以重试的出错回答（`stopReason: "error"`，说明是 overloaded），pi-durable 默认等 2 秒再请求；重启用同一个数据目录再启动一次；压缩照下面"压缩"的办法。"B-5 以前的消息"是先删掉附上记录、再重启。推送用两个协议客户端，一个在看这个对话、一个没在看。
     - CLI：附上的几行用构造好的状态测排列（紧接在用户消息下面）；连接什么时候问、推送和回应谁为准，用简易后端测（扣住回应、在此期间推送、断线重连）；界面另有一条接真实后端，模型先记一条，下一条消息附上它。pi-tui 只写出变了的行，附上的几行和状态栏的刷新交错写出，接真实后端的那条分开查每一行。
   - 定时任务（B-6）：
-    - 不碰 Harness 的部分直接测（`schedule-time.test.ts`）：cron 的检查、下一次、开头那行，时区都写明（夏令时用柏林的 2026-03-29 和 2026-10-25），不依赖本机时区。
-    - `schedule.test.ts` 经过后端，后端用假时钟：假模型用 `fauxToolCall` 调用 `schedule`，拨钟让定时任务到点。后端按系统时区算时间，期望的时间也用测试进程读到的系统时区和 `cron.ts` 的函数算。建好以后先等任务睡下再拨钟。对话正忙：假模型的回答函数等测试放行才返回。Esc：回答函数等到这次请求的中止信号才返回（假模型拿到回答以后才看中止信号，不这样 `abort()` 会一直等）。停机：关掉后端，`jumpTo()` 跨过几次原定时间，用同一个数据目录和时钟再启动。
+    - 不碰 Harness 的部分直接测（`schedule-time.test.ts`）：cron 的检查、下一次、开头那行和去掉开头那行，时区都写明（夏令时用柏林的 2026-03-29 和 2026-10-25），不依赖本机时区。
+    - `schedule.test.ts` 经过后端，后端用假时钟：假模型用 `fauxToolCall` 调用 `schedule`，拨钟让定时任务到点。后端按系统时区算时间，期望的时间也用测试进程读到的系统时区和 `cron.ts` 的函数算。建好以后先等任务睡下再拨钟。对话正忙：假模型的回答函数等测试放行才返回。Esc：回答函数等到这次请求的中止信号才返回（假模型拿到回答以后才看中止信号，不这样 `abort()` 会一直等）。停机：关掉后端，`jumpTo()` 跨过几次原定时间，用同一个数据目录和时钟再启动。自动附上不拿开头那行去搜：先建定时任务、再在别的对话里记两条全局笔记（一条只和开头那行的字对得上，一条和内容对得上），到点时看模型收到的消息后面附了哪条；先建再记，是为了建的那句话附不上这两条，否则它们在上下文里附过，到点时就不再附。
+    - CLI 的两行和别的工具一样，用构造好的条目测（`render.test.ts`）；下次的时间按测试进程的系统时区算期望值，另外查一遍格式。
   - 源码文本：`source-text.test.ts` 按字节检查 `src/` 和 `test/` 的 .ts 文件里没有 U+FEFF 字符本身。它在编辑器和 diff 里看不见，要写成转义；AI 工具的参数里写的转义，有时会被转成字符本身。
   - 改错检查：阶段收尾时，把这个阶段的产品代码一处一处故意改错，看测试能不能发现。改错写成精确替换放在临时脚本里，每处只跑相关的测试，跑完立即恢复原文；先在没改过的代码上跑一遍对照。在 Windows 上，脚本里的路径盘符要大写，小写时 vitest 认不出测试文件，一个测试也不跑，退出码照样是 1，看上去像是"发现了"。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。

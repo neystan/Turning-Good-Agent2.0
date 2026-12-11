@@ -16,6 +16,7 @@ import {
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { timeParts } from "../shared/time-parts.ts";
 import { isCompactionSummary } from "./compaction-summary.ts";
 import { WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
@@ -23,7 +24,6 @@ import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools
 import { scheduleTask } from "./schedule/task.ts";
 import { type AbortTask, createScheduleTool } from "./schedule/tool.ts";
 import { createEditTgaMdTool, readTgaMd, tgaMdSection } from "./tga-md.ts";
-import { timeParts } from "./time-parts.ts";
 import { createWebFetchTool, type WebFetchOptions } from "./web/web-fetch.ts";
 import { createWebSearchTool, type ExaConnection } from "./web/web-search.ts";
 

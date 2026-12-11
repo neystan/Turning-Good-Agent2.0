@@ -26,6 +26,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { ConversationSummary, ModelRef } from "../../protocol/messages.ts";
+import { timeParts } from "../../shared/time-parts.ts";
 import type { ConnectionState, ConnectionStatus } from "../connection.ts";
 
 /** 返回一个给文字加样式的函数。只用调色板序号表示的颜色，所以按 256 色输出即可。 */
@@ -145,8 +146,12 @@ const CALL_ARGUMENTS: ReadonlyMap<string, readonly string[] | null> = new Map([
 	["recall", ["query"]],
 ]);
 
-/** 调用行上显示的参数（见 CALL_ARGUMENTS）；recall 看前后文时没有 query，写"条目 5123 前后"。没有时为 undefined。 */
+/**
+ * 调用行上显示的参数（见 CALL_ARGUMENTS）；recall 看前后文时没有 query，写"条目 5123 前后"；schedule 见 scheduleArgument()。
+ * 没有时为 undefined。
+ */
 function callArgument(name: string, args: CallArgs | undefined): string | undefined {
+	if (name === "schedule") return scheduleArgument(args);
 	const keys = CALL_ARGUMENTS.get(name);
 	if (keys === null) return undefined;
 	for (const key of keys ?? ["path"]) {
@@ -158,8 +163,24 @@ function callArgument(name: string, args: CallArgs | undefined): string | undefi
 }
 
 /**
+ * schedule 调用行上的参数（阶段文档 B-6 的 6.7）：建时是 cron（段之间一个空格）加内容，调用行只显示到内容的第一行；
+ * 列出时是"列出"；取消时是编号。参数认不出时为 undefined。
+ */
+function scheduleArgument(args: CallArgs | undefined): string | undefined {
+	const action = args?.action;
+	if (action === "list") return "列出";
+	const id = args?.id;
+	if (action === "cancel") return typeof id === "string" ? id : undefined;
+	const cron = args?.cron;
+	if (action !== "create" || typeof cron !== "string") return undefined;
+	const pattern = cron.trim().split(/\s+/u).join(" ");
+	const content = args?.content;
+	return typeof content === "string" ? `${pattern} ${content.trim()}` : pattern;
+}
+
+/**
  * 调用行：▸ 工具名  参数。参数见 callArgument()：bash 的命令、web_search 的查询、web_fetch 的网址、note 的内容、
- * recall 的关键词，其他工具的 path；只取第一行，后面还有时加"…"。没有参数或不显示参数时只写工具名。
+ * recall 的关键词、schedule 的 cron 和内容，其他工具的 path；只取第一行，后面还有时加"…"。没有参数或不显示参数时只写工具名。
  */
 function callLine(name: string, args: CallArgs | undefined): string {
 	const tool = oneLine(name);
@@ -273,11 +294,30 @@ function recallLine(fields: Record<string, unknown>, conversationId: number): st
 	return undefined;
 }
 
+/** 这台电脑的系统时区，schedule 的结果行按它写时间。 */
+const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 /**
- * 读、写、编辑、网页工具、edit_tga_md、note 和 recall 成功时的结果行（阶段文档 A-5 的 7.2、A-6 的第 7 节、B-5 的 6.7），
- * 除了读、写、编辑，内容都取自 details：web_search 写结果条数；web_fetch 写标题，没有标题时写网址，经 Jina 时注明，
- * 截断时第二行写全文文件，没存成时写"全文没能保存"；edit_tga_md 见 tgaMdChangeLines()；note 见 noteLine()，
- * recall 见 recallLine()。拿不到要用的字段（edit_tga_md 是两种行都没有）时，和读、写、编辑一样写"完成"。
+ * schedule 成功时的结果行（阶段文档 B-6 的 6.7），取自 details：建是"设好了 s5200，下次 12-12 周六 09:00"，列出是"3 个定时任务"
+ * 或"没有定时任务"，取消是"取消了 s5200"。下次的时间按这台电脑的时区写：服务器的时区设成开发者所在的时区
+ * （DECISIONS 2026-12-09"上云（B-1）"），和模型回复里按后端时区写的一致。拿不到要用的字段时为 undefined。
+ */
+function scheduleLine(fields: Record<string, unknown>): string | undefined {
+	const { action, id, next, count } = fields;
+	if (action === "create" && typeof id === "string" && typeof next === "number" && Number.isFinite(next)) {
+		const { date, weekday, time } = timeParts(next, LOCAL_TIME_ZONE);
+		return `设好了 ${oneLine(id)}，下次 ${date.slice("YYYY-".length)} ${weekday} ${time}`;
+	}
+	if (action === "list" && typeof count === "number") return count === 0 ? "没有定时任务" : `${count} 个定时任务`;
+	if (action === "cancel" && typeof id === "string") return `取消了 ${oneLine(id)}`;
+	return undefined;
+}
+
+/**
+ * 读、写、编辑、网页工具、edit_tga_md、note、recall 和 schedule 成功时的结果行（阶段文档 A-5 的 7.2、A-6 的第 7 节、
+ * B-5 的 6.7、B-6 的 6.7），除了读、写、编辑，内容都取自 details：web_search 写结果条数；web_fetch 写标题，没有标题时写网址，
+ * 经 Jina 时注明，截断时第二行写全文文件，没存成时写"全文没能保存"；edit_tga_md 见 tgaMdChangeLines()；note 见 noteLine()，
+ * recall 见 recallLine()，schedule 见 scheduleLine()。拿不到要用的字段（edit_tga_md 是两种行都没有）时，和读、写、编辑一样写"完成"。
  * 标题来自网页，和其他来自后端的文字一样去掉控制序列。结果开头的外部内容提示在 output 里，不显示。
  * conversationId 是这条结果所在的对话，note 的范围、recall 看前后文的对话按它说"本对话"。
  */
@@ -292,7 +332,9 @@ function doneLines(name: string, details: unknown, conversationId: number): stri
 			? noteLine(fields, conversationId)
 			: name === "recall"
 				? recallLine(fields, conversationId)
-				: undefined;
+				: name === "schedule"
+					? scheduleLine(fields)
+					: undefined;
 	if (line !== undefined) return [line];
 	if (name === "web_search" && typeof fields.results === "number") return [`${fields.results} 条结果`];
 	const heading = typeof fields.title === "string" ? fields.title : fields.url;

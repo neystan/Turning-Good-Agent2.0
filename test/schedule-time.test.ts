@@ -1,8 +1,10 @@
-// 定时任务的时间（阶段文档 B-6 的 6.2、6.4）：不经过 Harness 直接测 cron 的检查、下一次的计算、夏令时、时间和晚了多少的写法、开头那行。
+// 定时任务的时间（阶段文档 B-6 的 6.2、6.4、6.6）：不经过 Harness 直接测 cron 的检查、下一次的计算、夏令时、时间和晚了多少的写法、
+// 开头那行，以及自动附上前去掉开头那行。
 // 时区都写明，和运行测试的机器无关。
 import { describe, expect, it } from "vitest";
+import { userText } from "../src/server/memory/recall.ts";
 import { CRON_USAGE, checkCron, dueText, lateText, nextRun } from "../src/server/schedule/cron.ts";
-import { deliveryText } from "../src/server/schedule/task.ts";
+import { deliveryText, withoutScheduleHeader } from "../src/server/schedule/task.ts";
 
 const SHANGHAI = "Asia/Shanghai";
 const BERLIN = "Europe/Berlin";
@@ -152,5 +154,33 @@ describe("到点那条消息", () => {
 		).toBe(
 			"［定时任务 s5210，只一次，原定 2026-12-12 周六 15:00，晚了 2 小时 30 分］\n提醒用户给房东打电话。\n电话在笔记里。",
 		);
+	});
+
+	it("自动附上找笔记前去掉开头那行：第一行以［定时任务 s 开头、以］结尾才去掉，别的原样；图片不算", () => {
+		const due = ms("2026-12-12T09:00:00+08:00");
+		const text = deliveryText(
+			5200,
+			{ recurring: true, content: "给用户写今天的简报。\n查天气。" },
+			due,
+			due,
+			SHANGHAI,
+		);
+		expect(withoutScheduleHeader(text)).toBe("给用户写今天的简报。\n查天气。");
+		expect(withoutScheduleHeader("［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］")).toBe("");
+		for (const other of [
+			"［定时任务 s5200，周期\n给用户写今天的简报。",
+			"定时任务 s5200］\n给用户写今天的简报。",
+			"给用户写今天的简报。\n［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］",
+			"［提醒 s5200］\n给用户写今天的简报。",
+		]) {
+			expect(withoutScheduleHeader(other)).toBe(other);
+		}
+		// 自动附上取文字的 userText() 用的就是它：文字消息，和内容是列表（带图片）的。
+		expect(userText({ role: "user", content: text, timestamp: 0 })).toBe("给用户写今天的简报。\n查天气。");
+		const withImage = [
+			{ type: "text" as const, text },
+			{ type: "image" as const, data: "", mimeType: "image/png" },
+		];
+		expect(userText({ role: "user", content: withImage, timestamp: 0 })).toBe("给用户写今天的简报。\n查天气。\n");
 	});
 });
