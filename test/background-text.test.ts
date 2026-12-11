@@ -57,7 +57,9 @@ describe("写法", () => {
 		expect(outputTail("")).toBe("（没有输出）");
 		expect(outputTail(" \n\t\n")).toBe("（没有输出）");
 		const tail = outputTail(`${"a".repeat(10)}${"😀".repeat(TAIL_LIMIT)}`);
-		expect([...tail]).toHaveLength(TAIL_LIMIT);
+		// 写死 2000，不用常量自己比自己。
+		expect([...tail]).toHaveLength(2000);
+		expect(TAIL_LIMIT).toBe(2000);
 		expect(tail.startsWith("😀")).toBe(true);
 	});
 

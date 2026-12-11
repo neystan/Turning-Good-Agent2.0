@@ -18,7 +18,6 @@ import { latestEntries } from "../src/server/memory/history.ts";
 import { RELAY_KIND } from "../src/server/relay.ts";
 import { SubagentDoc } from "../src/server/subagent/child.ts";
 import { subagentInstructions } from "../src/server/subagent/text.ts";
-import { REMOVED_TOOLS, SUBAGENT_LIMIT } from "../src/server/subagent/tool.ts";
 import { FakeClock } from "./fixtures/fake-clock.ts";
 import { ask, calls, entries, newConversation, results, start, tempDataDir } from "./fixtures/memory-server.ts";
 import { connect } from "./fixtures/test-client.ts";
@@ -77,8 +76,9 @@ class Router {
 
 	/**
 	 * 按最后一条非系统消息回答：工具结果原样复述；后端送来的子 agent 消息回"收到"；其余按指令：
-	 * 派:<任务>、派限时:<秒>:<任务>、发:<编号>:<话>、停:<编号>、问:<词>（答:<词>）、慢:<秒>（先说一句再 sleep）、
-	 * 等:（挂住）、错:（模型出错）、长:<字数>、环境:（看执行环境、写文件）、后台:（在子对话里试后台命令）。
+	 * 派:<任务>、派限时:<秒>:<任务>、派后睡:<秒>:<任务>（同一步里派完再前台 sleep）、发:<编号>:<话>、停:<编号>、
+	 * 问:<词>（答:<词>）、慢:<秒>（先说一句再 sleep）、睡:<秒>（什么都不说就 sleep）、等:（挂住）、错:（模型出错）、
+	 * 长:<字数>、环境:（看执行环境、写文件）、后台:（在子对话里试后台命令）。
 	 */
 	answer(context: { messages: readonly Message[] }, options?: SimpleStreamOptions) {
 		const last = context.messages.findLast((message) => message.role !== "system");
@@ -89,6 +89,9 @@ class Router {
 			return fauxAssistantMessage(`工具结果：${text}`);
 		}
 		if (text.includes("［子 agent")) return fauxAssistantMessage("收到子 agent 的消息");
+		// 调用:<JSON>：照原样用这些参数调用 subagent（测缺参数这类）。
+		const raw = /调用:(\{.*\})/u.exec(text);
+		if (raw !== null) return calls(["subagent", JSON.parse(raw[1]!)]);
 		let match = /派多个:(\d+)/u.exec(text);
 		if (match !== null) {
 			const spawns = Array.from(
@@ -102,6 +105,10 @@ class Router {
 		}
 		match = /派限时:(\d+):(.+)/u.exec(text);
 		if (match !== null) return calls(["subagent", { action: "spawn", task: match[2]!, timeout: Number(match[1]) }]);
+		match = /派后睡:(\d+):(.+)/u.exec(text);
+		if (match !== null) {
+			return calls(["subagent", { action: "spawn", task: match[2]! }], ["bash", { command: `sleep ${match[1]}` }]);
+		}
 		match = /派:(.+)/u.exec(text);
 		if (match !== null) return calls(["subagent", { action: "spawn", task: match[1]! }]);
 		match = /发:(\w+):(.+)/u.exec(text);
@@ -116,6 +123,8 @@ class Router {
 				stopReason: "toolUse",
 			});
 		}
+		match = /睡:(\d+)/u.exec(text);
+		if (match !== null) return calls(["bash", { command: `sleep ${match[1]}` }]);
 		if (text.includes("等:")) return this.hold(options);
 		if (text.includes("错:")) return fauxAssistantMessage([], { stopReason: "error", errorMessage: "假模型出错" });
 		match = /长:(\d+)/u.exec(text);
@@ -250,11 +259,11 @@ describe("子 agent：派、送回、子对话", () => {
 		const child = await server.harness.conversation(childId, ctx);
 		if (child === undefined) throw new Error("子对话不存在");
 		const names = (await child.agent(ctx)).tools.map((tool) => tool.name);
-		for (const name of REMOVED_TOOLS) expect(names).not.toContain(name);
+		for (const name of ["note", "edit_tga_md", "schedule", "subagent"]) expect(names).not.toContain(name);
 		expect(names).toEqual(expect.arrayContaining(["read", "write", "edit", "bash", "web_search", "recall"]));
 		// 主对话的工具不受影响。
 		expect((await main.agent(ctx)).tools.map((tool) => tool.name)).toEqual(
-			expect.arrayContaining([...REMOVED_TOOLS]),
+			expect.arrayContaining(["note", "edit_tga_md", "schedule", "subagent"]),
 		);
 
 		// 主对话的"派:问:车险报价"也含这几个字，要排除。
@@ -365,22 +374,41 @@ describe("子 agent：派、送回、子对话", () => {
 		const [report] = await waitForReports(main);
 		expect(report).toMatch(new RegExp(`^［子 agent a${childId} 回答了：慢:2］\\n工具结果：`, "u"));
 	}, 30_000);
+
+	it("主对话正忙时：回答在当前这一步做完以后并进这一轮，模型在同一轮里接着回答，不另开一轮", async () => {
+		const { main } = await setup();
+		// 同一步里派一个马上能答完的子 agent，再前台 sleep 4 秒：回答在 sleep 的时候送到。
+		await ask(main, "派后睡:4:问:快");
+		const kinds = (await entries(main)).filter((entry) => entry.kind !== "pi.system");
+		expect(kinds.map((entry) => entry.kind)).toEqual([
+			"pi.user",
+			"pi.assistant",
+			"pi.tool-result",
+			"pi.tool-result",
+			"pi.user",
+			"pi.assistant",
+		]);
+		expect(textOf(kinds[4]!)).toMatch(/^［子 agent a\d+ 回答了：问:快］\n答:快$/u);
+		expect(textOf(kinds[5]!)).toBe("收到子 agent 的消息");
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect((await entries(main)).filter((entry) => entry.kind === "pi.assistant")).toHaveLength(2);
+	}, 30_000);
 });
 
 describe("子 agent：上限、时限、出错、截断、去重", () => {
-	it(`同一个对话第 ${SUBAGENT_LIMIT + 1} 个出错并列出在干活的；别的对话不受影响；发给在干活的照样能发`, async () => {
+	it("同一个对话第 11 个出错并列出在干活的；别的对话不受影响；发给在干活的照样能发", async () => {
 		const { server, main, router } = await setup();
 		// 主对话一轮里派满 10 个（都挂着不回答），下一轮再派第 11 个。
-		await ask(main, `派多个:${SUBAGENT_LIMIT}`);
-		await vi.waitFor(() => expect(router.holding).toBe(SUBAGENT_LIMIT), { timeout: 20_000 });
+		await ask(main, "派多个:10");
+		await vi.waitFor(() => expect(router.holding).toBe(10), { timeout: 20_000 });
 		await ask(main, "派:问:多一个");
 		const refused = await lastResult(main);
 		expect(refused.isError).toBe(true);
 		// 工具抛出的错误由 pi-durable 写成 <harness> 诊断块，说明在块里。
 		const lines = refused.text.split("\n");
-		const header = `这个对话同时在干活的子 agent 最多 ${SUBAGENT_LIMIT} 个，现在已经有 ${SUBAGENT_LIMIT} 个：`;
+		const header = "这个对话同时在干活的子 agent 最多 10 个，现在已经有 10 个：";
 		expect(lines.some((line) => line.endsWith(header))).toBe(true);
-		expect(lines.filter((line) => /^- a\d+（做了 不到 1 秒）等:\d$/u.test(line))).toHaveLength(SUBAGENT_LIMIT);
+		expect(lines.filter((line) => /^- a\d+（做了 不到 1 秒）等:\d$/u.test(line))).toHaveLength(10);
 		expect(lines).toContain("等其中一个做完，或者用 stop 停掉不用的，再派新的。");
 
 		const other = await newConversation(server);
@@ -390,6 +418,36 @@ describe("子 agent：上限、时限、出错、截断、去重", () => {
 		await ask(main, `发:${String(first?.details?.id)}:问:追问`);
 		expect((await lastResult(main)).isError).toBe(false);
 	}, 40_000);
+
+	it("缺参数、超时不是正数时出错并说明写法；超时超过 7200 秒按 7200 秒；任务去掉首尾空白再送进子对话", async () => {
+		const { server, main } = await setup();
+		/** 照原样用这些参数调用 subagent，返回结果。 */
+		const call = async (args: Record<string, unknown>) => {
+			await ask(main, `调用:${JSON.stringify(args)}`);
+			return lastResult(main);
+		};
+		const wrong: [Record<string, unknown>, string][] = [
+			[{ action: "spawn" }, "派（spawn）要给 task"],
+			[{ action: "spawn", task: " \n " }, "派（spawn）要给 task"],
+			[{ action: "send", id: "a1" }, "发（send）要给 id 和 message"],
+			[{ action: "send", message: "问:x" }, "发（send）要给 id 和 message"],
+			[{ action: "stop" }, "停（stop）要给 id"],
+			[{ action: "spawn", task: "问:x", timeout: -5 }, "timeout 要是正数（秒）"],
+			[{ action: "spawn", task: "问:x", timeout: 0 }, "timeout 要是正数（秒）"],
+		];
+		for (const [args, message] of wrong) {
+			const result = await call(args);
+			expect(result.isError).toBe(true);
+			expect(result.text).toContain(message);
+		}
+		const long = await call({ action: "spawn", task: "\n  问:修剪  \n", timeout: 99_999 });
+		expect(long.text).toContain("最多做 2 小时；");
+		const [report] = await waitForReports(main);
+		expect(report).toBe(`［子 agent a${long.childId} 回答了：问:修剪］\n答:修剪`);
+		const child = await server.harness.conversation(long.childId, ctx);
+		if (child === undefined) throw new Error("子对话不存在");
+		expect((await entries(child)).filter((entry) => entry.kind === "pi.user").map(textOf)).toEqual(["问:修剪"]);
+	}, 30_000);
 
 	it("到了截止时间：子 agent 被停下，送回超时被停了和最后说的话；拨到截止前还在等", async () => {
 		const { server, main, clock } = await setup();
@@ -406,6 +464,23 @@ describe("子 agent：上限、时限、出错、截断、去重", () => {
 		const [report] = await waitForReports(main);
 		expect(report).toBe(`［子 agent a${result.childId} 超时被停了：做满了 1 分，没做完］\n最后说到：我先查一下`);
 		expect((await server.harness.snapshot(LiveDoc, result.childId, ctx))?.run).toBeUndefined();
+	}, 30_000);
+
+	it("到了截止时间、这条消息以后什么都没说：不写最后说到，不拿前面的回答充数", async () => {
+		const { server, main, clock } = await setup();
+		await ask(main, "派:问:一");
+		const { childId } = await lastResult(main);
+		await waitForReports(main, 1);
+		await waitForAnswer(main, "收到子 agent 的消息");
+		const child = await server.harness.conversation(childId, ctx);
+		if (child === undefined) throw new Error("子对话不存在");
+		// 接着发一条限时 60 秒的：子 agent 什么都不说就 sleep。
+		await ask(main, `调用:${JSON.stringify({ action: "send", id: `a${childId}`, message: "睡:20", timeout: 60 })}`);
+		expect((await lastResult(main)).isError).toBe(false);
+		await waitForToolCall(child);
+		await clock.advanceTo(clock.now + 61_000);
+		const all = await waitForReports(main, 2);
+		expect(all[1]).toBe(`［子 agent a${childId} 超时被停了：做满了 1 分，没做完］`);
 	}, 30_000);
 
 	it("模型请求出错（重试用完）：送回出错了和原因", async () => {

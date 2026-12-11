@@ -201,16 +201,51 @@ describe.runIf(linux)("后台命令：起、跑完、停、超时", () => {
 		);
 		expect(found.find((text) => text.includes("echo quick"))).toMatch(/^［后台命令 b\d+ 跑完了，退出码 0，用了 /u);
 	}, 30_000);
+
+	it("输出很长、是多字节的字：最后一段正好 2000 个字，开头没有被截开的半个字", async () => {
+		const { faux, conversation } = await setup();
+		// 一个字母加 3000 个汉字，共 9001 个字节：从末尾往前读时，开头落在一个汉字的中间。
+		const command = "printf a; for i in $(seq 1 3000); do printf 字; done";
+		faux.setResponses([
+			calls(["bash", { command, run_in_background: true }]),
+			fauxAssistantMessage("开始了"),
+			fauxAssistantMessage("知道了"),
+		]);
+		await ask(conversation, "输出很多汉字");
+		const [report] = await waitForReports(conversation);
+		expect(report?.split("最后一段：\n")[1]).toBe("字".repeat(2000));
+	}, 30_000);
+
+	it("输出里大半是终端控制序列、去掉以后不到 2000 个字：开头照样没有被截开的半个字", async () => {
+		const { faux, conversation } = await setup();
+		// 1000 个汉字、1500 个改颜色的序列（各 4 个字节）和一个换行，共 9001 个字节：读到的最后 8004 个字节开头落在
+		// 一个汉字的中间，去掉控制序列以后只剩 667 个字，取最后 2000 个字时开头那半个字不会被切掉。
+		const command =
+			"for i in $(seq 1 1000); do printf 字; done; for i in $(seq 1 1500); do printf '\\033[0m'; done; echo";
+		faux.setResponses([
+			calls(["bash", { command, run_in_background: true }]),
+			fauxAssistantMessage("开始了"),
+			fauxAssistantMessage("知道了"),
+		]);
+		await ask(conversation, "输出汉字和控制序列");
+		const [report] = await waitForReports(conversation);
+		expect(report?.split("最后一段：\n")[1]).toBe("字".repeat(667));
+	}, 30_000);
 });
 
 describe.runIf(linux)("后台命令：上限、清理和 Esc", () => {
 	it("所有对话里同时最多 10 条：第 11 条出错，不排队，出错说明列出正在跑的 10 条", async () => {
 		const { faux, conversation, dir } = await setup();
-		const call = (): [string, { command: string; run_in_background: boolean }] => [
+		// 第一条的命令很长：出错说明里只写前 60 个字，加"…"。
+		const long = `sleep 30 # ${"x".repeat(80)}`;
+		const call = (index: number): [string, { command: string; run_in_background: boolean }] => [
 			"bash",
-			{ command: "sleep 30", run_in_background: true },
+			{ command: index === 0 ? long : "sleep 30", run_in_background: true },
 		];
-		faux.setResponses([calls(...Array.from({ length: 11 }, call)), fauxAssistantMessage("满了")]);
+		faux.setResponses([
+			calls(...Array.from({ length: 11 }, (_, index) => call(index))),
+			fauxAssistantMessage("满了"),
+		]);
 		await ask(conversation, "起 11 条");
 		const all = await results(conversation);
 		expect(all.slice(0, 10).every((item) => !item.isError)).toBe(true);
@@ -221,14 +256,15 @@ describe.runIf(linux)("后台命令：上限、清理和 Esc", () => {
 		expect(lines.some((line) => line.endsWith("后台命令最多同时跑 10 条，现在已经有 10 条："))).toBe(true);
 		const listed = lines.filter((line) => line.startsWith("- b"));
 		expect(listed).toHaveLength(10);
-		for (const line of listed) {
+		listed.forEach((line, index) => {
+			const head = index === 0 ? `sleep 30 # ${"x".repeat(49)}…` : "sleep 30";
 			expect(line).toMatch(
 				new RegExp(
-					`^- (b\\d+)（本对话，跑了 (不到 1 秒|\\d+ 秒)）sleep 30；停止：kill -- -\\$\\(cat ${literal(dir)}/\\1\\.pid\\)$`,
+					`^- (b\\d+)（本对话，跑了 (不到 1 秒|\\d+ 秒)）${literal(head)}；停止：kill -- -\\$\\(cat ${literal(dir)}/\\1\\.pid\\)$`,
 					"u",
 				),
 			);
-		}
+		});
 		expect(last.text).toContain("等其中一条跑完，或者停掉不用的，再起新的。");
 	}, 30_000);
 

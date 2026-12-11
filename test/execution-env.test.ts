@@ -134,7 +134,22 @@ describe("本机的执行环境", () => {
 		expect(env.place).toEqual({ kind: "sandbox" });
 		expect(env.cwd).toBe("/workspace/7");
 		expect(env.id).toBe("tga-sandbox:tga-test-box");
+		expect(env.main).toBeUndefined();
+		// 子对话（B-7）：工作文件夹在主对话的文件夹里，浏览器的会话名按自己的编号。
+		const child = execution.env({ conversationId: conversation(5400), parent: conversation(7) });
+		expect(child.cwd).toBe("/workspace/7/a5400");
+		expect(child.main).toEqual({ conversationId: 7, workspace: "/workspace/7" });
+		expect(child.browserSession).toBe("tga-5400");
 		expect(existsSync(join(dataDir, "workspace"))).toBe(false);
+	});
+
+	it("本机模式的子对话（B-7）：工作文件夹在主对话的文件夹里，带着主对话的工作文件夹，浏览器的会话名按自己的编号", async () => {
+		const { execution, dataDir } = await openTestExecution();
+		const child = execution.env({ conversationId: conversation(5400), parent: conversation(7) });
+		expect(child.cwd).toBe(join(dataDir, "workspace", "7", "a5400"));
+		expect(child.main).toEqual({ conversationId: 7, workspace: join(dataDir, "workspace", "7") });
+		expect(child.browserSession).toBe("tga-5400");
+		expect(execution.env({ conversationId: conversation(7) }).main).toBeUndefined();
 	});
 
 	it("执行命令前先建好工作文件夹", async () => {
