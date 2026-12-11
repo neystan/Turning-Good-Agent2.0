@@ -442,6 +442,104 @@ describe("工具调用的显示", () => {
 		]);
 	});
 
+	it("bash 在后台跑：调用行在工具名后面标后台，结果行写后台命令开始跑了；超时超过 600 秒转后台的看结果的 details", () => {
+		const started = {
+			background: true,
+			id: "b5300",
+			log: "/tmp/tga-bg/b5300.log",
+			timeoutSeconds: 7200,
+		};
+		const output = ["后台命令 b5300 开始跑了，最多跑 2 小时；……\n输出写在 /tmp/tga-bg/b5300.log，随时可以读。"];
+		const shown = (args: CallArgs, details?: unknown) =>
+			textOf(entryView(resultEntry({ name: "bash", output, details }), argsAre(args)), 60);
+		expect(
+			shown({ command: "python train.py --epochs 50", run_in_background: true, timeout: 7200 }, started),
+		).toEqual(["▸ bash 后台  python train.py --epochs 50", "  后台命令 b5300 开始跑了"]);
+		expect(shown({ command: "python train.py", timeout: 7200 }, started)).toEqual([
+			"▸ bash 后台  python train.py",
+			"  后台命令 b5300 开始跑了",
+		]);
+		// 满了出错：调用行照样标后台，下面是输出的最后几行和红色的原因。
+		const failed = resultEntry({
+			name: "bash",
+			isError: true,
+			diagnostics: [{ severity: "error", message: "后台命令最多同时跑 10 条，现在已经有 10 条：" }],
+		});
+		expect(textOf(entryView(failed, argsAre({ command: "sleep 30", run_in_background: true })), 60)).toEqual([
+			"▸ bash 后台  sleep 30",
+			"  （没有输出）",
+			"  出错：后台命令最多同时跑 10 条，现在已经有 10 条：",
+		]);
+		// 正在运行时只看参数。
+		const view = new LiveToolsView();
+		view.update(
+			stateWith({ docs: { "pi.live": { tools: [{ callId: "c1", name: "bash", status: "pending" }] } } }),
+			() => ({
+				command: "make",
+				run_in_background: true,
+			}),
+		);
+		expect(textOf(view)).toEqual(["▸ bash 后台  make", "  等待中"]);
+	});
+
+	it("subagent：调用行写派、发给、停和编号（派的还在执行时先不写编号）；结果行写派出了、发给了、停了", () => {
+		const shown = (args: CallArgs, details?: unknown) =>
+			textOf(entryView(resultEntry({ name: "subagent", output: ["……"], details }), argsAre(args)), 60);
+		const spawn = { action: "spawn", task: "\n 查三家公司的车险报价\n整理成表格" };
+		expect(shown(spawn, { action: "spawn", id: "a5400", conversationId: 5400 })).toEqual([
+			"▸ subagent  派 a5400：查三家公司的车险报价…",
+			"  派出了 a5400",
+		]);
+		expect(shown({ action: "send", id: "5400", message: "再查续保折扣" }, { action: "send", id: "a5400" })).toEqual([
+			"▸ subagent  发给 a5400：再查续保折扣",
+			"  发给了 a5400",
+		]);
+		expect(shown({ action: "stop", id: "a5400" }, { action: "stop", id: "a5400", stopped: true })).toEqual([
+			"▸ subagent  停 a5400",
+			"  停了 a5400",
+		]);
+		expect(shown({ action: "stop", id: "a5400" }, { action: "stop", id: "a5400", stopped: false })).toEqual([
+			"▸ subagent  停 a5400",
+			"  a5400 现在没在做事",
+		]);
+		// 拿不到要用的字段时写完成；参数认不出时调用行只写工具名。
+		expect(shown({ action: "stop", id: "5400" })).toEqual(["▸ subagent  停 a5400", "  完成"]);
+		expect(shown({ action: "wait" })).toEqual(["▸ subagent", "  完成"]);
+		// 出错：调用行只看参数，派的没有编号。
+		const failed = resultEntry({
+			name: "subagent",
+			isError: true,
+			diagnostics: [{ severity: "error", message: "这个对话同时在干活的子 agent 最多 10 个，现在已经有 10 个：" }],
+		});
+		expect(textOf(entryView(failed, argsAre(spawn)), 80)).toEqual([
+			"▸ subagent  派：查三家公司的车险报价…",
+			"  出错：这个对话同时在干活的子 agent 最多 10 个，现在已经有 10 个：",
+		]);
+		// 正在运行：派的还没有编号，发、停照参数写。
+		const view = new LiveToolsView();
+		const calls: Record<string, CallArgs> = { c1: spawn, c2: { action: "send", id: "a5400", message: "追问" } };
+		view.update(
+			stateWith({
+				docs: {
+					"pi.live": {
+						tools: [
+							{ callId: "c1", name: "subagent", status: "running" },
+							{ callId: "c2", name: "subagent", status: "pending" },
+						],
+					},
+				},
+			}),
+			(callId) => calls[callId],
+		);
+		expect(textOf(view)).toEqual([
+			"▸ subagent  派：查三家公司的车险报价…",
+			"  运行中",
+			"",
+			"▸ subagent  发给 a5400：追问",
+			"  等待中",
+		]);
+	});
+
 	it("edit_tga_md 出错和正在运行：和其他工具一样，红色的原因，灰色的运行中，调用行都不写参数", () => {
 		const reason = "第 1 处修改的 oldText 在 TGA.md 里找不到";
 		const failed = entryView(

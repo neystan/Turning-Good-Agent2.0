@@ -317,7 +317,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 填的内容不经过输入框 `Editor`，所以不进它的历史；密钥填完后只显示"已填写"。
   - 后端给的厂商名经过 `safeText()` 再显示。
 - `ui/render.ts`：显示规则，只把数据变成 pi-tui 的组件或文字，不碰终端。
-  - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`，参数由 `callArgument()` 取：各工具按顺序取哪几个参数记在 `CALL_ARGUMENTS`，记成 `null` 的工具不显示参数，`edit_tga_md` 就是这样；`recall` 没有关键词时写"条目 N 前后"；`schedule` 由 `scheduleArgument()` 按动作取：建时是 cron 加内容、列出时是"列出"、取消时是编号）、bash 输出的最后几行（`tailLines()`）、成功时的结果行（`doneLines()`：读、写、编辑写"完成"，网页工具从 `details` 取结果条数、标题、经 Jina、全文文件，`edit_tga_md` 由 `tgaMdChangeLines()` 列出删掉和加上的行，`note`、`recall` 由 `noteLine()`、`recallLine()` 写一行，范围按结果条目所在的对话说"本对话"；`schedule` 由 `scheduleLine()` 写一行，建的下次时间用 `shared/time-parts.ts` 按这台电脑的时区 `LOCAL_TIME_ZONE` 写）或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
+  - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`，参数由 `callArgument()` 取：各工具按顺序取哪几个参数记在 `CALL_ARGUMENTS`，记成 `null` 的工具不显示参数，`edit_tga_md` 就是这样；`recall` 没有关键词时写"条目 N 前后"；`schedule` 由 `scheduleArgument()` 按动作取：建时是 cron 加内容、列出时是"列出"、取消时是编号；`subagent` 由 `subagentArgument()` 按动作取，编号用结果 `details` 里的（`subagentId()`），所以 `callLine()` 也收结果的 `details`；bash 在后台跑时（`inBackground()`：参数里设了 `run_in_background`，或者 `details.background`）工具名后面标"后台"）、bash 输出的最后几行（`tailLines()`；在后台跑的成功时只写"后台命令 bN 开始跑了"）、成功时的结果行（`doneLines()`：读、写、编辑写"完成"，网页工具从 `details` 取结果条数、标题、经 Jina、全文文件，`edit_tga_md` 由 `tgaMdChangeLines()` 列出删掉和加上的行，`note`、`recall` 由 `noteLine()`、`recallLine()` 写一行，范围按结果条目所在的对话说"本对话"；`schedule` 由 `scheduleLine()` 写一行，建的下次时间用 `shared/time-parts.ts` 按这台电脑的时区 `LOCAL_TIME_ZONE` 写；`subagent` 由 `subagentLine()` 写一行）或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
   - `LiveToolsView`：正在运行的调用。可以反复 `update()`。
   - `attachedNotesView()`：用户消息下面附上的笔记，灰色、缩进两格，"附上了 N 条记忆"和每条一行"编号 内容"，按宽度截断（和工具调用一样用 `ToolCallView`）。
   - 每次工具调用是一个 `ToolCallView`，渲染时按宽度截断每行。工具的参数和输出先经过 `safeLines()`：去掉控制序列、制表符换成空格、按行拆开，再把剩下的控制字符换成空格。网页标题、网址、文件名和 TGA.md 的行经过 `oneLine()`，拼成一行。
@@ -551,6 +551,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - `background.test.ts` 经过后端，命令真的在本机模式的执行环境里跑，用进程组，所以只在 Linux 上跑（`describe.runIf`），Windows 上跳过。用真的时钟和短命令（几秒）。文件夹按数据目录分开（`backgroundDir()`），测试结束时删掉。对话正忙：同一轮里先起一条 1 秒的后台命令、再跑一条 4 秒的前台命令，看后台命令的消息并进这一轮。停止：假模型的回答函数从上一个工具结果里取出停止命令，先等 1 秒再执行（工具返回时 `.pid` 可能还没写）。重启：关掉后端再用同一个数据目录启动；"重启前已经跑完"是关掉以后补写 `.exit`；直接结束后端进程用子进程里的后端（`child-server.ts` 的 `bashBackground`），再在测试进程里启动。
   - 子 agent（B-7）：
     - 不碰 Harness 的部分直接测（`subagent-text.test.ts`）：编号、开头的写法、三种送回的消息（含 2 万字的截断、空回答）、子 agent 的说明、没被回答的原因、回答条目的文字。子对话里 bash 的限制在 `background-text.test.ts` 里用带着 `main` 的 `WorkspaceEnv`（只新建对象，不启动守护进程）测。
+    - CLI 上后台 bash 和 `subagent` 的调用行、结果行（含正在运行、出错）用构造好的条目和状态测（`render.test.ts`）。
     - `subagent.test.ts` 经过后端：主对话和子对话共用一个假模型，回答函数（`Router`）按最后一条消息里的指令回答（派、发、停、问、慢、等、错、长……），子对话靠消息内容走到不同的分支；"等:"把回答挂住，直到请求被中止（停下、到点、后端关闭），用来让子 agent 一直在干活。时限和模型请求的重试用假时钟拨；"慢:"让子 agent 先说一句再 sleep 几秒（真的进程），用来测正在执行工具时的停下、插话、到点和重启。重启是关掉后端再用同一个数据目录和时钟启动，新的假模型装上同一个回答函数；跨过截止时间的那条，子 agent 收到"工具被打断"的结果时挂住，等送信任务停下它，结果才确定。子对话里的后台命令只在 Linux 上测。
   - 源码文本：`source-text.test.ts` 按字节检查 `src/` 和 `test/` 的 .ts 文件里没有 U+FEFF 字符本身。它在编辑器和 diff 里看不见，要写成转义；AI 工具的参数里写的转义，有时会被转成字符本身。
   - 改错检查：阶段收尾时，把这个阶段的产品代码一处一处故意改错，看测试能不能发现。改错写成精确替换放在临时脚本里，每处只跑相关的测试，跑完立即恢复原文；先在没改过的代码上跑一遍对照。在 Windows 上，脚本里的路径盘符要大写，小写时 vitest 认不出测试文件，一个测试也不跑，退出码照样是 1，看上去像是"发现了"。

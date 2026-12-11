@@ -3,7 +3,7 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { withoutHeaderLine } from "../src/server/header-line.ts";
-import { assistantText, type RelayInput, unansweredText } from "../src/server/relay.ts";
+import { assistantText, type RelayInput, relayTask, unansweredText } from "../src/server/relay.ts";
 import {
 	ANSWER_LIMIT,
 	previewOf,
@@ -11,6 +11,7 @@ import {
 	subagentLabel,
 	subagentReport,
 } from "../src/server/subagent/text.ts";
+import { createSubagentTool, SUBAGENT_LIMIT } from "../src/server/subagent/tool.ts";
 
 /** 2026-12-12 14:05（上海时间）。 */
 const T = Date.parse("2026-12-12T14:05:00+08:00");
@@ -67,13 +68,37 @@ describe("子 agent 的写法", () => {
 		expect(withoutHeaderLine(text)).toBe("人保最便宜。");
 	});
 
-	it("子 agent 的说明：带编号和 bash 的上限，写明工作文件夹和不能做的事", () => {
+	it("子 agent 的说明：带编号和 bash 的上限，写明工作文件夹、最后的回答要能单独看懂和不能做的事", () => {
 		const text = subagentInstructions("a5400", 10);
 		expect(text).toContain("你是主 agent 派出来做事的子 agent（a5400）");
+		expect(text).toContain("主 agent 只看得到你这一轮最后的回答");
 		expect(text).toContain("主 agent 的工作文件夹是上一级");
 		expect(text).toContain(
 			"你不能记笔记、改 TGA.md、建定时任务、派子 agent 或起后台命令；bash 的命令最多跑 10 分钟。",
 		);
+	});
+
+	it("subagent 的说明：什么时候派、任务怎么写、文件夹、送回的消息、别轮询、时限和上限、参数", () => {
+		const tool = createSubagentTool(relayTask(subagentReport));
+		const { description } = tool;
+		for (const phrase of [
+			"long, multi-step work",
+			"Do simple, quick things yourself",
+			"write the task to stand on its own",
+			"its own folder a<ID>/ inside your working folder",
+			"your files are under ../",
+			"［子 agent a5400 回答了：…］",
+			"tell the user what matters in it",
+			"Do not poll or sleep",
+			"at most 30 minutes by default",
+			`At most ${SUBAGENT_LIMIT} subagents`,
+			"spawn needs task; send needs id and message; stop needs id",
+		]) {
+			expect(description).toContain(phrase);
+		}
+		expect(tool.executionMode).toBe("sequential");
+		expect(tool.replay).toBeUndefined();
+		expect(JSON.stringify(tool.parameters)).toContain('"spawn","send","stop"');
 	});
 });
 

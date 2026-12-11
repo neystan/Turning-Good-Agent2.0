@@ -28,10 +28,10 @@ export const REMOVED_TOOLS: readonly string[] = ["note", "edit_tga_md", "schedul
 /** 分页扫任务记录时每页多少条。 */
 const PAGE_SIZE = 100;
 
-/** subagent 的说明（6.4）。其中的要求只是提示词里的约束，不是防线。全文在第 4 步定稿。 */
+/** subagent 的说明（6.4）。其中的要求只是提示词里的约束，不是防线。B-7 第 4 步定稿。 */
 const SUBAGENT_DESCRIPTION = `Delegate work to a subagent that runs in the background, so this conversation is not tied up. Use it for long, multi-step work, or for research that needs reading many sources (for several directions, spawn several at once). Do simple, quick things yourself: every subagent makes its own model requests and costs more.
 spawn: start a subagent on task. It does not see this conversation, so write the task to stand on its own: the background, what to do, and what to hand back; for long results, ask it to write them to a file. The subagent works in its own folder a<ID>/ inside your working folder, and the files it writes are there. When the task mentions your files, give their paths: its relative paths start from a<ID>/, so your files are under ../.
-Its answer arrives as a user message that starts, right after its timestamp, with a header such as "［子 agent a5400 回答了：…］", followed by its final answer. The backend sends it, not the user. Do not poll or sleep to wait for it: if there is nothing else to do, end your turn.
+Its answer arrives as a user message that starts, right after its timestamp, with a header such as "［子 agent a5400 回答了：…］", followed by its final answer. The backend sends it, not the user, and the user may not read it: tell the user what matters in it, in your own words. Do not poll or sleep to wait for it: if there is nothing else to do, end your turn.
 send: send a follow-up message to a subagent you spawned; it remembers its earlier work, and its answer arrives the same way. stop: stop what a subagent is doing; no message arrives for the work it stopped.
 Each message gets at most ${DEFAULT_TIMEOUT / 60} minutes by default (set timeout, up to ${MAX_SUBAGENT_TIMEOUT} seconds); when the time is up, the subagent is stopped and you get what it said last. At most ${SUBAGENT_LIMIT} subagents of this conversation can be working at a time.
 Arguments: spawn needs task; send needs id and message; stop needs id. IDs look like a5400.`;

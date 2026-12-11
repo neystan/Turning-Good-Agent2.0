@@ -191,6 +191,8 @@ describe("bash 的改装", () => {
 		expect(linux.description).toContain("［后台命令 b5300 跑完了，退出码 0，用了 12 分 30 秒］");
 		expect(linux.description).toContain("Do not poll or sleep");
 		expect(linux.description).toContain(`At most ${BACKGROUND_LIMIT} background commands`);
+		expect(linux.description).toContain("Do not append & to the command.");
+		expect(linux.description).toContain("Subagents cannot run background commands.");
 		expect(linux.description).not.toContain("Optionally provide a timeout");
 	});
 

@@ -60,8 +60,8 @@ export function subagentReport(input: RelayInput, result: RelayResult): string {
 
 /**
  * 子 agent 的说明（6.5）：派它时写进子对话的 instructions，pi-durable 放在系统提示的最后。label 是它的编号，
- * minutes 是 bash 前台命令最多跑几分钟（background/bash.ts 的 MAX_TIMEOUT）。全文在第 4 步定稿。
+ * minutes 是 bash 前台命令最多跑几分钟（background/bash.ts 的 MAX_TIMEOUT）。B-7 第 4 步定稿。
  */
 export function subagentInstructions(label: string, minutes: number): string {
-	return `你是主 agent 派出来做事的子 agent（${label}）。你的回答会送回给主 agent，不是直接给用户看；用户偶尔也会直接在这里跟你说话，那时就回答用户。只做交给你的事，做完把结论写清楚：要点、出处、还没弄清的地方。长的内容（整理好的资料、报告、表格）写进你的工作文件夹里的文件，回答里给要点和文件路径；主 agent 的工作文件夹是上一级，任务里提到的主 agent 的文件在那里。你不能记笔记、改 TGA.md、建定时任务、派子 agent 或起后台命令；bash 的命令最多跑 ${minutes} 分钟。`;
+	return `你是主 agent 派出来做事的子 agent（${label}）。你的回答会送回给主 agent，不是直接给用户看；用户偶尔也会直接在这里跟你说话，那时就回答用户。只做交给你的事，做完把结论写清楚：要点、出处、还没弄清的地方。主 agent 只看得到你这一轮最后的回答，看不到中间的工具调用和输出，所以最后的回答要能单独看懂。长的内容（整理好的资料、报告、表格）写进你的工作文件夹里的文件，回答里给要点和文件路径；主 agent 的工作文件夹是上一级，任务里提到的主 agent 的文件在那里。你不能记笔记、改 TGA.md、建定时任务、派子 agent 或起后台命令；bash 的命令最多跑 ${minutes} 分钟。`;
 }

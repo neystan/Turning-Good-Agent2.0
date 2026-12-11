@@ -147,11 +147,12 @@ const CALL_ARGUMENTS: ReadonlyMap<string, readonly string[] | null> = new Map([
 ]);
 
 /**
- * 调用行上显示的参数（见 CALL_ARGUMENTS）；recall 看前后文时没有 query，写"条目 5123 前后"；schedule 见 scheduleArgument()。
- * 没有时为 undefined。
+ * 调用行上显示的参数（见 CALL_ARGUMENTS）；recall 看前后文时没有 query，写"条目 5123 前后"；schedule 见 scheduleArgument()，
+ * subagent 见 subagentArgument()（要用结果的 details 补上编号）。没有时为 undefined。
  */
-function callArgument(name: string, args: CallArgs | undefined): string | undefined {
+function callArgument(name: string, args: CallArgs | undefined, details: unknown): string | undefined {
 	if (name === "schedule") return scheduleArgument(args);
+	if (name === "subagent") return subagentArgument(args, details);
 	const keys = CALL_ARGUMENTS.get(name);
 	if (keys === null) return undefined;
 	for (const key of keys ?? ["path"]) {
@@ -178,13 +179,52 @@ function scheduleArgument(args: CallArgs | undefined): string | undefined {
 	return typeof content === "string" ? `${pattern} ${content.trim()}` : pattern;
 }
 
+/** 结果的 details 里的字段；不是对象时为空。 */
+function fieldsOf(details: unknown): Record<string, unknown> {
+	return (typeof details === "object" && details !== null ? details : {}) as Record<string, unknown>;
+}
+
+/** 子 agent 的编号：结果里有就用结果的（a5400），否则用参数里的，只写了数字的补上 a。认不出时为 undefined。 */
+function subagentId(args: CallArgs | undefined, details: unknown): string | undefined {
+	const fromResult = fieldsOf(details).id;
+	if (typeof fromResult === "string") return oneLine(fromResult);
+	const given = args?.id;
+	if (typeof given !== "string" || given.trim() === "") return undefined;
+	const id = oneLine(given.trim());
+	return /^\d+$/u.test(id) ? `a${id}` : id;
+}
+
+/**
+ * subagent 调用行上的参数（阶段文档 B-7 的 6.9）：派是"派 a5400：<任务>"，还在执行、拿不到编号时先写"派：<任务>"；
+ * 发是"发给 a5400：<消息>"；停是"停 a5400"。调用行只显示到任务、消息的第一行。参数认不出时为 undefined。
+ */
+function subagentArgument(args: CallArgs | undefined, details: unknown): string | undefined {
+	const action = args?.action;
+	const id = subagentId(args, details);
+	const text = (key: string) => {
+		const value = args?.[key];
+		return typeof value === "string" ? value.trim() : "";
+	};
+	const withText = (head: string, value: string) => (value === "" ? head : `${head}：${value}`);
+	if (action === "spawn") return withText(typeof fieldsOf(details).id === "string" ? `派 ${id}` : "派", text("task"));
+	if (action === "send") return withText(id === undefined ? "发给" : `发给 ${id}`, text("message"));
+	if (action === "stop") return id === undefined ? "停" : `停 ${id}`;
+	return undefined;
+}
+
+/** bash 是不是在后台跑：参数里设了 run_in_background，或者结果的 details 写着 background（超时超过 600 秒转到后台的）。 */
+function inBackground(name: string, args: CallArgs | undefined, details: unknown): boolean {
+	return name === "bash" && (args?.run_in_background === true || fieldsOf(details).background === true);
+}
+
 /**
  * 调用行：▸ 工具名  参数。参数见 callArgument()：bash 的命令、web_search 的查询、web_fetch 的网址、note 的内容、
- * recall 的关键词、schedule 的 cron 和内容，其他工具的 path；只取第一行，后面还有时加"…"。没有参数或不显示参数时只写工具名。
+ * recall 的关键词、schedule 的 cron 和内容、subagent 的动作和编号，其他工具的 path；只取第一行，后面还有时加"…"。
+ * 没有参数或不显示参数时只写工具名。bash 在后台跑时工具名后面标"后台"（B-7 的 6.9）。details 是结果的，还在执行时没有。
  */
-function callLine(name: string, args: CallArgs | undefined): string {
-	const tool = oneLine(name);
-	const value = callArgument(name, args);
+function callLine(name: string, args: CallArgs | undefined, details?: unknown): string {
+	const tool = `${oneLine(name)}${inBackground(name, args, details) ? " 后台" : ""}`;
+	const value = callArgument(name, args, details);
 	if (value === undefined) return `▸ ${tool}`;
 	const [first = "", ...rest] = safeLines(value.trim());
 	return `▸ ${tool}  ${first}${rest.length > 0 ? "…" : ""}`;
@@ -314,15 +354,30 @@ function scheduleLine(fields: Record<string, unknown>): string | undefined {
 }
 
 /**
- * 读、写、编辑、网页工具、edit_tga_md、note、recall 和 schedule 成功时的结果行（阶段文档 A-5 的 7.2、A-6 的第 7 节、
- * B-5 的 6.7、B-6 的 6.7），除了读、写、编辑，内容都取自 details：web_search 写结果条数；web_fetch 写标题，没有标题时写网址，
- * 经 Jina 时注明，截断时第二行写全文文件，没存成时写"全文没能保存"；edit_tga_md 见 tgaMdChangeLines()；note 见 noteLine()，
- * recall 见 recallLine()，schedule 见 scheduleLine()。拿不到要用的字段（edit_tga_md 是两种行都没有）时，和读、写、编辑一样写"完成"。
+ * subagent 成功时的结果行（阶段文档 B-7 的 6.9），取自 details：派是"派出了 a5400"，发是"发给了 a5400"，停是"停了 a5400"，
+ * 它本来就没在做事时是"a5400 现在没在做事"。拿不到要用的字段时为 undefined。
+ */
+function subagentLine(fields: Record<string, unknown>): string | undefined {
+	const { action, id } = fields;
+	if (typeof id !== "string") return undefined;
+	const label = oneLine(id);
+	if (action === "spawn") return `派出了 ${label}`;
+	if (action === "send") return `发给了 ${label}`;
+	if (action === "stop") return fields.stopped === false ? `${label} 现在没在做事` : `停了 ${label}`;
+	return undefined;
+}
+
+/**
+ * 读、写、编辑、网页工具、edit_tga_md、note、recall、schedule 和 subagent 成功时的结果行（阶段文档 A-5 的 7.2、A-6 的第 7 节、
+ * B-5 的 6.7、B-6 的 6.7、B-7 的 6.9），除了读、写、编辑，内容都取自 details：web_search 写结果条数；web_fetch 写标题，
+ * 没有标题时写网址，经 Jina 时注明，截断时第二行写全文文件，没存成时写"全文没能保存"；edit_tga_md 见 tgaMdChangeLines()；
+ * note 见 noteLine()，recall 见 recallLine()，schedule 见 scheduleLine()，subagent 见 subagentLine()。拿不到要用的字段
+ * （edit_tga_md 是两种行都没有）时，和读、写、编辑一样写"完成"。
  * 标题来自网页，和其他来自后端的文字一样去掉控制序列。结果开头的外部内容提示在 output 里，不显示。
  * conversationId 是这条结果所在的对话，note 的范围、recall 看前后文的对话按它说"本对话"。
  */
 function doneLines(name: string, details: unknown, conversationId: number): string[] {
-	const fields = (typeof details === "object" && details !== null ? details : {}) as Record<string, unknown>;
+	const fields = fieldsOf(details);
 	if (name === "edit_tga_md") {
 		const changes = tgaMdChangeLines(fields);
 		if (changes.length > 0) return changes;
@@ -334,7 +389,9 @@ function doneLines(name: string, details: unknown, conversationId: number): stri
 				? recallLine(fields, conversationId)
 				: name === "schedule"
 					? scheduleLine(fields)
-					: undefined;
+					: name === "subagent"
+						? subagentLine(fields)
+						: undefined;
 	if (line !== undefined) return [line];
 	if (name === "web_search" && typeof fields.results === "number") return [`${fields.results} 条结果`];
 	const heading = typeof fields.title === "string" ? fields.title : fields.url;
@@ -348,6 +405,7 @@ function doneLines(name: string, details: unknown, conversationId: number): stri
 
 /**
  * 已完成的调用（pi.tool-result 条目）：调用行，下面是结果。bash 显示输出的最后几行，没有输出时写"（没有输出）"；
+ * 在后台跑的 bash 成功时只写"后台命令 b5300 开始跑了"（B-7 的 6.9），它的输出在日志里，跑完另有一条消息；
  * 其他工具成功时按 doneLines()。出错时再加一行红色的原因：第一条 error 级别的诊断，没有时取输出的最后一行。
  * 有诊断时，内容的最后一项是给模型看的 <harness> 诊断块，不显示。
  */
@@ -355,8 +413,13 @@ function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: Args
 	const diagnostics = (entry.data as { diagnostics?: readonly ToolDiagnostic[] } | undefined)?.diagnostics ?? [];
 	const content = diagnostics.length > 0 ? message.content.slice(0, -1) : message.content;
 	const output = tailLines(content.flatMap((item) => (item.type === "text" ? [item.text ?? ""] : [])).join("\n"));
-	const lines = [callLine(message.toolName, argsOf(message.toolCallId))];
-	if (message.toolName === "bash") {
+	const lines = [callLine(message.toolName, argsOf(message.toolCallId), message.details)];
+	const backgroundId = fieldsOf(message.details).id;
+	if (message.toolName === "bash" && !message.isError && inBackground("bash", undefined, message.details)) {
+		lines.push(
+			resultLine(gray(typeof backgroundId === "string" ? `后台命令 ${oneLine(backgroundId)} 开始跑了` : "完成")),
+		);
+	} else if (message.toolName === "bash") {
 		lines.push(...(output.length > 0 ? output : ["（没有输出）"]).map((line) => resultLine(gray(line))));
 	}
 	if (message.isError) {

@@ -45,10 +45,10 @@ const PI_TIMEOUT_NOTE = "Optionally provide a timeout in seconds.";
 /** 前台超时那一句（两种系统都有）。 */
 const TIMEOUT_NOTE = `Commands time out after ${DEFAULT_TIMEOUT} seconds by default and ${MAX_TIMEOUT} seconds at most; set timeout for commands that need longer.`;
 
-/** Linux 上另加的一段：什么时候在后台跑、怎么拿结果、怎么停、别轮询（6.1）。全文在第 4 步定稿。 */
-const BACKGROUND_NOTE = `For a command that may run longer than ${MAX_TIMEOUT / 60} minutes (training, large downloads, crawls, long builds), set run_in_background to true: the tool returns at once with an ID such as b5300, and the command keeps running in the background, for at most ${BACKGROUND_DEFAULT_TIMEOUT / 60} minutes by default (set timeout, up to ${BACKGROUND_MAX_TIMEOUT} seconds). A timeout above ${MAX_TIMEOUT} without run_in_background also runs in the background. Its output goes to a log file, given in the result, that you can read at any time; to stop it, run the kill command given in the result.
+/** Linux 上另加的一段：什么时候在后台跑、怎么拿结果、怎么停、别轮询、子 agent 不能用（6.1）。B-7 第 4 步定稿。 */
+const BACKGROUND_NOTE = `For a command that may run longer than ${MAX_TIMEOUT / 60} minutes (training, large downloads, crawls, long builds), set run_in_background to true: the tool returns at once with an ID such as b5300, and the command keeps running in the background, for at most ${BACKGROUND_DEFAULT_TIMEOUT / 60} minutes by default (set timeout, up to ${BACKGROUND_MAX_TIMEOUT} seconds). A timeout above ${MAX_TIMEOUT} without run_in_background also runs in the background. Do not append & to the command. Its output goes to a log file, given in the result, that you can read at any time; to stop it, run the kill command given in the result.
 When it ends (finished, timed out, or cut off by a backend restart), you receive a user message that starts, right after its timestamp, with a header such as "［后台命令 b5300 跑完了，退出码 0，用了 12 分 30 秒］", followed by the command and the last part of its output. The backend sends it, not the user. Do not poll or sleep to wait for it: if there is nothing else to do, end your turn. A command cut off by a restart is not rerun and may have partly run: check its log before running it again.
-At most ${BACKGROUND_LIMIT} background commands run at a time, across all conversations.`;
+At most ${BACKGROUND_LIMIT} background commands run at a time, across all conversations. Subagents cannot run background commands.`;
 
 /** 前台的参数：和 pi 的 bash 一样（包括接受多余的参数），只改了 timeout 的说明。 */
 const foregroundParameters = obj(
