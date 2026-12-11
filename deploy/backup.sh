@@ -52,6 +52,7 @@ runuser -u tga -- sqlite3 -cmd '.timeout 10000' "$DATA/tga.db" "VACUUM INTO '$co
 # 2. 第一个包：数据目录里工作文件夹以外的文件。以 tga 身份打包，这些文件都是 tga 自己的。
 #    排除工作文件夹（第 4 步另打一个包），正在用的 tga.db 和它的 -wal、-shm，单实例锁 server.lock 和它的 -journal
 #    （锁是这个 SQLite 文件上的排他事务），笔记的全文索引 memory/index.db 和它的 -journal（派生的，后端启动时重建），
+#    向量模型 models/（约 123 MB，后端启动时重新下载；只排除这个目录，models.json 照常备份），
 #    没写完的临时文件（数据目录顶层、memory/ 和它下面一层），换上第 1 步的副本；包里的顶层是 server/。
 #    改名只改副本自己（S：不改符号链接的目标，数据目录里指向别处的链接保持原样）。
 #    经管道直接加密，磁盘上不留没加密的包。tar 退出码 1 是打包时有文件正好被改动，不算失败。
@@ -64,6 +65,7 @@ runuser -u tga -- tar --create --file=- \
 	--exclude=server/tga.db --exclude=server/tga.db-wal --exclude=server/tga.db-shm \
 	--exclude='server/server.lock*' --exclude='server/*.tmp' \
 	--exclude='server/memory/index.db*' --exclude='server/memory/*.tmp' --exclude='server/memory/*/*.tmp' \
+	--exclude=server/models \
 	--transform='s,^tga\.db$,server/tga.db,S' \
 	--directory="$PARENT" server \
 	--directory="$copy_dir" tga.db |

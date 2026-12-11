@@ -91,7 +91,7 @@
    sudo install -m 644 /opt/tgagent/deploy/tga.service /etc/systemd/system/tga.service
    sudo systemctl daemon-reload
    sudo systemctl enable --now tga
-   sudo journalctl -u tga -n 20   # 看到"已启动"和"执行环境：容器 tga-sandbox"
+   sudo journalctl -u tga -n 20   # 看到"已启动"和"执行环境：容器 tga-sandbox"；向量模型下载、加载好以后还有"向量模型准备好了"（第 5 节）
    ```
 
    服务开机自启。存储出错或进程被强行结束时，5 秒后自动重启；models.json 写坏了也会每 5 秒重启一次，日志里一直是同一条错误，改好就起来。
@@ -177,7 +177,12 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
   - 自己加一条，只写 `- 内容` 一行，算手写的。删掉一条，把它的两行都删掉。
   - 后端每次用到笔记之前，看一眼文件的大小和修改时间，变了就重新读，所以改完马上生效，不用重启（[SPEC.md](../docs/SPEC.md) 3.14）。文件不是合法的 UTF-8 时，后端日志写一行"读不了笔记文件"，这个文件的笔记先不用，往里记笔记会出错，改好就恢复。
   - 手工删掉的笔记，后端发现时也从附上记录（`memory/attached/<对话编号>.jsonl`，每条用户消息附上了哪几条笔记）里清掉，以后不再附上。手工改了内容（没删）的，以前附上的仍是旧的原文。附上记录由后端维护，不用手工改。
-- 全文索引 `memory/index.db` 是从笔记文件和 tga.db 派生的（笔记、以及搜对话用的所有对话的消息），不进备份；删掉它，后端下次启动时重建：笔记马上建好，对话的消息在后台补，补完时日志里有一行 `对话的索引补好了：收进 N 条消息，用了 X 秒`，补完之前搜对话要等。
+- 全文索引 `memory/index.db` 是从笔记文件和 tga.db 派生的（笔记和笔记的向量、以及搜对话用的所有对话的消息），不进备份；删掉它，后端下次启动时重建：笔记马上建好，笔记的向量和对话的消息在后台补，补完时日志里各有一行 `笔记的向量补好了：N 条，用了 X 秒`、`对话的索引补好了：收进 N 条消息，用了 X 秒`，补完之前搜对话要等。
+- 向量模型：自动附上、搜笔记和记一条后列出相似的，按意思找笔记要用它（[SPEC.md](../docs/SPEC.md) 3.14）。文件在 `/home/tga/.tgagent/server/models/multilingual-e5-small/`，两个共约 123 MB。
+  - 后端第一次启动时从 huggingface.co 下载，以后每次启动只校验。下载和加载都在后台，不推迟启动。
+  - 日志：下载了有一行 `下载好了向量模型的文件 …，用了 X 秒`，准备好了有一行 `向量模型准备好了，用了 X 秒`。下载或加载失败是 `向量模型用不了，这次运行照关键词找笔记：<原因>`：这次运行照关键词找笔记，回答照常，下次启动再试。
+  - 模型文件不进备份；删掉 `models/`，下次启动重新下载。
+  - 后端因此多占约 250 MB 内存。
 
 ## 6. 常用检查
 
@@ -186,6 +191,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 | 服务状态 | `systemctl status tga` | `active (running)`，账户是 tga |
 | 日志 | `sudo journalctl -u tga -f` | 不带令牌、密钥和对话内容 |
 | 工具在容器里执行 | `sudo journalctl -u tga \| grep 执行环境： \| tail -3` | 最近一次启动写的是 `执行环境：容器 tga-sandbox`；写着"本机，不隔离"就是服务文件漏了 `--sandbox`。之后有 `执行环境：Error: …` 的行，是容器不可用时 Podman 的报错 |
+| 向量模型 | `sudo journalctl -u tga -o cat \| grep 向量模型 \| tail -3` | 最近一次启动写的是 `向量模型准备好了，用了 X 秒`；写着 `向量模型用不了` 的，后面是原因（第 5 节） |
 | 容器的服务 | `sudo systemctl --user -M tga@ status tga-sandbox` | `active (running)` |
 | 容器的日志 | `sudo journalctl _UID=$(id -u tga) _SYSTEMD_USER_UNIT=tga-sandbox.service -n 20` | 容器什么时候启动、停止 |
 | 容器里开着的浏览器 | `(cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman exec tga-sandbox agent-browser session list)` | 没有对话在用浏览器时是 `No active sessions`；有的话列出会话名，闲置 10 分钟后自己退出 |
@@ -205,7 +211,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 每周一服务器时间 0 点，服务器把数据目录加密后上传到你的 GitHub 私有仓库，每次一个 Release，旧的不删；服务器关机错过了，开机后补跑。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）""备份改为每周一次，旧备份不删"和"备份分成两个包，工作文件夹单独打、有上限"。
 
 - 一次备份是一个 Release，标签是 `backup-<UTC 时间>`，里面两个加密的包：
-  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、笔记（`memory/` 里的文件）和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，全文索引 `memory/index.db`（派生的，后端启动时重建），以及没写完的临时文件。
+  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、笔记（`memory/` 里的文件）和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，全文索引 `memory/index.db`（派生的，后端启动时重建），向量模型 `models/`（后端启动时重新下载），以及没写完的临时文件。
   - `tga-workspace-<UTC 时间>.tar.age`：工作文件夹 workspace/。
 - 分成两个包、先传第一个，是为了工作文件夹的包传不成时不连累 tga.db。工作文件夹的包加密后超过 2000 MiB 就不传（GitHub 要求每个附件小于 2 GiB）：这一次的 Release 里只有第一个包，备份的服务显示失败，日志里写着原因。这时让 agent 清理工作文件夹，或者自己清理（9.4）；不清理的话，工作文件夹就一直不进备份。
 - 不备份容器本身：agent 在容器里装的软件、`/workspace` 以外的文件都不在备份里，重建容器以后要重新装。
