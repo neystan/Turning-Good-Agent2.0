@@ -10,6 +10,8 @@ export type ChildServerOptions = {
 	port?: number;
 	/** 假模型的第一条回答改成用 bash 执行这条命令，之后才是 answers。 */
 	bash?: string;
+	/** bash 那一次设 run_in_background（B-7 的后台命令，只在 Linux 上有）。 */
+	bashBackground?: boolean;
 	/** 依次预设给假模型的回答。 */
 	answers?: string[];
 	/** 假模型的吐字速度（每秒多少 token）；不设时一次吐完。 */

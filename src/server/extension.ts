@@ -1,5 +1,6 @@
-// TGA 自己的扩展 tga：系统提示里的 TGA.md、笔记的说明和运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash，
-// 网页工具，网页工具结果开头的外部内容提示，修改 TGA.md 的工具，记笔记、找记忆的工具，以及定时任务和它的工具。
+// TGA 自己的扩展 tga：系统提示里的 TGA.md、笔记的说明和运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash
+// （bash 在 Linux 上能在后台跑），网页工具，网页工具结果开头的外部内容提示，修改 TGA.md 的工具，记笔记、找记忆的工具，
+// 定时任务和它的工具，以及后台命令的任务。
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	type Cursor,
@@ -14,9 +15,10 @@ import {
 	wrapTool,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { createBashTool, createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
-import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import { timeParts } from "../shared/time-parts.ts";
+import { bashWrap } from "./background/bash.ts";
+import { backgroundTask } from "./background/command.ts";
 import { isCompactionSummary } from "./compaction-summary.ts";
 import { WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
@@ -36,28 +38,6 @@ export type WebTools = {
 	readonly fetch?: WebFetchOptions;
 	readonly log: (line: string) => void;
 };
-
-/** bash 没给超时时按这么多秒执行。 */
-const DEFAULT_BASH_TIMEOUT = 120;
-/** bash 超时的上限（秒）：给了更大的值，按这个执行。 */
-const MAX_BASH_TIMEOUT = 600;
-
-/** pi 的 bash 说明里讲超时的最后一句，换成 BASH_TIMEOUT_NOTE。 */
-const PI_TIMEOUT_NOTE = "Optionally provide a timeout in seconds.";
-const BASH_TIMEOUT_NOTE = `Commands time out after ${DEFAULT_BASH_TIMEOUT} seconds by default and ${MAX_BASH_TIMEOUT} seconds at most; set timeout for commands that need longer.`;
-
-/** 和 pi 的 bash 参数一样（包括接受多余的参数），只改了 timeout 的说明。 */
-const bashParameters = obj(
-	{
-		command: str({ description: "Bash command to execute" }),
-		timeout: opt(
-			num({
-				description: `Timeout in seconds (optional, default ${DEFAULT_BASH_TIMEOUT}, maximum ${MAX_BASH_TIMEOUT})`,
-			}),
-		),
-	},
-	{ open: true },
-);
 
 /** process.platform 对应的系统名；没列出的照原样写。 */
 const SYSTEM_NAMES: Readonly<Record<string, string>> = { win32: "Windows", linux: "Linux", darwin: "macOS" };
@@ -79,11 +59,6 @@ const WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "web_fetch"]);
 export function markExternal(call: { readonly name: string }, result: ToolExecutionResult): ToolExecutionResult {
 	if (!WEB_TOOLS.has(call.name) || result.isError === true) return result;
 	return { ...result, output: [{ type: "text", text: EXTERNAL_CONTENT_NOTICE }, ...(result.output ?? [])] };
-}
-
-/** 模型给的超时换成实际用的：没给时按默认值，超过上限按上限；其他值原样交给 pi 检查。 */
-function bashTimeout(timeout: number | undefined): number {
-	return timeout === undefined ? DEFAULT_BASH_TIMEOUT : Math.min(timeout, MAX_BASH_TIMEOUT);
 }
 
 /**
@@ -180,16 +155,19 @@ function environmentSection(env: ExecutionEnv | undefined, timeZone: string): st
  *   写一条 pi.system，平时不打乱厂商的缓存；
  * - beforeRequest 钩子：先自动附上笔记（memory.attach()，按附上记录原样附上，新消息去找），再给用户消息加上发送时间；
  *   都只用于这一次请求，存储不变。旧消息每次附的笔记和加的标记都一样，前面的内容不变，厂商的缓存用得上；
- * - 用 wrapTool 改装 pi 的 CodingTools：写、编辑、bash 按顺序执行；bash 另外补上默认超时、限制上限，说明跟着改。
- *   wrapTool 只按名字找要改装的工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写），改装的是对话实际用的那个；
- *   读保持 pi 的默认，只有读的一轮照常同时执行；
+ * - 用 wrapTool 改装 pi 的 CodingTools：写、编辑、bash 按顺序执行；bash 另外补上默认超时、限制上限，说明跟着改，
+ *   Linux 上还能在后台跑（background/bash.ts 的 bashWrap()）。wrapTool 只按名字找要改装的工具，第一个参数新建的工具
+ *   只用来提供名字（pi 的示例 29 也这样写），改装的是对话实际用的那个；读保持 pi 的默认，只有读的一轮照常同时执行；
  * - 网页工具 web_search（经 web.exa 调用 Exa）和 web_fetch，以及 afterTool 钩子 markExternal：
  *   网页工具成功的结果开头加上外部内容提示；
  * - 修改 TGA.md 的工具 edit_tga_md（createEditTgaMdTool），记笔记的 note、找记忆的 recall（都经 memory），
  *   以及定时任务的工具 schedule，按这个顺序排在工具清单的最后，所以对已有的对话只是加上新的工具；
  * - 定时任务 tga.schedule（scheduleTask）：schedule 建的后台睡眠任务，到点往建它的对话里送一条用户消息。
- *   abortTask 是 Harness.abortTask()，取消定时任务要用，由 harness.ts 在 Harness 打开以后接上。
- * 系统时区在建扩展时（后端启动时）读一次，片段、时间标记和定时任务都用它，所以改了系统时区要重启后端才生效。
+ *   abortTask 是 Harness.abortTask()，取消定时任务要用，由 harness.ts 在 Harness 打开以后接上；
+ * - 后台命令 tga.bg-command（backgroundTask）：bash 按后台跑时建的任务，跑完往发起它的对话送一条用户消息。
+ *   只有 Linux 上的 bash 会建它（Windows 本机模式不支持，DECISIONS 2026-12-11）；任务定义两种系统都装，
+ *   换到 Windows 上打开 Linux 上建的 tga.db 时，留下的任务照常能结束。
+ * 系统时区在建扩展时（后端启动时）读一次，片段、时间标记、定时任务和后台命令都用它，所以改了系统时区要重启后端才生效。
  */
 export function tgaExtension(
 	dataDir: string,
@@ -199,6 +177,7 @@ export function tgaExtension(
 ): Extension<ToolRegistration> {
 	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	const schedule = scheduleTask(timeZone);
+	const background = backgroundTask(timeZone);
 	return defineExtension<ToolRegistration>({
 		name: "tga",
 		tools: [
@@ -209,7 +188,7 @@ export function tgaExtension(
 			createRecallTool(memory),
 			createScheduleTool(schedule, timeZone, abortTask),
 		],
-		tasks: [schedule],
+		tasks: [schedule, background],
 		sections: [
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
 			section("memory", () => MEMORY_SECTION),
@@ -228,13 +207,7 @@ export function tgaExtension(
 		wraps: [
 			wrapTool(createWriteTool(), sequential),
 			wrapTool(createEditTool(), sequential),
-			wrapTool(createBashTool(), (bash) => ({
-				...sequential(bash),
-				description: bash.description.replace(PI_TIMEOUT_NOTE, BASH_TIMEOUT_NOTE),
-				parameters: bashParameters,
-				execute: (args, api, context) =>
-					bash.execute({ ...args, timeout: bashTimeout(args.timeout) }, api, context),
-			})),
+			bashWrap({ background: process.platform === "linux", task: background }),
 		],
 	});
 }

@@ -3,7 +3,9 @@
 // 重启以后照样到点；停机期间过了点的，pi-durable 在 resume() 以后马上跑一次。
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineTask, type RunningTask, type TaskRuntime } from "@earendil-works/pi-durable";
-import { dueText, lateText, nextRun } from "./cron.ts";
+import { dateTimeText } from "../../shared/time-parts.ts";
+import { HEADER_END, SCHEDULE_HEADER } from "../header-line.ts";
+import { lateText, nextRun } from "./cron.ts";
 
 /** 任务种类，存在任务记录的 kind 里；列出、取消、上限都按它找。 */
 export const SCHEDULE_KIND = "tga.schedule";
@@ -36,10 +38,6 @@ export function scheduleLabel(taskId: number): string {
 	return `s${taskId}`;
 }
 
-/** 到点那条消息开头那行的前缀和结尾（全角方括号）。 */
-const HEADER_START = "［定时任务 s";
-const HEADER_END = "］";
-
 /**
  * 到点送进对话的那条消息（6.4）：第一行是开头"［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］"，一次性的写"只一次"，
  * 晚了不少于 1 分钟时在原定时间后面加"，晚了 2 小时 30 分"，方括号是全角的；第二行起是内容。
@@ -55,19 +53,7 @@ export function deliveryText(
 	const kind = input.recurring ? "周期" : "只一次";
 	const late = lateText(now - due);
 	const lateNote = late === undefined ? "" : `，晚了 ${late}`;
-	return `${HEADER_START}${taskId}，${kind}，原定 ${dueText(due, timeZone)}${lateNote}${HEADER_END}\n${input.content}`;
-}
-
-/**
- * 去掉定时任务送来的消息开头那行（6.6）：第一行以"［定时任务 s"开头、以"］"结尾时去掉它，返回下面的内容；别的文字原样返回。
- * 自动附上找笔记前用它，免得开头那行里的"定时""任务""周期""原定"把不相干的笔记带出来。开发者自己打出同样的开头也会被去掉，
- * 和不区分定时任务送来的消息一致（DECISIONS 2026-12-11）。
- */
-export function withoutScheduleHeader(text: string): string {
-	const newline = text.indexOf("\n");
-	const first = newline === -1 ? text : text.slice(0, newline);
-	if (!first.startsWith(HEADER_START) || !first.endsWith(HEADER_END)) return text;
-	return newline === -1 ? "" : text.slice(newline + 1);
+	return `${SCHEDULE_HEADER}${taskId}，${kind}，原定 ${dateTimeText(due, timeZone)}${lateNote}${HEADER_END}\n${input.content}`;
 }
 
 /**

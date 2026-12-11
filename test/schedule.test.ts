@@ -5,8 +5,9 @@ import { type AssistantMessage, fauxAssistantMessage } from "@earendil-works/pi-
 import type { Conversation, TaskId } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import { minuteText } from "../src/server/memory/notes.ts";
-import { CRON_USAGE, checkCron, dueText, nextRun } from "../src/server/schedule/cron.ts";
+import { CRON_USAGE, checkCron, nextRun } from "../src/server/schedule/cron.ts";
 import type { Server } from "../src/server/serve.ts";
+import { dateTimeText } from "../src/shared/time-parts.ts";
 import { FakeClock } from "./fixtures/fake-clock.ts";
 import {
 	ask,
@@ -28,7 +29,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 /** 按系统时区写的时间，和后端写的一样。 */
-const at = (time: number) => dueText(time, systemZone);
+const at = (time: number) => dateTimeText(time, systemZone);
 /** cron 从 after 往后的前 count 次（按系统时区）。 */
 const runsOf = (cron: string, count: number, after = T0) => checkCron(cron, systemZone, after, count).runs;
 

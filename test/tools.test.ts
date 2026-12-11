@@ -262,7 +262,7 @@ describe("执行顺序", () => {
 });
 
 describe("bash 的超时", () => {
-	it("改装后的 bash：没给超时按 120 秒，超过 600 秒按 600 秒；说明写明默认值和上限", async () => {
+	it("改装后的 bash：没给超时按 120 秒，超过 600 秒按 600 秒（Linux 上转后台，见 background-text.test.ts）；说明写明默认值和上限；只有 Linux 上有 run_in_background", async () => {
 		// 改装工具用不到数据目录、Exa、日志、记忆和取消定时任务的函数，随便给一个；Exa 的连接不搜索就不联网。
 		const wrap = tgaExtension(
 			"data",
@@ -281,13 +281,17 @@ describe("bash 的超时", () => {
 			},
 		};
 		const bash = wrap.wrap(recorder);
-		for (const timeout of [undefined, 30, 600, 900]) {
+		// Linux 上超时超过 600 秒、没设 run_in_background 的按后台跑，要真的建任务，这里只在别的系统上试。
+		const linux = process.platform === "linux";
+		for (const timeout of linux ? [undefined, 30, 600] : [undefined, 30, 600, 900]) {
 			await bash.execute({ command: "true", timeout }, undefined as never, BACKGROUND_CONTEXT);
 		}
-		expect(timeouts).toEqual([120, 30, 600, 600]);
+		expect(timeouts).toEqual(linux ? [120, 30, 600] : [120, 30, 600, 600]);
 		expect(bash.description).toContain("time out after 120 seconds by default and 600 seconds at most");
 		expect(bash.description).not.toContain("Optionally provide a timeout");
 		expect(JSON.stringify(bash.parameters)).toContain("default 120, maximum 600");
+		expect(JSON.stringify(bash.parameters).includes("run_in_background")).toBe(linux);
+		expect(bash.description.includes("run_in_background")).toBe(linux);
 	});
 
 	it("命令超时后被结束，模型得到出错结果", async () => {

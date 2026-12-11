@@ -1,7 +1,6 @@
-// 定时任务的时间（阶段文档 B-6 的 6.2）：检查 5 段 cron，按系统时区算下一次；时间和"晚了多少"的写法。
+// 定时任务的时间（阶段文档 B-6 的 6.2）：检查 5 段 cron，按系统时区算下一次；"晚了多少"的写法。
 // 只用调用方传进来的时刻（Harness 的时钟），不读 Date.now()，测试里换成假时钟也对得上。
 import { Cron } from "croner";
-import { timeParts } from "../../shared/time-parts.ts";
 
 /** cron 写错时给模型的写法说明（6.3）。 */
 export const CRON_USAGE =
@@ -45,12 +44,6 @@ export function checkCron(cron: string, timeZone: string, after: number, count: 
 /** 周期的定时任务送出以后算下一次：after 以后（严格晚于 after）第一个对得上的时刻；以后不会再响时为 undefined。 */
 export function nextRun(pattern: string, timeZone: string, after: number): number | undefined {
 	return parseCron(pattern, timeZone).job.nextRun(new Date(after))?.getTime();
-}
-
-/** 给人看的时间：按给定时区写到分钟，带星期，不带时差，比如 2026-12-12 周六 09:00。 */
-export function dueText(timestamp: number, timeZone: string): string {
-	const { date, weekday, time } = timeParts(timestamp, timeZone);
-	return `${date} ${weekday} ${time}`;
 }
 
 /**

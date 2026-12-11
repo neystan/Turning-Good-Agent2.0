@@ -9,9 +9,10 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { dateTimeText } from "../../shared/time-parts.ts";
 import { minuteText } from "../memory/notes.ts";
 import { latestUserEntry } from "../memory/tools.ts";
-import { checkCron, dueText } from "./cron.ts";
+import { checkCron } from "./cron.ts";
 import {
 	SCHEDULE_KIND,
 	type ScheduleCheckpoint,
@@ -167,7 +168,7 @@ async function create(args: CreateArgs, api: ToolExecutionApi, context: Context,
 	};
 	const taskId = await api.createTask(task, input, { ownership: { kind: "conversation" }, background: true }, context);
 	const id = scheduleLabel(taskId);
-	const at = (time: number) => dueText(time, timeZone);
+	const at = (time: number) => dateTimeText(time, timeZone);
 	const then = later.length === 0 ? "" : `，之后 ${later.map(at).join("、")}`;
 	const lines = [
 		recurring
@@ -190,7 +191,7 @@ async function list(api: ToolExecutionApi, context: Context, timeZone: string) {
 	if (live.length === 0) return { output: text("现在没有定时任务。"), details: { action: "list" as const, count: 0 } };
 	live.sort((a, b) => a.due - b.due || a.id - b.id);
 	const lines = live.map((item) => {
-		const when = item.delivering ? "到点了，正在送出" : `下次 ${dueText(item.due, timeZone)}`;
+		const when = item.delivering ? "到点了，正在送出" : `下次 ${dateTimeText(item.due, timeZone)}`;
 		const created = minuteText(item.createdAt, timeZone);
 		return `- ${scheduleLabel(item.id)}${scheduleMeta(item, api.conversationId)}${when}：${summary(item.content)}（设于 ${created}）`;
 	});

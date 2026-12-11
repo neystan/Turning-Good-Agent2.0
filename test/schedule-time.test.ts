@@ -2,9 +2,11 @@
 // 开头那行，以及自动附上前去掉开头那行。
 // 时区都写明，和运行测试的机器无关。
 import { describe, expect, it } from "vitest";
+import { withoutHeaderLine } from "../src/server/header-line.ts";
 import { userText } from "../src/server/memory/recall.ts";
-import { CRON_USAGE, checkCron, dueText, lateText, nextRun } from "../src/server/schedule/cron.ts";
-import { deliveryText, withoutScheduleHeader } from "../src/server/schedule/task.ts";
+import { CRON_USAGE, checkCron, lateText, nextRun } from "../src/server/schedule/cron.ts";
+import { deliveryText } from "../src/server/schedule/task.ts";
+import { dateTimeText } from "../src/shared/time-parts.ts";
 
 const SHANGHAI = "Asia/Shanghai";
 const BERLIN = "Europe/Berlin";
@@ -119,9 +121,9 @@ describe("夏令时（Europe/Berlin）", () => {
 
 describe("时间的写法", () => {
 	it("写到分钟，带星期，不带时差；按给定时区", () => {
-		expect(dueText(ms("2026-12-12T09:00:00+08:00"), SHANGHAI)).toBe("2026-12-12 周六 09:00");
-		expect(dueText(ms("2026-12-12T09:00:59+08:00"), SHANGHAI)).toBe("2026-12-12 周六 09:00");
-		expect(dueText(ms("2026-12-12T09:00:00+08:00"), BERLIN)).toBe("2026-12-12 周六 02:00");
+		expect(dateTimeText(ms("2026-12-12T09:00:00+08:00"), SHANGHAI)).toBe("2026-12-12 周六 09:00");
+		expect(dateTimeText(ms("2026-12-12T09:00:59+08:00"), SHANGHAI)).toBe("2026-12-12 周六 09:00");
+		expect(dateTimeText(ms("2026-12-12T09:00:00+08:00"), BERLIN)).toBe("2026-12-12 周六 02:00");
 	});
 
 	it("晚了多少：不到 60 秒不写；为零的单位不写，不到 1 分钟的零头舍掉", () => {
@@ -166,15 +168,15 @@ describe("到点那条消息", () => {
 			due,
 			SHANGHAI,
 		);
-		expect(withoutScheduleHeader(text)).toBe("给用户写今天的简报。\n查天气。");
-		expect(withoutScheduleHeader("［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］")).toBe("");
+		expect(withoutHeaderLine(text)).toBe("给用户写今天的简报。\n查天气。");
+		expect(withoutHeaderLine("［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］")).toBe("");
 		for (const other of [
 			"［定时任务 s5200，周期\n给用户写今天的简报。",
 			"定时任务 s5200］\n给用户写今天的简报。",
 			"给用户写今天的简报。\n［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］",
 			"［提醒 s5200］\n给用户写今天的简报。",
 		]) {
-			expect(withoutScheduleHeader(other)).toBe(other);
+			expect(withoutHeaderLine(other)).toBe(other);
 		}
 		// 自动附上取文字的 userText() 用的就是它：文字消息，和内容是列表（带图片）的。
 		expect(userText({ role: "user", content: text, timestamp: 0 })).toBe("给用户写今天的简报。\n查天气。");

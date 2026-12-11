@@ -16,7 +16,17 @@ try {
 	const toolCall =
 		options.bash === undefined
 			? []
-			: [fauxAssistantMessage([fauxToolCall("bash", { command: options.bash })], { stopReason: "toolUse" })];
+			: [
+					fauxAssistantMessage(
+						[
+							fauxToolCall("bash", {
+								command: options.bash,
+								...(options.bashBackground ? { run_in_background: true } : {}),
+							}),
+						],
+						{ stopReason: "toolUse" },
+					),
+				];
 	setup.faux.setResponses([...toolCall, ...(options.answers ?? []).map((text) => fauxAssistantMessage(text))]);
 	// 只取端口，故意不保留返回的对象。测试用 --expose-gc 启动时，先做两轮垃圾回收再报告就绪：
 	// 单实例锁不能依赖调用方是否还引用着 startServer 的返回值。

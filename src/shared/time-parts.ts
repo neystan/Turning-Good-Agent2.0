@@ -1,5 +1,5 @@
-// 给人和模型看的时间：按给定时区拆出日期、星期、时分和时差。后端的时间标记（server/extension.ts）、定时任务（server/schedule/）
-// 和 CLI 的定时任务结果行共用。只用 JavaScript 自带的 Intl，server/ 和 cli/ 都可以引入。
+// 给人和模型看的时间：按给定时区拆出日期、星期、时分和时差。后端的时间标记（server/extension.ts）、定时任务（server/schedule/）、
+// 后台命令（server/background/）和 CLI 的定时任务结果行共用。只用 JavaScript 自带的 Intl，server/ 和 cli/ 都可以引入。
 
 /** Intl 给出的英文星期缩写对应的中文。 */
 const WEEKDAYS: Readonly<Record<string, string>> = {
@@ -61,4 +61,10 @@ export function timeParts(timestamp: number, timeZone: string): TimeParts {
 		time: `${parts.hour}:${parts.minute}`,
 		offset,
 	};
+}
+
+/** 给人看的时间：按给定时区写到分钟，带星期，不带时差，比如 2026-12-12 周六 09:00。 */
+export function dateTimeText(timestamp: number, timeZone: string): string {
+	const { date, weekday, time } = timeParts(timestamp, timeZone);
+	return `${date} ${weekday} ${time}`;
 }
