@@ -1,6 +1,6 @@
 # 阶段 B-7：后台长任务与子 agent
 
-状态：已完成（2026-12-11），已归档。本文只作历史记录，不作为开发依据：当前行为以 [SPEC.md](../../SPEC.md) 为准，代码怎么组织以 [ARCHITECTURE.md](../../ARCHITECTURE.md) 为准，服务器上怎么装、怎么操作以 [deploy/README.md](../../../deploy/README.md) 为准。讨论和决定见 DECISIONS 2026-12-11"后台长任务与子 agent（B-7）"和"子 agent 的工作文件夹放进主对话的文件夹，删掉'先问用户'"，调研见 [research/agent-background-subagents.md](../../research/agent-background-subagents.md)。第 1 步以后开发者让我自主做完第 2–6 步：实施时我定的取舍写在 9.2–9.4、9.6，规格里标着"B-7 实施时定"，等开发者看了再改；服务器上的实测见 9.5，整体审查见 [reviews/2026-12-11-b-7.md](../../reviews/2026-12-11-b-7.md)。
+状态：已完成（2026-12-11），已归档。本文只作历史记录，不作为开发依据：当前行为以 [SPEC.md](../../SPEC.md) 为准，代码怎么组织以 [ARCHITECTURE.md](../../ARCHITECTURE.md) 为准，服务器上怎么装、怎么操作以 [deploy/README.md](../../../deploy/README.md) 为准。讨论和决定见 DECISIONS 2026-12-11"后台长任务与子 agent（B-7）"和"子 agent 的工作文件夹放进主对话的文件夹，删掉'先问用户'"，调研见 [research/agent-background-subagents.md](../../research/agent-background-subagents.md)。第 1 步以后开发者让我自主做完第 2–6 步：实施时我定的取舍写在 9.2–9.4、9.6，开发者 2026-12-11 看过，都同意（审查第 1 条另在子 agent 送回的文字前面加了一行提示，见规格 3.17），规格里"B-7 实施时定"的标记已去掉；服务器上的实测见 9.5，整体审查见 [reviews/2026-12-11-b-7.md](../../reviews/2026-12-11-b-7.md)。
 
 ## 1. 目标
 
