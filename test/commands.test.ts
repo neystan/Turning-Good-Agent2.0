@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { commandAutocomplete, parseCommand } from "../src/cli/commands.ts";
 
 describe("解析斜杠命令", () => {
-	it("/ 前面没有文字、第一个词是 /new、/list、/switch、/model 之一时才是命令", () => {
+	it("/ 前面没有文字、第一个词是 /new、/list、/switch、/model、/usage 之一时才是命令", () => {
 		expect(parseCommand("/new")).toEqual({ kind: "new" });
 		expect(parseCommand("/list")).toEqual({ kind: "list" });
 		expect(parseCommand("/model")).toEqual({ kind: "model" });
+		expect(parseCommand("/usage")).toEqual({ kind: "usage" });
+		expect(parseCommand(" \n/usage  ")).toEqual({ kind: "usage" });
 		// / 前面只有空格或空行也算。
 		expect(parseCommand("  /new")).toEqual({ kind: "new" });
 		expect(parseCommand("\n\n/list")).toEqual({ kind: "list" });
@@ -20,6 +22,8 @@ describe("解析斜杠命令", () => {
 			"/newx",
 			"/models",
 			"/Model",
+			"/usages",
+			"/Usage",
 			"/",
 			"/ new",
 			"你好",
@@ -47,23 +51,24 @@ describe("解析斜杠命令", () => {
 	it("/model add 打开添加框；后面多写了字时给出用法；名叫 add 的厂商照常切换", () => {
 		expect(parseCommand("/model add")).toEqual({ kind: "addProvider" });
 		expect(parseCommand("  /model   add  ")).toEqual({ kind: "addProvider" });
-		const usage = { kind: "usage", usage: "用法：/model [厂商/模型]，或 /model add" };
-		expect(parseCommand("/model add 多余的字")).toEqual(usage);
-		expect(parseCommand("/model ADD")).toEqual(usage);
+		const badArgs = { kind: "badArgs", hint: "用法：/model [厂商/模型]，或 /model add" };
+		expect(parseCommand("/model add 多余的字")).toEqual(badArgs);
+		expect(parseCommand("/model ADD")).toEqual(badArgs);
 		expect(parseCommand("/model add/m1")).toEqual({ kind: "model", model: { provider: "add", modelId: "m1" } });
 	});
 
 	it("命令名对、参数不对：给出用法", () => {
-		const usage = (kind: string) => ({ kind: "usage", usage: expect.stringContaining(`用法：/${kind}`) });
-		expect(parseCommand("/new 帮我写一首诗")).toEqual(usage("new"));
-		expect(parseCommand("/new\n第二行")).toEqual(usage("new"));
-		expect(parseCommand("/list 2")).toEqual(usage("list"));
+		const badArgs = (kind: string) => ({ kind: "badArgs", hint: expect.stringContaining(`用法：/${kind}`) });
+		expect(parseCommand("/new 帮我写一首诗")).toEqual(badArgs("new"));
+		expect(parseCommand("/new\n第二行")).toEqual(badArgs("new"));
+		expect(parseCommand("/list 2")).toEqual(badArgs("list"));
+		expect(parseCommand("/usage 今天")).toEqual(badArgs("usage"));
 		for (const args of ["abc", "0", "-1", "4.5", "# 41", "41 42", "99999999999999999999"]) {
-			expect(parseCommand(`/switch ${args}`), args).toEqual(usage("switch"));
+			expect(parseCommand(`/switch ${args}`), args).toEqual(badArgs("switch"));
 		}
 		// 只写了厂商、缺厂商或模型、中间有空格。
 		for (const args of ["deepseek", "deepseek/", "/deepseek-flash", "deepseek/a b", "deep seek/a", "a/b c/d"]) {
-			expect(parseCommand(`/model ${args}`), args).toEqual(usage("model"));
+			expect(parseCommand(`/model ${args}`), args).toEqual(badArgs("model"));
 		}
 	});
 });
@@ -78,9 +83,10 @@ describe("命令菜单的补全来源", () => {
 	}
 
 	it("只在 / 前面没有文字时给出命令，接着打字按命令名筛选", async () => {
-		expect(await names("/")).toEqual(["new", "list", "switch", "model"]);
+		expect(await names("/")).toEqual(["new", "list", "switch", "model", "usage"]);
 		expect(await names("  /sw")).toEqual(["switch"]);
 		expect(await names("/m")).toEqual(["model"]);
+		expect(await names("/us")).toEqual(["usage"]);
 		expect(await names("看看 /")).toBeNull();
 		expect(await names("你好")).toBeNull();
 	});

@@ -1,5 +1,6 @@
 // CLI 和后端之间的连接与同步，不依赖界面。
-// 负责握手、请求和回应配对、心跳超时、断线重连、按输入顺序发送消息，新建、列出和切换对话，以及列出模型、换模型和添加厂商；
+// 负责握手、请求和回应配对、心跳超时、断线重连、按输入顺序发送消息，新建、列出和切换对话，列出模型、换模型和添加厂商，
+// 以及读取所有对话的用量合计；
 // 用 ConversationTranscript 维护当前对话要显示的内容。
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -144,6 +145,8 @@ export type Connection = {
 	 * 密钥只出现在发出的请求里，不写进状态、提示或任何文件。
 	 */
 	addProvider(entry: NewProvider): Promise<ResultValue["addProvider"] | undefined>;
+	/** 所有对话的用量合计（后端的 Harness.usage()）。没连上或失败时设置 error，返回 undefined。 */
+	usage(): Promise<ResultValue["usage"] | undefined>;
 	/** 断开并停止重连，丢弃待发列表。连接关闭后完成。 */
 	close(): Promise<void>;
 };
@@ -481,10 +484,13 @@ export function openConnection(options: ConnectionOptions): Connection {
 	}
 
 	/**
-	 * 发一个只读的请求（列出对话或模型）：没连上、断线或后端回错时设置 error，返回 undefined；成功时清除 error。
+	 * 发一个只读的请求（列出对话或模型、读取用量）：没连上、断线或后端回错时设置 error，返回 undefined；成功时清除 error。
 	 * what 是提示里的动作，比如"读取对话列表"。
 	 */
-	async function read<T extends "list" | "models">(type: T, what: string): Promise<ResultValue[T] | undefined> {
+	async function read<T extends "list" | "models" | "usage">(
+		type: T,
+		what: string,
+	): Promise<ResultValue[T] | undefined> {
 		if (state.status !== "connected") {
 			notConnected(what);
 			return undefined;
@@ -700,6 +706,9 @@ export function openConnection(options: ConnectionOptions): Connection {
 			}
 			update({ error: undefined });
 			return result.value as ResultValue["addProvider"];
+		},
+		async usage() {
+			return read("usage", "读取用量");
 		},
 		close() {
 			if (!closing) {

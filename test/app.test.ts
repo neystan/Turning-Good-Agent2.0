@@ -12,6 +12,7 @@ import { startFakeExa } from "./fixtures/fake-exa.ts";
 import { startFakeSite, webOptions } from "./fixtures/fake-site.ts";
 import { FakeTerminal } from "./fixtures/fake-terminal.ts";
 import { startFileServer, startTestServer } from "./fixtures/test-server.ts";
+import { usage } from "./fixtures/usage.ts";
 
 /** 测试里用到的按键。 */
 const KEY = {
@@ -96,6 +97,7 @@ function fakeConnection(state: ConnectionState) {
 				created: true,
 			}),
 		),
+		usage: vi.fn(async (): Promise<ResultValue["usage"] | undefined> => ({ models: {}, tools: {} })),
 		close: vi.fn(async () => {}),
 	} satisfies Connection;
 }
@@ -1252,5 +1254,74 @@ describe("添加厂商（/model add）", () => {
 		});
 		expect(screen(terminal, mark)).toContain("添加厂商失败：models.json 有问题，先改好再添加：");
 		expect(await readFile(file.modelsPath, "utf8")).toBe(before);
+	});
+});
+
+describe("用量（/usage）", () => {
+	/** FULL 加上当前对话的用量账本。 */
+	const withUsage: ConnectionState = {
+		...FULL,
+		view: {
+			...(FULL.view as TranscriptView),
+			docs: {
+				...FULL.view?.docs,
+				"pi.usage": { models: { "faux/faux-1": usage(300_000, 35_000, 900_000, 0, 0.137) }, tools: {} },
+			},
+		},
+	};
+
+	it("状态栏接上当前对话的用量；/usage 在输入框的位置打开只读面板：本对话来自视图，合计来自后端", async () => {
+		const { terminal, connection } = open(withUsage);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("faux/faux-1 · 1.2M token · 约 $0.137"));
+		connection.usage.mockResolvedValue({
+			models: { "faux/faux-1": usage(2_380_000, 210_000, 6_120_000, 0, 1.003) },
+			tools: {},
+		});
+		const mark = terminal.output.length;
+		terminal.type("/usage");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("所有对话合计"));
+		const text = screen(terminal, mark);
+		const parts = [
+			"本对话 #1",
+			"输入 1.2M（缓存命中 75%）",
+			"约 $0.137",
+			"所有对话合计",
+			"输入 8.5M（缓存命中 72%）",
+			"约 $1.003",
+			"费用按 pi-ai 内置的价格表估算，和厂商的账单可能对不上。Esc 关闭",
+		].map((part) => text.indexOf(part));
+		expect(parts.every((position) => position >= 0)).toBe(true);
+		expect(parts).toEqual([...parts].sort((a, b) => a - b));
+		expect(connection.usage).toHaveBeenCalledTimes(1);
+	});
+
+	it("面板打开时 Esc 只关面板，不中止回答；关了以后输入框回来；读取失败时不打开", async () => {
+		const { terminal, connection } = open(withUsage);
+		terminal.type("/usage");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("所有对话合计"));
+		terminal.type(KEY.esc);
+		expect(connection.abort).not.toHaveBeenCalled();
+		terminal.type("你好");
+		terminal.type(KEY.enter);
+		expect(connection.send).toHaveBeenCalledWith("你好");
+
+		// 读取失败时原因由连接显示在状态栏，界面不打开面板，Esc 照常中止。
+		connection.usage.mockResolvedValue(undefined);
+		terminal.type("/usage");
+		terminal.type(KEY.enter);
+		await connection.usage.mock.results.at(-1)?.value;
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(1);
+	});
+
+	it("/usage 带参数时提示用法，不读取用量", async () => {
+		const { terminal, connection } = open(EMPTY);
+		terminal.type("/usage 今天");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("用法：/usage（不带参数）"));
+		expect(connection.usage).not.toHaveBeenCalled();
+		expect(connection.send).not.toHaveBeenCalled();
 	});
 });

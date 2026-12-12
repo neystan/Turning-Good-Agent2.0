@@ -57,7 +57,7 @@ src/
 │            background/command.ts  background/bash.ts
 │            subagent/child.ts  subagent/text.ts  subagent/tool.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
-└─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/render.ts
+└─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/info-panel.ts  ui/usage-panel.ts  ui/render.ts
 test/
 ├─ *.test.ts
 └─ fixtures/
@@ -71,7 +71,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `main.ts`：tga 的入口，按子命令分发；`serve` 和 `cli` 的模块按需加载，`tga --help` 不加载后端的依赖。`tga serve` 也是先解析参数、再加载后端（`serve-command.ts`）。第一行是 `#!/usr/bin/env -S node --disable-warning=ExperimentalWarning`，用来关掉 node:sqlite 的实验性警告：`npm link` 生成的包装脚本会带上这个参数，直接用 `node src/main.ts` 运行时不经过这一行。
 - `protocol/messages.ts`：前后端共用的消息格式。
   - 请求用 pi-schema 描述；`parseRequest()` 解析并校验一帧文字，失败时给出"字段位置：原因"。编号字段（`PositiveId`）限在最大安全整数以内：更大的数传给 pi-durable 会抛 RangeError，被当成内部错误。
-  - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入。`ResultValue` 列出各种请求成功时的 `value`：`list` 回应里每个对话的摘要是 `ConversationSummary`，模型写成 `ModelRef`（厂商 ID 和模型 ID），附上的笔记写成 `AttachedNoteSummary`（编号和内容），`attachedNotes` 的回应和 `notes.attached` 推送都用它。
+  - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入。`ResultValue` 列出各种请求成功时的 `value`：`list` 回应里每个对话的摘要是 `ConversationSummary`，模型写成 `ModelRef`（厂商 ID 和模型 ID），附上的笔记写成 `AttachedNoteSummary`（编号和内容），`attachedNotes` 的回应和 `notes.attached` 推送都用它；`usage` 的回应就是 pi-durable 的 `UsageState`。
   - 另外还有错误码 `ErrorCode` 和单条消息的上限 `MAX_MESSAGE_BYTES`。
 
 **后端（server/）**
@@ -143,7 +143,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 每帧交给 `parseRequest()` 和处理函数。
   - 用 `memory.onAttached()` 接附上记录的变化，推送 `notes.attached` 给开着这个对话的 watch 的连接（推送也用 `track()` 登记）；停止接受新连接时取消。
   - 用 `track()` 登记正在进行的工作，关闭时等它们做完，最多 5 秒。WebSocket 连接都关完以后，用 `server.closeAllConnections()` 断开还没发完 HTTP 请求的连接（升级成 WebSocket 的连接不归 HTTP 服务管，不受影响），再等 HTTP 服务关闭：`server.close()` 不断开它们，要等 Node 的请求头超时（默认 60 秒）。
-- `handlers.ts`：`handleRequest()` 处理十二种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
+- `handlers.ts`：`handleRequest()` 处理十三种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
+  - `usage()` 直接回 pi-durable 的 `Harness.usage()`（所有对话的 `pi.usage` 之和），只读。
   - `watch()` 负责推送的顺序。
   - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
   - `listModels()`、`setModel()` 先调模型配置的 `reload()`；`setModel()` 用 `Conversation.configure({ model })` 改对话的模型。
@@ -285,9 +286,9 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `saveCurrentConversation()` 先重新读一次文件，只换掉 `currentConversation`，其他字段用文件里现在的；文件写错或不见了时不写，抛出一句简短的原因。
   - `conversationSaver()` 让写回在一条 Promise 链上排队，一次失败不影响后面的；`idle()` 等排着的都结束。
   - 写入都经 `shared/atomic-write.ts` 的 `writeAtomically()`。
-- `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`models()`、`setModel()`、`resolveProvider()`、`addProvider()`、`close()` 十一个成员。
+- `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`models()`、`setModel()`、`resolveProvider()`、`addProvider()`、`usage()`、`close()` 十二个成员。
   - 状态每次变化都换一个新对象，并调用 `onChange`。状态里有当前对话的编号 `conversationId`。
-  - 读取类的请求（`list()`、`models()`）共用 `read()`：检查是否连着、发请求，失败时设置失败原因，成功时清除。
+  - 读取类的请求（`list()`、`models()`、`usage()`）共用 `read()`：检查是否连着、发请求，失败时设置失败原因，成功时清除。
   - 没连上时的"没有连上后端，无法……"都由 `notConnected()` 写；令牌被拒以后它什么都不写，失败原因一直是被拒的说明。
   - 连不上的原因记在状态的 `connectFailure`，不放进操作失败共用的 `error`。每次发起连接时清空 `attemptFailure`；网络错误（`networkReason()`，先记下的为准）、握手收到 401 和 403 以外的状态、心跳超时时记下；连接关闭时写进 `connectFailure`，这次没记下时沿用上一次的；订阅成功时清除。
   - `send()` 在新建或切换期间、令牌被拒以后返回 false，不收消息。
@@ -299,11 +300,12 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 订阅成功后，当前对话和上次记下的不同（切换过，或回退到了根对话）时，`remember()` 调 `onConversationChange`。连接层不碰配置文件。
   - 不依赖 pi-tui。
 - `commands.ts`：斜杠命令。
-  - `parseCommand()` 把提交的文字解析成命令、"参数不对"（附上用法）或普通消息。
+  - `parseCommand()` 把提交的文字解析成命令、"参数不对"（`badArgs`，附上用法）或普通消息。
   - `commandAutocomplete()` 是命令菜单的补全来源：包一层 pi-tui 的 `CombinedAutocompleteProvider`，只在以 `/` 开头时给出命令名，不给文件路径。
 - `ui/app.ts`：`startApp()` 在 pi-tui 的 `TuiMainScreen` 上搭界面。
   - 一开始调用 pi-tui 的 `setCapabilityOverrides({ hyperlinks: false })`：回答里的 Markdown 链接不用终端的超链接，显示成"文字 (地址)"。
-  - 从上到下依次是：对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表、模型列表时换成 pi-tui 的 `SelectList`，`/model add` 时换成添加框，关掉再换回来。换上去的东西记在 `panel` 里，由 `showPanel()` 换上、`closePanel()` 换下。
+  - 从上到下依次是：对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表、模型列表时换成 pi-tui 的 `SelectList`，`/model add` 时换成添加框，`/usage` 时换成只读面板 `InfoPanel`，关掉再换回来。换上去的东西记在 `panel` 里，由 `showPanel()` 换上、`closePanel()` 换下。
+  - `openUsage()` 经 `Connection.usage()` 读出所有对话的合计，和当前对话的 `pi.usage`（`currentUsage()`）一起交给 `usageLines()` 写成几行，放进只读面板。
   - 回车时用 `parseCommand()` 分发。界面自己的提示（`hint`：命令的用法、models.json 的问题、添加成功等）显示在状态栏的失败原因那一行，盖住连接层的失败原因；下次提交或关掉列表、添加框时清除。
   - `openModelList()` 读出模型列表，选中当前模型；`openAddBox()` 打开添加框，识别地址交给 `Connection.resolveProvider()`（带一个按 Esc 时中止的 signal），填好后先关掉添加框，再由 `addProvider()` 发出请求、显示灰色提示。
   - 条目组件按条目编号缓存，只给新条目建组件；换了对话就清空。用户消息附上了笔记时，组件是消息和 `attachedNotesView()` 叠在一起（`stacked()`）；缓存里记着当时的笔记，状态里这条的笔记换了就重建。
@@ -316,6 +318,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 只管填写和显示；识别地址、提交和取消交给调用方。识别期间再按回车不重复发请求。
   - 填的内容不经过输入框 `Editor`，所以不进它的历史；密钥填完后只显示"已填写"。
   - 后端给的厂商名经过 `safeText()` 再显示。
+- `ui/info-panel.ts`：`InfoPanel` 是只读面板，实现 pi-tui 的 `Component`。显示建它时给的几行字，不刷新；每行按宽度截断，超过 `INFO_ROWS`（15）行时 ↑↓、PageUp、PageDown 翻；最后一行灰色写调用方给的说明、翻页的位置和"Esc 关闭"。Esc 和回车交给调用方关掉。文字由调用方先去掉控制序列。
+- `ui/usage-panel.ts`：`usageLines()` 把当前对话的账本和所有对话的合计写成 `/usage` 面板的各行：两块，每块按模型（和有用量的工具）一行，名字、输入（缓存命中率）、输出、费用四列一起对齐（`visibleWidth()` 补空格）；`USAGE_NOTE` 是面板最后一行说明的前半句。token 和费用的写法用 `render.ts` 的。
 - `ui/render.ts`：显示规则，只把数据变成 pi-tui 的组件或文字，不碰终端。
   - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`，参数由 `callArgument()` 取：各工具按顺序取哪几个参数记在 `CALL_ARGUMENTS`，记成 `null` 的工具不显示参数，`edit_tga_md` 就是这样；`recall` 没有关键词时写"条目 N 前后"；`schedule` 由 `scheduleArgument()` 按动作取：建时是 cron 加内容、列出时是"列出"、取消时是编号；`subagent` 由 `subagentArgument()` 按动作取，编号用结果 `details` 里的（`subagentId()`），所以 `callLine()` 也收结果的 `details`；bash 在后台跑时（`inBackground()`：参数里设了 `run_in_background`，或者 `details.background`）工具名后面标"后台"）、bash 输出的最后几行（`tailLines()`；在后台跑的成功时只写"后台命令 bN 开始跑了"）、成功时的结果行（`doneLines()`：读、写、编辑写"完成"，网页工具从 `details` 取结果条数、标题、经 Jina、全文文件，`edit_tga_md` 由 `tgaMdChangeLines()` 列出删掉和加上的行，`note`、`recall` 由 `noteLine()`、`recallLine()` 写一行，范围按结果条目所在的对话说"本对话"；`schedule` 由 `scheduleLine()` 写一行，建的下次时间用 `shared/time-parts.ts` 按这台电脑的时区 `LOCAL_TIME_ZONE` 写；`subagent` 由 `subagentLine()` 写一行）或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
   - `LiveToolsView`：正在运行的调用。可以反复 `update()`。
@@ -323,7 +327,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 每次工具调用是一个 `ToolCallView`，渲染时按宽度截断每行。工具的参数和输出先经过 `safeLines()`：去掉控制序列、制表符换成空格、按行拆开，再把剩下的控制字符换成空格。网页标题、网址、文件名和 TGA.md 的行经过 `oneLine()`，拼成一行。
   - 其他来自后端的文字（用户消息、回答、标题、模型名、出错原因、提示等）交给组件之前经过 `safeText()`：和 `safeLines()` 一样处理，再按换行拼回去，保留换行。
   - `AnswerView`：回答。可以反复 `update()`，复用已有的 Markdown 组件；工具调用块不显示。
-  - `liveAnswer()`、`statusText()`：正在生成的回答、状态栏。`statusText()` 有界面的提示（`Hint`）时显示提示，红色或灰色；没有时由 `failureText()` 依次取：`error`、没连上时的 `connectFailure`、模型请求的重试、`runFailure`。
+  - `liveAnswer()`、`statusText()`：正在生成的回答、状态栏。`statusText()` 的第一行最后是当前对话的用量（`usageParts()`：`currentUsage()` 取视图里的 `pi.usage`，`usageTotal()` 把模型和工具两部分加起来）；有界面的提示（`Hint`）时显示提示，红色或灰色；没有时由 `failureText()` 依次取：`error`、没连上时的 `connectFailure`、模型请求的重试、`runFailure`，`runFailure` 后面由 `stuckText()` 接上还有几条排着的消息没回答。
+  - 用量的写法：`tokensOf()`（输入、输出、缓存读、缓存写之和）、`tokenText()`（照 pi 的 `formatTokens()`）、`costText()`（"约 $"加三位小数），状态栏和 `usage-panel.ts` 共用。
   - `QueueView`：排队和待发的消息。每条按宽度折行以后最多显示 3 行，多了再加一行"……还有 N 行"（`fold()`）；折行的结果按宽度缓存，消息没变时 `update()` 什么都不做。
   - `conversationItem()`、`ago()`：对话列表的一行、"多久之前"。
   - `modelItem()`、`currentModel()`、`sameModel()`、`problemsText()`：模型列表的一行、当前模型、比较两个模型、models.json 的问题。
@@ -476,6 +481,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `fake-terminal.ts`：实现 pi-tui `Terminal` 接口的假终端，用来测试界面的按键和显示。行数默认 50，测内容高过一屏的情况时调小。
   - `view.ts`：把 `TranscriptView` 展开成完整的视图，再从中取出用户消息、回答等。
   - `memory-server.ts`：笔记和定时任务的测试共用：在临时数据目录上用假模型启动后端（`start()`，可以给向量器和假时钟），发消息，读条目、工具结果和笔记文件。
+  - `usage.ts`：用量账本（`pi.usage`）里的一项，就是 pi-ai 的 `Usage`，分项的费用填 0，只填合计。
   - `fake-clock.ts`：Harness 的假时钟 `FakeClock`（pi-durable 没有现成的）。`now` 返回一个变量；`setTimer` 记下回调和到期时间，挂上时就到期的在事件循环的下一轮调用，其余的等测试拨钟（`advanceTo()`）；只用来释放内存的后台定时器直接拒绝（pi-durable 允许）。`jumpTo()` 不调用回调直接拨钟，模拟停机期间时间过去了。
 - 几种不好测的情况：
   - 心跳：后端的心跳用 vitest 的假定时器，只替换 `setInterval`。CLI 的心跳超时只替换 `setTimeout`、`clearTimeout`，配合一个从不 ping 的简易后端。握手卡住也这样测：简易后端前面加 TCP 代理，丢掉后端发来的数据，101 到不了 CLI。不为测试加配置项。
@@ -553,6 +559,10 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 不碰 Harness 的部分直接测（`subagent-text.test.ts`）：编号、开头的写法、三种送回的消息（含提示行、2 万字的截断、空回答；提示的措辞在测试里写死）、子 agent 的说明、没被回答的原因、回答条目的文字。子对话里 bash 的限制在 `background-text.test.ts` 里用带着 `main` 的 `WorkspaceEnv`（只新建对象，不启动守护进程）测。
     - CLI 上后台 bash 和 `subagent` 的调用行、结果行（含正在运行、出错）用构造好的条目和状态测（`render.test.ts`）。
     - `subagent.test.ts` 经过后端：主对话和子对话共用一个假模型，回答函数（`Router`）按最后一条消息里的指令回答（派、发、停、问、慢、等、错、长……），子对话靠消息内容走到不同的分支；"等:"把回答挂住，直到请求被中止（停下、到点、后端关闭），用来让子 agent 一直在干活。时限和模型请求的重试用假时钟拨；"慢:"让子 agent 先说一句再 sleep 几秒（真的进程），用来测正在执行工具时的停下、插话、到点和重启；"睡:"什么都不说就 sleep，测到点时不拿这条消息以前的回答充当最后说的话。主对话正忙用"派后睡:"：同一步里派一个马上能答完的子 agent、再前台 sleep 4 秒，看回答并进这一轮。重启是关掉后端再用同一个数据目录和时钟启动，新的假模型装上同一个回答函数；跨过截止时间的那条，子 agent 收到"工具被打断"的结果时挂住，等送信任务停下它，结果才确定。子对话里的后台命令只在 Linux 上测。缺参数、超时不对这类出错，用"调用:<JSON>"让假模型照原样调用。上限、去掉的工具在测试里写死，不用产品代码的常量（常量改错了测试也跟着变，测不出来）。容器模式的子对话路径在 `execution-env.test.ts` 里只建执行环境对象测，不起容器。
+  - 用量（B-8）：
+    - 状态栏的用量、出错后排着的提示、token 和费用的写法，用构造好的状态测（`render.test.ts`）；`/usage` 面板的各行（`usage-panel.test.ts`：对齐、排序、价格未知、命中率）和只读面板（`info-panel.test.ts`：截断、翻页、关掉）直接测。
+    - `usage.test.ts` 经过后端：两个对话各回答一次，合计等于两本账加起来，再问一次结果不变。`subagent.test.ts` 里另有一条：子 agent 的用量只在子对话的账本上，合计里两个都有。假模型按提示估算 token 数，费用都是 0。
+    - 界面用假连接测 `/usage` 打开面板、各块的先后、Esc 只关面板、读取失败时不打开（`app.test.ts`）。
   - 源码文本：`source-text.test.ts` 按字节检查 `src/` 和 `test/` 的 .ts 文件里没有 U+FEFF 字符本身。它在编辑器和 diff 里看不见，要写成转义；AI 工具的参数里写的转义，有时会被转成字符本身。
   - 改错检查：阶段收尾时，把这个阶段的产品代码一处一处故意改错，看测试能不能发现。改错写成精确替换放在临时脚本里，每处只跑相关的测试，跑完立即恢复原文；先在没改过的代码上跑一遍对照。在 Windows 上，脚本里的路径盘符要大写，小写时 vitest 认不出测试文件，一个测试也不跑，退出码照样是 1，看上去像是"发现了"。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。

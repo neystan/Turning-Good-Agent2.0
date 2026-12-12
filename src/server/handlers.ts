@@ -1,5 +1,5 @@
 // watch / unwatch / submit / abort / entries / create / list / models / setModel / resolveProvider / addProvider /
-// attachedNotes 十二种请求的处理函数。每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
+// attachedNotes / usage 十三种请求的处理函数。每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -105,6 +105,8 @@ function respond(context: HandlerContext, peer: Peer, request: Exclude<Request, 
 			return addProvider(context.models, request);
 		case "attachedNotes":
 			return attachedNotes(context, request);
+		case "usage":
+			return usage(harness);
 	}
 }
 
@@ -246,6 +248,14 @@ async function create(harness: Harness, request: CreateRequest): Promise<ResultV
 /** 列出所有对话，最近有活动的在前。 */
 async function list(harness: Harness): Promise<ResultValue["list"]> {
 	return { items: await listConversations(harness) };
+}
+
+/**
+ * 所有对话的用量合计（阶段文档 B-8 的 6.2）：pi-durable 把每个对话的 pi.usage 加起来，包括子 agent 的子对话。
+ * 只读，不写任何东西，也不开启 pi-durable 的调度（规范 2.2）。
+ */
+function usage(harness: Harness): Promise<ResultValue["usage"]> {
+	return harness.usage(BACKGROUND_CONTEXT);
 }
 
 /**

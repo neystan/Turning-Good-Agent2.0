@@ -2,7 +2,7 @@
 // CLI 发来的请求用 pi-schema 描述，后端用 parseRequest() 校验；后端发出的回应和推送只用类型描述，
 // 内容是 pi-durable 自己的类型，运行时不依赖 pi-durable。
 import type { Op } from "@earendil-works/chord/delta";
-import type { ConversationView, Cursor, EntryRecord, Page, WatchEnd } from "@earendil-works/pi-durable";
+import type { ConversationView, Cursor, EntryRecord, Page, UsageState, WatchEnd } from "@earendil-works/pi-durable";
 import {
 	arr,
 	compile,
@@ -77,6 +77,9 @@ const AttachedNotesRequest = obj({
 	entryIds: arr(PositiveId, { minItems: 1, maxItems: 200 }),
 });
 
+/** 所有对话的用量合计（阶段文档 B-8 的 6.2）。 */
+const UsageRequest = obj({ type: lit("usage"), id: NonEmpty });
+
 const RequestSchema = union([
 	WatchRequest,
 	UnwatchRequest,
@@ -90,6 +93,7 @@ const RequestSchema = union([
 	ResolveProviderRequest,
 	AddProviderRequest,
 	AttachedNotesRequest,
+	UsageRequest,
 ]);
 const requestValidator = compile(RequestSchema);
 
@@ -123,6 +127,11 @@ export type ResultValue = {
 	addProvider: { provider: string; created: boolean };
 	/** 请求里的条目中附上了笔记的那些，每条附着的笔记；没附上的不列。 */
 	attachedNotes: { items: { entryId: number; notes: AttachedNoteSummary[] }[] };
+	/**
+	 * 所有对话的用量合计，就是 pi-durable 的 Harness.usage()：每个对话的 pi.usage 加起来，包括子 agent 的子对话。
+	 * models 按"厂商/模型"，tools 按工具名，每项是累计的 token 和费用（pi-ai 的 Usage）。
+	 */
+	usage: UsageState;
 };
 
 /** 附在一条用户消息后面的一条笔记：编号和内容（附上那一刻的原文）。 */

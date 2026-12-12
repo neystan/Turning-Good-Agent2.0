@@ -2,7 +2,7 @@
 import { type AutocompleteProvider, CombinedAutocompleteProvider, type SlashCommand } from "@earendil-works/pi-tui";
 import type { ModelRef } from "../protocol/messages.ts";
 
-/** 解析的结果：普通消息、四个命令之一（/model add 单算一种），或者命令名对、参数不对（附上用法）。 */
+/** 解析的结果：普通消息、五个命令之一（/model add 单算一种），或者命令名对、参数不对（badArgs，附上用法）。 */
 export type Command =
 	| { readonly kind: "message" }
 	| { readonly kind: "new" }
@@ -10,27 +10,30 @@ export type Command =
 	| { readonly kind: "switch"; readonly conversationId?: number }
 	| { readonly kind: "model"; readonly model?: ModelRef }
 	| { readonly kind: "addProvider" }
-	| { readonly kind: "usage"; readonly usage: string };
+	| { readonly kind: "usage" }
+	| { readonly kind: "badArgs"; readonly hint: string };
 
-/** 四个命令：名字（不带 /）、参数提示和说明。命令菜单按这个顺序列出。 */
+/** 五个命令：名字（不带 /）、参数提示和说明。命令菜单按这个顺序列出。 */
 const COMMANDS: readonly SlashCommand[] = [
 	{ name: "new", description: "新建对话" },
 	{ name: "list", description: "列出对话，选一个切换过去" },
 	{ name: "switch", argumentHint: "[编号]", description: "切换到这个编号的对话；不带编号时同 /list" },
 	{ name: "model", argumentHint: "[厂商/模型]", description: "切换模型；/model add 添加厂商" },
+	{ name: "usage", description: "看用量：本对话按模型分开的 token 和费用，所有对话的合计" },
 ];
 
 /** 参数不对时给出的用法。 */
-const USAGE: Readonly<Record<"new" | "list" | "switch" | "model", string>> = {
+const USAGE: Readonly<Record<"new" | "list" | "switch" | "model" | "usage", string>> = {
 	new: "用法：/new（不带参数）",
 	list: "用法：/list（不带参数）",
 	switch: "用法：/switch [编号]，例如 /switch 41",
 	model: "用法：/model [厂商/模型]，或 /model add",
+	usage: "用法：/usage（不带参数）",
 };
 
 /**
- * 解析输入框提交的文字。/ 前面没有文字（只有空格或空行）、并且第一个词是 /new、/list、/switch、/model 之一时才是命令；
- * 其他一律当普通消息，包括"/etc 是什么"这种以 / 开头的消息。命令名对、参数不对时给出用法，不当消息发出。
+ * 解析输入框提交的文字。/ 前面没有文字（只有空格或空行）、并且第一个词是 /new、/list、/switch、/model、/usage 之一时
+ * 才是命令；其他一律当普通消息，包括"/etc 是什么"这种以 / 开头的消息。命令名对、参数不对时给出用法，不当消息发出。
  */
 export function parseCommand(text: string): Command {
 	const match = /^\/(\S+)\s*([\s\S]*)$/.exec(text.trim());
@@ -39,7 +42,8 @@ export function parseCommand(text: string): Command {
 	switch (name) {
 		case "new":
 		case "list":
-			return args === "" ? { kind: name } : { kind: "usage", usage: USAGE[name] };
+		case "usage":
+			return args === "" ? { kind: name } : { kind: "badArgs", hint: USAGE[name] };
 		case "switch": {
 			if (args === "") return { kind: "switch" };
 			// 编号写成 41 或 #41 都可以，列表里显示的就是 #41。
@@ -47,14 +51,14 @@ export function parseCommand(text: string): Command {
 			const conversationId = digits === undefined ? Number.NaN : Number(digits);
 			return Number.isSafeInteger(conversationId)
 				? { kind: "switch", conversationId }
-				: { kind: "usage", usage: USAGE.switch };
+				: { kind: "badArgs", hint: USAGE.switch };
 		}
 		case "model": {
 			if (args === "") return { kind: "model" };
 			if (args === "add") return { kind: "addProvider" };
 			// 在第一个 / 处分开：厂商名里没有 /，模型 ID 里可以有，比如 openrouter/anthropic/claude-…。
 			const parts = /^([^\s/]+)\/(\S+)$/.exec(args);
-			if (parts === null) return { kind: "usage", usage: USAGE.model };
+			if (parts === null) return { kind: "badArgs", hint: USAGE.model };
 			const [, provider = "", modelId = ""] = parts;
 			return { kind: "model", model: { provider, modelId } };
 		}

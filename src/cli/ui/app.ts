@@ -1,6 +1,7 @@
 // tga cli 的界面：pi-tui 的主屏模式，保留终端原有的滚动记录。
 // 从上到下依次是对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、输入框
-// （/list 时换成对话列表，/model 时换成模型列表，/model add 时换成添加框）。只通过 Connection 拿数据、发请求。
+// （/list 时换成对话列表，/model 时换成模型列表，/model add 时换成添加框，/usage 时换成只读面板）。
+// 只通过 Connection 拿数据、发请求。
 import type { EntryRecord, TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
 import {
 	type Component,
@@ -20,6 +21,7 @@ import type { AttachedNoteSummary } from "../../protocol/messages.ts";
 import { commandAutocomplete, parseCommand } from "../commands.ts";
 import type { Connection, ConnectionState, NewProvider } from "../connection.ts";
 import { AddProviderBox } from "./add-provider.ts";
+import { InfoPanel } from "./info-panel.ts";
 import {
 	AnswerView,
 	type ArgsLookup,
@@ -27,6 +29,7 @@ import {
 	type CallArgs,
 	conversationItem,
 	currentModel,
+	currentUsage,
 	EDITOR_THEME,
 	entryView,
 	type Hint,
@@ -38,6 +41,7 @@ import {
 	sameModel,
 	statusText,
 } from "./render.ts";
+import { USAGE_NOTE, usageLines } from "./usage-panel.ts";
 
 /** 对话列表和模型列表最多显示几行，多了可以滚动。 */
 const LIST_ROWS = 10;
@@ -120,7 +124,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	const status = new Text("", 0, 0);
 	const editor = new Editor(tui, EDITOR_THEME);
 	editor.setAutocompleteProvider(commandAutocomplete());
-	/** 最下面一块：平时是输入框，/list、/model 时换成列表，/model add 时换成添加框。 */
+	/** 最下面一块：平时是输入框，/list、/model 时换成列表，/model add 时换成添加框，/usage 时换成只读面板。 */
 	const bottom = new Container();
 	bottom.addChild(editor);
 	for (const component of [
@@ -153,7 +157,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	 */
 	const calls = new Map<string, CallArgs>();
 	const argsOf: ArgsLookup = (callId) => calls.get(callId);
-	/** 最下面一块里换掉输入框的东西：对话列表、模型列表或添加框；没打开时为 undefined。 */
+	/** 最下面一块里换掉输入框的东西：对话列表、模型列表、添加框或只读面板；没打开时为 undefined。 */
 	let panel: Component | undefined;
 	/**
 	 * 界面自己的提示（比如命令的用法、models.json 的问题、添加成功），显示在状态栏的失败原因那一行，
@@ -288,6 +292,18 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		showPanel(box);
 	}
 
+	/**
+	 * /usage（阶段文档 B-8 的 6.2）：读出所有对话的用量合计，和当前对话的账本一起写成几行，在输入框的位置用只读面板显示。
+	 * 读取失败时原因由连接显示在状态栏。显示的是打开那一刻的用量，打开期间不刷新。
+	 */
+	async function openUsage(): Promise<void> {
+		const total = await connection.usage();
+		if (total === undefined || panel !== undefined) return;
+		const state = connection.state;
+		const lines = usageLines(state.conversationId, currentUsage(state), total);
+		showPanel(new InfoPanel(lines, { note: USAGE_NOTE, close: closePanel }));
+	}
+
 	/** 发出添加请求：成功时用灰色提示添加或更新了哪个厂商；失败时原因由连接显示在状态栏。不自动换模型。 */
 	async function addProvider(entry: NewProvider): Promise<void> {
 		const result = await connection.addProvider(entry);
@@ -329,7 +345,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		tui.requestRender();
 	}
 
-	/** 关掉列表或添加框，换回输入框；打开期间状态栏上的提示（比如 models.json 的问题）一起清除。 */
+	/** 关掉列表、添加框或只读面板，换回输入框；打开期间状态栏上的提示（比如 models.json 的问题）一起清除。 */
 	function closePanel(): void {
 		panel = undefined;
 		hint = undefined;
@@ -340,8 +356,8 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	}
 
 	const quit = Promise.withResolvers<void>();
-	// 按键先经过这里，再交给输入框、列表或添加框：Ctrl+C 退出，Esc 中止。
-	// 列表、添加框或命令菜单打开时，Esc 交给它们，只关掉它们，不中止回答。
+	// 按键先经过这里，再交给输入框、列表、添加框或只读面板：Ctrl+C 退出，Esc 中止。
+	// 列表、添加框、只读面板或命令菜单打开时，Esc 交给它们，只关掉它们，不中止回答。
 	// 支持 Kitty 键盘协议的终端还会报告按键松开；pi-tui 只替输入框滤掉它，这里要自己跳过，免得一次按键算两次。
 	tui.addInputListener((data) => {
 		if (isKeyRelease(data)) return undefined;
@@ -367,8 +383,8 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 				// 没有发出（比如消息太长，原因显示在状态栏）：放回输入框。
 				else restore(text);
 				break;
-			case "usage":
-				hint = { text: command.usage, tone: "error" };
+			case "badArgs":
+				hint = { text: command.hint, tone: "error" };
 				restore(text);
 				break;
 			case "new":
@@ -393,6 +409,10 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 				// 命令本身进历史；添加框里填的内容不进。
 				editor.addToHistory(text);
 				openAddBox();
+				break;
+			case "usage":
+				editor.addToHistory(text);
+				void openUsage();
 				break;
 		}
 		if (hint !== previousHint) update(connection.state);

@@ -11,7 +11,7 @@ import {
 	type Message,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { type Conversation, type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
+import { type Conversation, type ConversationId, LiveDoc, type UsageState } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import { listConversations } from "../src/server/conversations.ts";
 import { SUBAGENT_NOTICE } from "../src/server/header-line.ts";
@@ -620,6 +620,38 @@ describe("子 agent：/list、搜对话、网关", () => {
 		);
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		expect(await reports(main)).toHaveLength(1);
+		await client.close();
+	}, 30_000);
+
+	it("用量：子 agent 的记在子对话自己的账本上，主对话的不含它；usage 请求的合计里两个都有", async () => {
+		const { server, main } = await setup();
+		await ask(main, "派:问:用量");
+		const { childId } = await lastResult(main);
+		await waitForReports(main);
+		await waitForAnswer(main, "收到子 agent 的消息");
+
+		const client = await connect(server.port, server.token);
+		/** 经网关看一个对话，读出它的账本里 faux/faux-1 那一项。 */
+		const own = async (conversationId: number) => {
+			const watched = await client.request({ type: "watch", conversationId });
+			expect(watched.ok).toBe(true);
+			const view = await client.waitFor(() => client.views.get(conversationId));
+			const item = (view.docs["pi.usage"] as UsageState).models["faux/faux-1"];
+			if (item === undefined) throw new Error(`对话 ${conversationId} 的账本里没有 faux/faux-1`);
+			return item;
+		};
+		const ofMain = await own(main.id);
+		const ofChild = await own(childId);
+		expect(ofChild.output).toBeGreaterThan(0);
+		const result = await client.request({ type: "usage" });
+		if (!result.ok) throw new Error(result.error.message);
+		// 根对话没有消息，合计就是主对话加子对话：主对话自己的账本不含子 agent 的。
+		expect((result.value as UsageState).models["faux/faux-1"]).toMatchObject({
+			input: ofMain.input + ofChild.input,
+			output: ofMain.output + ofChild.output,
+			cacheRead: ofMain.cacheRead + ofChild.cacheRead,
+			cacheWrite: ofMain.cacheWrite + ofChild.cacheWrite,
+		});
 		await client.close();
 	}, 30_000);
 

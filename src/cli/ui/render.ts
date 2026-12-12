@@ -7,6 +7,7 @@ import type {
 	LiveState,
 	RunFailure,
 	ToolDiagnostic,
+	UsageState,
 } from "@earendil-works/pi-durable";
 import {
 	type Component,
@@ -631,7 +632,7 @@ const STATUS_TEXT: Readonly<Record<ConnectionStatus, string>> = {
 };
 
 /**
- * 状态栏：连接状态、当前对话编号、忙闲、排队数、当前模型；有失败原因时另起一行用红色显示。
+ * 状态栏：连接状态、当前对话编号、忙闲、排队数、当前模型、当前对话的用量；有失败原因时另起一行用红色显示。
  * 有界面自己的提示（hint）时，那一行显示提示。
  */
 export function statusText(state: ConnectionState, hint?: Hint): string {
@@ -642,6 +643,7 @@ export function statusText(state: ConnectionState, hint?: Hint): string {
 		if (queued > 0) parts.push(`排队 ${queued}`);
 		const model = currentModel(state);
 		if (model !== undefined) parts.push(modelName(model));
+		parts.push(...usageParts(currentUsage(state)));
 	}
 	const status = gray(parts.join(" · "));
 	// 提示和失败原因里可能有后端给的文字（厂商名、models.json 的问题、出错说明），先去掉控制序列。
@@ -747,5 +749,73 @@ function failureText(state: ConnectionState): string | undefined {
 	const failure = live?.runFailure;
 	if (failure === undefined || failure.reason === "aborted") return undefined;
 	const reason = RUN_FAILURE_TEXT[failure.reason];
-	return failure.detail === undefined ? reason : `${reason}：${failure.detail}`;
+	const text = failure.detail === undefined ? reason : `${reason}：${failure.detail}`;
+	return `${text}${stuckText(state, live)}`;
+}
+
+/**
+ * 回答出错结束、后面还排着用户消息时，接在出错原因后面的提示（阶段文档 B-8 的 6.5，全仓审阅第 16 项）：
+ * pi-durable 默认把它们留在收件箱（afterFailedRun 是 keep），不会自己往下走。只算用户消息，和排队数一样。
+ * 新的一轮开始时 runFailure 就被清掉了；对话还在回答时也不接，多一层保险。
+ */
+function stuckText(state: ConnectionState, live: LiveState | undefined): string {
+	const queued = queuedInputs(state).length;
+	if (queued === 0 || live?.run !== undefined) return "";
+	return `；还有 ${queued} 条排着的消息没回答，发一条新消息会接着回答它们，按 Esc 撤回`;
+}
+
+/** 用量账本里的一项：pi-ai 的 Usage（累计的 token 数和费用）。 */
+export type UsageCounts = UsageState["models"][string];
+
+/** 当前对话的用量账本（pi.usage）；还没有视图时为 undefined。 */
+export function currentUsage(state: ConnectionState): UsageState | undefined {
+	return docOf<UsageState>(state, "pi.usage");
+}
+
+/** 一项用量的 token 数：输入、输出、缓存读、缓存写四项之和，和 pi 命令行客户端的底栏一样，不用厂商报的总数。 */
+export function tokensOf(usage: UsageCounts): number {
+	return usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+}
+
+/** 一本用量账本里所有项（各个模型和工具）加起来的 token 数和费用；没有账本时都是 0。 */
+export function usageTotal(usage: UsageState | undefined): { tokens: number; cost: number } {
+	let tokens = 0;
+	let cost = 0;
+	for (const bucket of [usage?.models ?? {}, usage?.tools ?? {}]) {
+		for (const item of Object.values(bucket)) {
+			tokens += tokensOf(item);
+			cost += item.cost.total;
+		}
+	}
+	return { tokens, cost };
+}
+
+/**
+ * token 数的写法，照 pi 命令行客户端的 formatTokens()：不到 1000 写原数，不到 1 万写一位小数的 k（1.2k），
+ * 不到 100 万写整数的 k（123k），不到 1000 万写一位小数的 M（1.2M），再往上写整数的 M。
+ * 四舍五入会进到下一档的（9,960 写成 10.0k、999,600 写成 1000k）直接用下一档。
+ */
+export function tokenText(count: number): string {
+	if (count < 1000) return String(count);
+	if (count < 9950) return `${(count / 1000).toFixed(1)}k`;
+	if (count < 999_500) return `${Math.round(count / 1000)}k`;
+	if (count < 9_950_000) return `${(count / 1_000_000).toFixed(1)}M`;
+	return `${Math.round(count / 1_000_000)}M`;
+}
+
+/** 估算的费用："约 $0.137"。写三位小数，和 pi 的底栏一样：DeepSeek 很便宜，两位小数常常只剩 0.00。 */
+export function costText(cost: number): string {
+	return `约 $${cost.toFixed(3)}`;
+}
+
+/**
+ * 状态栏里当前对话的用量（阶段文档 B-8 的 6.1）：token 数和估算的费用，各占一段。
+ * 费用为 0（价格表里没有价格的模型）时只写 token 数；还没有用量（新对话）时什么都不写。
+ */
+function usageParts(usage: UsageState | undefined): string[] {
+	const { tokens, cost } = usageTotal(usage);
+	if (tokens === 0 && cost === 0) return [];
+	const parts = [`${tokenText(tokens)} token`];
+	if (cost > 0) parts.push(costText(cost));
+	return parts;
 }

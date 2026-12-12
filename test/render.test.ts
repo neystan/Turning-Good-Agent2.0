@@ -8,6 +8,7 @@ import {
 	attachedNotesView,
 	type CallArgs,
 	conversationItem,
+	costText,
 	currentModel,
 	entryView,
 	LiveToolsView,
@@ -16,8 +17,10 @@ import {
 	problemsText,
 	QueueView,
 	statusText,
+	tokenText,
 } from "../src/cli/ui/render.ts";
 import { timeParts } from "../src/shared/time-parts.ts";
+import { usage } from "./fixtures/usage.ts";
 
 /** 组件按 width 渲染后的文字：去掉颜色等控制序列和行尾空格。同时检查每行都不超过宽度。 */
 function textOf(component: Component, width = 40): string[] {
@@ -764,6 +767,40 @@ describe("状态栏", () => {
 		]);
 	});
 
+	it("当前对话的用量接在模型后面：token 数和估算的费用；费用为 0 时只写 token，还没有用量时不写", () => {
+		const agent = { model: { provider: "deepseek", modelId: "deepseek-flash" } };
+		const line = (ledger: unknown) =>
+			plain(statusText(stateWith({ docs: { "pi.live": {}, "pi.agent": agent, "pi.usage": ledger } })));
+		// 模型和工具两部分都算：300k + 35k + 900k + 1k 个 token，费用 0.137 + 0.0004。
+		const priced = {
+			models: { "deepseek/deepseek-flash": usage(300_000, 35_000, 900_000, 0, 0.137) },
+			tools: { web_fetch: usage(1000, 0, 0, 0, 0.0004) },
+		};
+		expect(line(priced)).toEqual(["已连接 · #1 · 空闲 · deepseek/deepseek-flash · 1.2M token · 约 $0.137"]);
+		// 自定义厂商的模型费用记为 0：只写 token。
+		const unpriced = { models: { "my-proxy/model-a": usage(1200, 300, 0, 0, 0) }, tools: {} };
+		expect(line(unpriced)).toEqual(["已连接 · #1 · 空闲 · deepseek/deepseek-flash · 1.5k token"]);
+		expect(line({ models: {}, tools: {} })).toEqual(["已连接 · #1 · 空闲 · deepseek/deepseek-flash"]);
+	});
+
+	it("回答出错结束、后面还排着用户消息时，出错原因后面接一句提示；直接写入的不算，自己中止的、正在回答的不接", () => {
+		const runFailure = { taskId: 1, inputs: [1], reason: "model_error", detail: "429 Too Many Requests" };
+		const steer = { id: 2, mode: "steer", content: "第二条" };
+		const followUp = { id: 3, mode: "followUp", content: "［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］" };
+		const write = { id: 4, mode: "write", entry: {} };
+		const lines = (live: unknown, items: unknown[]) =>
+			plain(statusText(stateWith({ docs: { "pi.live": live, "pi.inbox": { items } } }))).slice(1);
+
+		expect(lines({ runFailure }, [steer, followUp, write])).toEqual([
+			"模型出错：429 Too Many Requests；还有 2 条排着的消息没回答，发一条新消息会接着回答它们，按 Esc 撤回",
+		]);
+		expect(lines({ runFailure }, [write])).toEqual(["模型出错：429 Too Many Requests"]);
+		expect(lines({ runFailure }, [])).toEqual(["模型出错：429 Too Many Requests"]);
+		expect(lines({ runFailure: { ...runFailure, reason: "aborted" } }, [steer])).toEqual([]);
+		const running = { run: { taskId: 5, inputs: [5], turns: 0 }, runFailure };
+		expect(lines(running, [steer])).toEqual(["模型出错：429 Too Many Requests"]);
+	});
+
 	it("界面自己的提示占用失败原因那一行，盖住失败原因：error 是红色，notice 是灰色", () => {
 		const failed = stateWith({ error: "发送失败：后端内部错误" });
 		const usage = statusText(failed, { text: "用法：/new（不带参数）", tone: "error" });
@@ -771,6 +808,35 @@ describe("状态栏", () => {
 		expect(usage.split("\n")[1]).toBe("\x1b[38;5;1m用法：/new（不带参数）\x1b[39m");
 		const notice = statusText(failed, { text: "已添加厂商 deepseek，用 /model 切换", tone: "notice" });
 		expect(notice.split("\n")[1]).toBe("\x1b[38;5;8m已添加厂商 deepseek，用 /model 切换\x1b[39m");
+	});
+});
+
+describe("用量的写法", () => {
+	it("token 数照 pi 的写法：原数、一位小数的 k、整数的 k、一位小数的 M、整数的 M；四舍五入进位的用下一档", () => {
+		const counts = [
+			0, 999, 1000, 1234, 9949, 9950, 12_345, 999_499, 999_500, 1_234_567, 9_949_999, 9_950_000, 12_345_678,
+		];
+		expect(counts.map(tokenText)).toEqual([
+			"0",
+			"999",
+			"1.0k",
+			"1.2k",
+			"9.9k",
+			"10k",
+			"12k",
+			"999k",
+			"1.0M",
+			"1.2M",
+			"9.9M",
+			"10M",
+			"12M",
+		]);
+	});
+
+	it('费用写三位小数，前面写"约 $"', () => {
+		expect(costText(0.1374)).toBe("约 $0.137");
+		expect(costText(0.0004)).toBe("约 $0.000");
+		expect(costText(12)).toBe("约 $12.000");
 	});
 });
 
