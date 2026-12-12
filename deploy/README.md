@@ -154,7 +154,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 
    第一次同样会建好文件、提示没有 token。`server` 保持默认的 `ws://127.0.0.1:7420`，`token` 填本机 `~/.tgagent/server/token` 的内容。两份配置各自记着当前对话，可以同时开两个 CLI。本机的后端不带 `--sandbox`，工具直接在你的电脑上执行，不隔离。
 
-## 5. 查看和修改 TGA.md、笔记、models.json
+## 5. 查看和修改 TGA.md、笔记、skill、models.json
 
 - 可以直接问 TGA：让它把 TGA.md 的内容告诉你，或者让它改（`edit_tga_md`）；笔记也一样，让它搜（`recall`），记、改、删（`note`）。
 - 也可以在服务器上改。`sudoedit` 先把文件复制一份给你编辑，保存时以 tga 的身份写回去，归属和权限不变：
@@ -183,6 +183,27 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
   - 日志：下载了有一行 `下载好了向量模型的文件 …，用了 X 秒`，准备好了有一行 `向量模型准备好了，用了 X 秒`。下载或加载失败是 `向量模型用不了，这次运行照关键词找笔记：<原因>`：这次运行照关键词找笔记，回答照常，下次启动再试。
   - 模型文件不进备份；删掉 `models/`，下次启动重新下载。
   - 后端因此多占约 230 MB 内存（部署时实测 226 MB）；记过很长的笔记以后，推理库多留一些内存，最多约 285 MB。
+- skill：在 `/home/tga/.tgagent/server/workspace/skills/` 里，每个文件夹一个，里面的 SKILL.md 开头写着名字和说明（[SPEC.md](../docs/SPEC.md) 3.18）。容器里看到的 `/workspace/skills/` 就是这个文件夹。
+  - 有哪些：`sudo ls /home/tga/.tgagent/server/workspace/skills`。没加载上的，日志里有一行 `skill 文件夹 <文件夹> 没能加载：<原因>`（`sudo journalctl -u tga -o cat | grep 'skill 文件夹' | tail`）；TGA 的系统提示末尾也列着，可以直接让它修。
+  - 最省事的是让 TGA 装、写、改、删：你要求时它才做，做了会告诉你。
+  - 自己放一个：文件要归 tga，容器里的 TGA 才改得了、删得掉（容器里的 root 就是服务器上的 tga）。文件夹和 SKILL.md 不能是符号链接，是链接的不加载。先在你的电脑上把文件夹传到服务器：
+
+    ```powershell
+    scp -r my-skill tga:
+    ```
+
+    再在服务器上搬进去、改归属（第一条在还没有 skill 文件夹时建一个）：
+
+    ```bash
+    sudo install -d -o tga -g tga -m 700 /home/tga/.tgagent/server/workspace/skills
+    sudo cp -r ~/my-skill /home/tga/.tgagent/server/workspace/skills/
+    sudo chown -R tga:tga /home/tga/.tgagent/server/workspace/skills/my-skill
+    rm -r ~/my-skill
+    ```
+
+  - 自己改、删：`sudoedit -u tga /home/tga/.tgagent/server/workspace/skills/<文件夹>/SKILL.md`；`sudo rm -r /home/tga/.tgagent/server/workspace/skills/<文件夹>`。
+  - 放进去、改了、删了，各对话的下一次请求就用新的目录，不用重启。
+  - skill 的脚本要的软件，TGA 用到时自己在容器里装；重建容器以后没了，再用到时再装。常用的加进 `deploy/sandbox/Containerfile`（9.3）。
 
 ## 6. 常用检查
 
@@ -212,7 +233,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 
 - 一次备份是一个 Release，标签是 `backup-<UTC 时间>`，里面两个加密的包：
   - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、笔记（`memory/` 里的文件）和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，全文索引 `memory/index.db`（派生的，后端启动时重建），向量模型 `models/`（后端启动时重新下载），以及没写完的临时文件。
-  - `tga-workspace-<UTC 时间>.tar.age`：工作文件夹 workspace/。
+  - `tga-workspace-<UTC 时间>.tar.age`：workspace/，各对话的工作文件夹和 skill。
 - 分成两个包、先传第一个，是为了工作文件夹的包传不成时不连累 tga.db。工作文件夹的包加密后超过 2000 MiB 就不传（GitHub 要求每个附件小于 2 GiB）：这一次的 Release 里只有第一个包，备份的服务显示失败，日志里写着原因。这时让 agent 清理工作文件夹，或者自己清理（9.4）；不清理的话，工作文件夹就一直不进备份。
 - 不备份容器本身：agent 在容器里装的软件、`/workspace` 以外的文件都不在备份里，重建容器以后要重新装。
 - 怎么做：`deploy/backup.sh` 以 tga 身份生成 tga.db 的副本、打第一个包；以 root 打工作文件夹的包，因为里面可能有 tga 读不了的文件（比如 agent 解压出来的、归容器里别的用户的）。两个包都经管道用 age 加密（服务器上只有公钥），再用 gh 传到同一个 Release 里。
@@ -358,7 +379,7 @@ tar -xf tga-workspace.tar
   - 用不了 sudo（`tga.service` 的加固选项连带的）。你自己照 9.2 进去时没有这个限制。
   - 进不了 `/workspace`：它归 root、权限 0700。agent 要让这个用户用，得自己放开权限；放开以后，服务器上别的账户还是进不去（9.1 第 3 步）。
 - 容器里的 root 对应服务器上的 tga 账户，不是服务器的 root（rootless Podman）。
-- 各个对话的工作文件夹挂在容器的 `/workspace`，是唯一挂进去的可写目录。
+- 各个对话的工作文件夹和 skill（`skills/`）挂在容器的 `/workspace`，是唯一挂进去的可写目录。
 - 容器和工作文件夹都放在一个 20 GiB 的磁盘映像上，写满了也不影响系统盘和后端。
 - 内存、CPU、进程数有上限；连不到内网、云厂商的元数据服务和服务器本机，其余的外网照常。
 - 装好了浏览器：agent 经 bash 用 agent-browser 操作一个没有界面的 Chrome，每个对话一个，不登录网站，闲置 10 分钟自己退出（[SPEC.md](../docs/SPEC.md) 3.10）。浏览器很占内存，算在上面的上限里。
@@ -492,7 +513,7 @@ tar -xf tga-workspace.tar
 (cd / && sudo -u tga XDG_RUNTIME_DIR=/run/user/$(id -u tga) podman exec -it tga-sandbox bash)
 ```
 
-进去以后是 root，当前目录是 `/workspace`，下面每个对话一个文件夹，名字是对话编号。`exit` 退出，不影响容器。在服务器上直接看工作文件夹：`sudo ls /home/tga/.tgagent/server/workspace`。
+进去以后是 root，当前目录是 `/workspace`，下面每个对话一个文件夹，名字是对话编号；`skills/` 里是 skill。`exit` 退出，不影响容器。在服务器上直接看工作文件夹：`sudo ls /home/tga/.tgagent/server/workspace`。
 
 ### 9.3 重建容器
 

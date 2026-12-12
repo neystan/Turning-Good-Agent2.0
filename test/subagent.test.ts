@@ -276,12 +276,17 @@ describe("子 agent：派、送回、子对话", () => {
 		expect(request.sections.instructions).toBe(
 			`<instructions>\n${subagentInstructions(`a${childId}`, 10)}\n</instructions>`,
 		);
-		expect(Object.keys(request.sections)).toEqual(expect.arrayContaining(["memory", "environment", "instructions"]));
+		expect(Object.keys(request.sections)).toEqual(
+			expect.arrayContaining(["memory", "environment", "skills", "instructions"]),
+		);
 		const mainWorkspace = join(dataDir, "workspace", String(main.id));
+		const skills = shown(join(dataDir, "workspace", "skills"));
 		expect(request.sections.environment).toContain(`工作文件夹：${shown(join(mainWorkspace, `a${childId}`))}。`);
 		expect(request.sections.environment).toContain(`上一级 ${shown(mainWorkspace)} 是主 agent 的工作文件夹。`);
-		expect(request.sections.environment).toContain("里主 agent 的工作文件夹以外的文件");
+		expect(request.sections.environment).toContain(`除了主 agent 的工作文件夹和 ${skills}（skill 都在这里）`);
 		expect(request.sections.environment).not.toContain("先问用户");
+		// 子 agent 也有 skill 的目录，路径和主对话的一样。
+		expect(request.sections.skills).toContain(`skill 是针对某类任务的操作手册。${skills}/ 下每个文件夹是一个 skill`);
 		expect(request.text).toContain("车险报价要比较三家公司");
 	}, 30_000);
 

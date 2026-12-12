@@ -26,6 +26,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
       │     note 和 recall 用；发请求前的钩子给用户消息附上笔记
       │     对话的索引：经只读提交读 tga.db 的条目，补进 index.db（启动后在后台补，搜对话前补）
       │  extension 里的任务：定时任务 server/schedule、后台命令 server/background、子 agent server/subagent 和送信 server/relay
+      │  extension 里的 skill 目录：server/skills ⇄ <数据目录>/workspace/skills/（每次准备请求时看一遍，只读每个 SKILL.md 的开头那段）
       ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env
       │     ⇅ 一条 pi-env 连接（守护进程的标准输入输出），所有对话共用
       │  pi-env 的守护进程 → 工作文件夹、bash（Windows 上是 Git Bash）
@@ -37,7 +38,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
 ```
 
 - 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、工具调用、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面，以及工具的执行环境、系统提示、时间标记、两个网页工具、TGA.md 和笔记。
-- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。笔记也是（`server/memory/`）：后端启动时建一个 `Memory`（笔记文件、全文索引、附上记录、对话的索引和两个队列），工具 `note`、`recall` 经它读写，发请求前的钩子经它给用户消息附上笔记，片段 `memory` 是一段固定的说明；网关经它回答 `attachedNotes`、推送 `notes.attached`。搜对话用的消息从 tga.db 的条目派生：后端开始监听以后在后台补一次，每次搜对话前再补上新的。执行环境由 `server/execution-env` 按对话建：读、写、编辑、bash 的文件读写和命令都交给 pi-env 的守护进程，后端自己不替模型打开文件、不起命令。片段 `environment` 要写的东西从执行环境对象上取，工作文件夹由守护进程建。守护进程在本机启动（本机模式）还是在 Podman 容器里启动（容器模式，`tga serve --sandbox`），只在 `openExecution()` 里有分别；容器的创建、启动、资源上限和网络限制不归后端管（`deploy/sandbox/`）。
+- 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。笔记也是（`server/memory/`）：后端启动时建一个 `Memory`（笔记文件、全文索引、附上记录、对话的索引和两个队列），工具 `note`、`recall` 经它读写，发请求前的钩子经它给用户消息附上笔记，片段 `memory` 是一段固定的说明；网关经它回答 `attachedNotes`、推送 `notes.attached`。搜对话用的消息从 tga.db 的条目派生：后端开始监听以后在后台补一次，每次搜对话前再补上新的。skill 的目录也是（`server/skills/`）：后端启动时建一个 `Skills`，片段 `skills` 每次准备请求时经它看一遍 `workspace/skills/`，路径按这次请求的执行环境写；手册的全文和脚本由模型用读和 bash 经执行环境去碰，后端只读每个 SKILL.md 的开头那段。执行环境由 `server/execution-env` 按对话建：读、写、编辑、bash 的文件读写和命令都交给 pi-env 的守护进程，后端自己不替模型打开文件、不起命令。片段 `environment` 要写的东西从执行环境对象上取，工作文件夹由守护进程建。守护进程在本机启动（本机模式）还是在 Podman 容器里启动（容器模式，`tga serve --sandbox`），只在 `openExecution()` 里有分别；容器的创建、启动、资源上限和网络限制不归后端管（`deploy/sandbox/`）。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
 - CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
 - 模型配置由 `server/model-config` 持有：Harness 每次用到模型时向它取当前的 `Models`；列出模型、换模型前重新读取 models.json，读到写错的文件时保留上次读成功的那份；添加厂商时改写文件。每个对话用哪个模型记在它自己的 `pi.agent` 里，换模型就是改这个文档。
@@ -56,6 +57,7 @@ src/
 │            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
 │            background/command.ts  background/bash.ts
 │            subagent/child.ts  subagent/text.ts  subagent/tool.ts
+│            skills/catalog.ts
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/info-panel.ts  ui/usage-panel.ts  ui/tasks-panel.ts  ui/render.ts
 test/
@@ -83,6 +85,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
   - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。`ServerOptions.sandbox` 是容器名，给了就是容器模式。
   - 用 `Memory.open()` 打开笔记和全文索引（`server/memory/memory.ts`），交给 `openHarness()`。启动失败时也关掉全文索引。
+  - 建一个 `Skills`（`server/skills/catalog.ts`，这时不读文件夹），交给 `openHarness()`。
   - `ServerOptions.clock` 是只给测试用的 Harness 时钟（`Clock`：`now` 和 `setTimer`），原样交给 `openHarness()`；`tga serve` 不传。网关也拿它的 `now`（没给时是 `Date.now`），给 `tasks` 的回应用。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，停下后台补对话的索引和笔记的向量（`memory.stopBackground()`：补完正在补的那一批，中止模型文件的下载，补算完正在算的那一条，再释放向量器），关闭 Harness，断开 Exa 的连接，断开执行环境的连接，关掉全文索引，关闭所有连接，释放锁。
   - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息（最后一行写明工具在哪里执行，按 `startServer()` 实际收到、记在 `Server.sandbox` 上的容器名写，不按命令行参数写：参数没传到后端时，这一行就对不上），等 Ctrl+C 或存储出错，然后关闭。
@@ -105,7 +108,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`shared/atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
   - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
-  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web, memory, abortTask)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数，`memory` 是笔记）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`，经 `subagent/child.ts` 的 `subagentEnv()` 包一层：异步，读对话上的 `tga.subagent`，子对话填上 `parent`）、`onReport` 和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`），其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
+  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web, memory, skills, abortTask)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数，`memory` 是笔记，`skills` 是 skill 的目录）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`，经 `subagent/child.ts` 的 `subagentEnv()` 包一层：异步，读对话上的 `tga.subagent`，子对话填上 `parent`）、`onReport` 和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`），其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
   - `abortTask` 是给 `schedule` 取消定时任务用的函数：工具接口里没有能中止别人的任务的操作，要用 `Harness.abortTask()`，可扩展要在 Harness 打开之前装好。所以先交给扩展一个函数，`Harness.open()` 成功以后才接上打开的 Harness；在那之前调用（正常不会发生）抛错。
   - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
   - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
@@ -119,6 +122,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     | 工作文件夹（`cwd`） | `workspaceDir()`：`<数据目录>/workspace/<编号>`；子对话（给了 `parent`）是主对话的那个加 `a<编号>` | `/workspace/<编号>`，容器里的路径；子对话是 `/workspace/<主对话编号>/a<编号>` |
     | `place` | `{ kind: "local", platform, dataDir }` | `{ kind: "sandbox" }` |
 
+    - 容器里的 `/workspace` 是导出的常量 `SANDBOX_WORKSPACE`，片段 `skills` 也用它写容器里 skill 文件夹的路径。
     - pi-env 在第一次请求时才启动守护进程，断了以后下一次请求再启动。所以容器不可用时后端照常启动，容器恢复以后自动连上。
     - `env({ conversationId, parent })` 只新建一个 `WorkspaceEnv`，不做任何读写；经 `subagentEnv()` 交给 Harness。`parent` 是子对话的主对话编号：工作文件夹算到主对话的文件夹里（文件夹名是 `subagent/text.ts` 的 `subagentLabel()`），`main` 记下主对话的编号和工作文件夹，浏览器的会话名仍按自己的编号。
     - `close()` 断开连接。
@@ -130,11 +134,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
       - 本机模式下再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上前一条的变量和调用方传的，用 `inheritEnv: false` 交给父类；调用方本来就不继承时不加副本。本机的守护进程带着后端的全部环境变量，所以不能让命令继承它；容器里的守护进程只有容器自己的，照常继承，前一条的变量叠加在上面。
   - `EnvConnection` 是 pi-env 的 `Connection` 的子类，只改出错说明：`info()`、`session()`、`request()` 抛出连接类的失败（`isConnectionLost()`）时，换成"执行环境不可用：<原因>"。执行环境的每个操作都经过这三个方法，所以读、写、编辑、bash 的说明一起变。`lostReason()` 从 pi-env 的说明里取出一行原因，导出给测试用；它认 pi-env 1.5.0 在启动命令的输出前面加的那一行 `remote stderr:`。
   - `logOutput()` 把 pi-env 交出的诊断输出逐行写进后端日志：去掉控制序列和控制字符，开头加"执行环境："，截到 200 个字符。
-- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, abortTask)` 生成。建扩展时（后端启动时）读一次系统时区，片段、时间标记、定时任务和后台命令都用它。
+- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, skills, abortTask)` 生成。建扩展时（后端启动时）读一次系统时区，片段、时间标记、定时任务和后台命令都用它。
   - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)`、`createEditTgaMdTool(dataDir)`、`createNoteTool(memory)`、`createRecallTool(memory)`、`createScheduleTool(schedule, timeZone, abortTask)` 和 `createSubagentTool(relay)`，按这个顺序。CodingTools 先装，新加的工具都排在工具清单的最后，pi-durable 对已有的对话只是加上它们。
   - 任务：定时任务的定义 `scheduleTask(timeZone)`（`schedule/task.ts`）和后台命令的定义 `backgroundTask(timeZone)`（`background/command.ts`）放在扩展的 `tasks` 里，还有送信任务 `relayTask(subagentReport)`（`relay.ts`，送回的消息按 `subagent/text.ts` 写）和锚任务 `anchorTask`（`subagent/child.ts`），pi-durable 按名字 `tga.schedule`、`tga.bg-command`、`tga.relay`、`tga.subagent-anchor` 找到它们；同一个定义也交给建任务的工具用（`schedule` 工具、改装后的 bash、`subagent` 工具）。后台命令的定义两种系统都装：Windows 上的 bash 不建这种任务，但打开 Linux 上建的 tga.db 时留下的任务照常能结束。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()`：`WEB_TOOLS` 里的工具（web_search、web_fetch）成功时，在 `output` 最前面单独加一段 `EXTERNAL_CONTENT_NOTICE`；出错的结果和其他工具的结果原样返回。
-  - 提示词片段 `tga_md`、`memory` 和 `environment`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`memory` 是固定的 `MEMORY_SECTION`（`memory/tools.ts`）；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取工作文件夹和 `place`：本机模式由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出，容器模式由 `sandboxEnvironmentText()` 按工作文件夹和时区拼出；子对话另给 `mainWorkspace`（`WorkspaceEnv.main`），两者都多写一句上一级是主 agent 的工作文件夹，本机模式的"不要读取"以它为界；讲时间标记的那一句两种模式共用（`timeLine()`）。拿不到 `WorkspaceEnv` 时抛错。
+  - 提示词片段 `tga_md`、`memory`、`environment` 和 `skills`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`memory` 是固定的 `MEMORY_SECTION`（`memory/tools.ts`）；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取工作文件夹和 `place`：本机模式由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出，容器模式由 `sandboxEnvironmentText()` 按工作文件夹和时区拼出；子对话另给 `mainWorkspace`（`WorkspaceEnv.main`），两者都多写一句上一级是主 agent 的工作文件夹，本机模式的"不要读取"以它为界，并放过 skill 文件夹（`localSkillsRoot()`）；讲时间标记的那一句两种模式共用（`timeLine()`）。`skills` 由 `skillsSectionFor()` 先用 `Skills.catalog()` 看一遍文件夹，再交给 `skillsSection()` 拼出全文，路径按执行环境的 `place` 写：容器模式是 `SANDBOX_WORKSPACE` 下的 `skills`，本机模式是 `localSkillsRoot()`（按 `place.platform` 拼，Windows 上换成正斜杠）。`environment` 和 `skills` 拿不到 `WorkspaceEnv` 时都抛错。
   - `GenerationTask` 的 `beforeRequest` 钩子：先交给 `memory.attach()` 附上笔记（给它一个从新到旧读这个对话条目的函数，用 pi-durable 的 `HookApi.entries`），再用 `stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `shared/time-parts.ts` 的 `timeParts()` 拆出日期、星期、时分和时差。压缩摘要靠 pi-durable 固定的开头认出来（`compaction-summary.ts`）。
   - `wrapTool` 改装 CodingTools 的写、编辑，标成 `executionMode: "sequential"`；bash 的改装是 `background/bash.ts` 的 `bashWrap()`，`background` 按 `process.platform === "linux"` 给。`wrapTool` 只按名字找工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
@@ -250,6 +254,14 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `send()`：`ownChild()` 用 `api.snapshot(SubagentDoc)` 确认是这个对话派出的，在一次提交里先数（发给已经在干活的不算新的一个），再建送信任务。
   - `stop()`：`ownChild()` 以后，`api.snapshot(LiveDoc)` 看子对话在不在回答、`activeChildren()` 看有没有发给它的消息还没结果；都没有时不停，有时 `api.conversation(child).abort()`。
 - 子对话里的 bash 没有后台（`background/bash.ts`），子对话的工作文件夹在主对话的文件夹里（`execution-env.ts`），片段 `environment` 多写一句上一级（`extension.ts`），`/list` 和对话的索引跳过有归属的对话（`conversations.ts`、`memory/history.ts`）。
+
+**skill（server/skills/）**
+
+- `catalog.ts`：skill 的目录，只读不写。
+  - `skillsDir()` 是 `<数据目录>/workspace/skills`，后端读的就是它（容器模式下也是：服务器上它就是容器里的 `/workspace/skills`）。
+  - `parseSkill(folder, head, complete)` 不碰文件：`frontmatterBytes()` 按字节找开头那段（BOM、第一行 `---`、下一个只有 `---` 的行；`complete` 为假时没读完的最后一行不算），严格按 UTF-8 解码、`text-file.ts` 的 `toLf()` 统一换行，用 `yaml` 的 `parse()`（`logLevel: "error"`，警告不打印）；`YAMLParseError` 的 `linePos` 换算成 SKILL.md 里的行号。`description` 和 `name` 用 `oneLine()` 合成一行、按码点截到 `MAX_DESCRIPTION`、`MAX_NAME`；名字的问题由 `nameWarnings()` 写成警告。结果是 `FolderResult`：加载上的（带警告）或没加载上的原因，原因是固定的几种加行号，不带文件内容。
+  - `Skills`：整个后端一个，`startServer()` 建。`catalog()` 先 `lstat` 一下 `skills/`，是链接就抛错，再用 `readdir` 列出它（不存在时是空的，别的错误抛出），按 `byCodePoint()` 排序，跳过 `.` 开头的和文件，链接直接算没加载上；每个文件夹 `#folder()` 先 `lstat` 它的 SKILL.md，样子（`stampOf()`：修改时间、改属性的时间、大小、inode）和缓存里的一样就用缓存，否则 `readSkill()`：带 `O_NOFOLLOW` 打开（Linux 上有这个标志；Windows 上只靠前面的 `lstat`），`fstat` 确认是普通文件，只读前 `HEAD_BYTES`（64 KiB）交给 `parseSkill()`。不在了的文件夹从缓存和日志记录里去掉。`#report()` 在某个文件夹该记的那行（`logLine()`）第一次出现或者变了时交给日志，好了就忘掉，再坏再记。
+  - `skillsSection(catalog, root)` 拼出片段 `skills` 的全文：开头的说明（`lead()`），"现在有这些 skill："每本两行或者"现在还没有 skill。"，有没加载上的时最后一段。`root` 是模型看到的 skill 文件夹的路径，由 `extension.ts` 按执行环境给。
 
 **网页工具（server/web/）**
 
@@ -393,8 +405,10 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `Execution.env()` 不能做读写、不能抛错：pi-durable 每次调用工具、每次准备请求前都调用它，它一抛错这次调用就出错，连用不到执行环境的 web_search 和 `edit_tga_md` 也一样。连不上守护进程，是之后某一次操作自己的出错。
 - 后端自己不替模型打开文件、不起命令：四个工具和 web_fetch 存全文都经执行环境，交给守护进程。以后新增要碰模型的文件的工具也这样做，换成容器以后它们才一起被隔离。
 - 执行环境的连接只有一条，由 `startServer()` 建；关闭后端时在 Harness 关闭之后断开，这时已经没有工具调用在用它。断开以后守护进程结束它起的所有命令再退出。
-- 系统提示片段只在内容真的变了时才变，不能放当前时间之类每次都变的内容：片段一变，pi-durable 就写一条 `pi.system`，厂商那边的缓存也跟着失效（每次压缩以后 pi-durable 也会重写一条完整的，这和片段无关）。`environment` 只随执行环境给的系统、工作文件夹、数据目录和时区变，`tga_md` 只随 TGA.md 的内容变。每条消息的时间放在 `beforeRequest` 加的标记里，标记只用于那一次请求，不进存储。
-- 片段 `tga_md` 读不了文件时要抛错，不能返回 `undefined`：抛错时 pi-durable 沿用这个对话已经显示的内容；返回 `undefined` 会让每个对话都撤掉这个片段、各写一条 `pi.system`，一次暂时的读错误就会让模型看不到 TGA.md，还打乱缓存。
+- 系统提示片段只在内容真的变了时才变，不能放当前时间之类每次都变的内容：片段一变，pi-durable 就写一条 `pi.system`，厂商那边的缓存也跟着失效（每次压缩以后 pi-durable 也会重写一条完整的，这和片段无关）。`environment` 只随执行环境给的系统、工作文件夹、数据目录和时区变，`tga_md` 只随 TGA.md 的内容变，`skills` 只随 skill 的目录变（不放 SKILL.md 的修改时间之类）。每条消息的时间放在 `beforeRequest` 加的标记里，标记只用于那一次请求，不进存储。
+- 片段 `tga_md` 读不了文件时要抛错，不能返回 `undefined`：抛错时 pi-durable 沿用这个对话已经显示的内容；返回 `undefined` 会让每个对话都撤掉这个片段、各写一条 `pi.system`，一次暂时的读错误就会让模型看不到 TGA.md，还打乱缓存。片段 `skills` 读不了 skill 文件夹本身时同样抛错；某个 skill 读不了只算它没加载上，列在目录末尾。
+- skill 的目录是后端直接在本机读的，不经执行环境（是"后端不替模型打开文件"的例外，只读不写）：只列 `skills/` 这一层、读每个 SKILL.md 的前 64 KiB，不跟随链接（`skills/` 本身是链接时抛错，文件夹、SKILL.md 是链接的不加载，打开时带 `O_NOFOLLOW`）。容器模式下这个文件夹模型写得了，跟着链接走就可能读到数据目录里的密钥；以后在这里多读别的文件，也要守住这一条。
+- 容器模式下，后端读的 `<数据目录>/workspace/skills` 和容器里的 `/workspace/skills` 要是同一个文件夹：服务器上靠 `workspace/` 的绑定挂载（deploy/README.md 9.1 第 3 步）保证，测试里用一个链接模拟（`sandbox.test.ts`）。换部署方式时要守住，否则目录和容器里实际有的对不上。
 - TGA.md 的工具写入都经过 `edit_tga_md`：一个后端只建一个这个工具（在 `tgaExtension()` 里），它的调用排队，改完先过 `applyTgaMdEdits()` 的上限检查，再由 `writeAtomically()` 写入。以后新增改 TGA.md 的途径（比如后台整理）时，也要走这个队和这个检查，否则同时改会丢掉别人的修改，长度也不受控。
 - 笔记文件和笔记的全文索引只经 `Memory` 改：一个后端只建一个（`startServer()` 里），它的操作排一个队，每个操作先 `#refresh()` 跟上手工改动再写。以后新增改笔记的途径（比如后台整理）也走这个队，否则同时改会丢掉别人的修改，索引也会和文件对不上。
 - 附上记录只经 `Memory` 改，和笔记文件排同一个队：附上（写记录）和删笔记（清记录）不能交错。附上记录是派生的数据，不进 tga.db，原始对话不变；以后要从别处改它（比如删除对话），也走这个队。
@@ -440,6 +454,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 | `onnxruntime-node` | 1.30.0 | 在 CPU 上跑笔记的向量模型；包里带着各平台的原生库 |
 | `@sctg/sentencepiece-js` | 1.3.3 | Google sentencepiece 的 WASM 版，给向量模型分词 |
 | `croner` | 11.1.0 | 按时区算 cron 的下一次（定时任务）；没有依赖 |
+| `yaml` | 2.9.1 | 解析 SKILL.md 开头那段（pi-coding-agent 1.5.0 也用它）；没有依赖 |
 
 - onnxruntime-node 的安装脚本在 Linux x64 上默认另外从 NuGet 下载 GPU 用的 CUDA 文件。CI、服务器和 Linux 上安装时都设环境变量 `ONNXRUNTIME_NODE_INSTALL=skip`，不下。不写进 `.npmrc`：npm 11 对这种它不认识的设置报警告，说下一个大版本起不再支持。
 - onnxruntime-node 和 @sctg/sentencepiece-js 只在 `Embedder.load()` 里动态导入。
@@ -576,6 +591,12 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
       - 后台命令只在 Linux 上测，用真的时钟和不是默认值的时限。
     - 界面用假连接测 `/tasks` 打开面板、Esc 只关面板、空的时候、读取失败时不打开；两个命令进输入框历史；读取期间打开了别的面板，读回来不换掉它（`app.test.ts`）。
     - 连接层的 `usage()`、`tasks()`：内容和后端给的一致、成功时清除失败原因、没连上时的提示（`connection.test.ts`）。
+  - skill（B-9）：
+    - `skills.test.ts`：`parseSkill()` 直接喂字节测（BOM 和 `\r\n`、名字的几种警告、截断、64 KiB 截在半行、开头那段和正文里不合法的 UTF-8、YAML 的行号、没有 description 的几种）；`Skills` 在临时数据目录上测，片段的文字直接测。
+    - 链接：文件夹是链接的那条，Windows 上用目录联接（不用管理员权限），各平台都跑；SKILL.md 是链接的那条要能建指向文件的链接，Windows 没开开发者模式时跳过（`it.runIf`）。读不了 SKILL.md 用 `chmod 000` 造，Windows 上和以 root 跑时做不到，跳过。
+    - 缓存：`vi.mock` 换掉 `node:fs/promises` 的 `open`，照常打开、只多数一次，看没变时不再打开、改了以后打开；单独一个文件，不影响其他测试。
+    - `system-prompt.test.ts` 经过后端：系统消息里有片段 `skills`，放进一个 skill 以后多一条 `pi.system`，只改正文不多；本机模式运行环境的例外。`subagent.test.ts`：子对话也有这个片段，运行环境那句以主对话的工作文件夹为界、放过 skill 文件夹。
+    - 容器模式（`sandbox.test.ts`）：测试的数据目录和容器的工作文件夹本来是两个临时目录，用一个链接把数据目录的 `workspace` 指到容器的工作文件夹，模拟服务器上的绑定挂载；目录里写的是 `/workspace/skills/…`，假模型用 read 读 SKILL.md、用 bash 跑它带的脚本。
   - 源码文本：`source-text.test.ts` 按字节检查 `src/` 和 `test/` 的 .ts 文件里没有 U+FEFF 字符本身。它在编辑器和 diff 里看不见，要写成转义；AI 工具的参数里写的转义，有时会被转成字符本身。
   - 改错检查：阶段收尾时，把这个阶段的产品代码一处一处故意改错，看测试能不能发现。改错写成精确替换放在临时脚本里，每处只跑相关的测试，跑完立即恢复原文；先在没改过的代码上跑一遍对照。在 Windows 上，脚本里的路径盘符要大写，小写时 vitest 认不出测试文件，一个测试也不跑，退出码照样是 1，看上去像是"发现了"。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。

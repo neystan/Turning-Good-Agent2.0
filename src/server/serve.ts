@@ -14,6 +14,7 @@ import { prepareEmbedder } from "./memory/embedder.ts";
 import { Memory, type VectorizerLoader } from "./memory/memory.ts";
 import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
+import { Skills } from "./skills/catalog.ts";
 import { StartupError } from "./startup-error.ts";
 import { tgaMdPath } from "./tga-md.ts";
 import type { WebFetchOptions } from "./web/web-fetch.ts";
@@ -97,6 +98,8 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		const modelConfig =
 			options.models === undefined ? fileModelConfig(modelsPath, models, log) : fixedModelConfig(models);
 		memory = await Memory.open(dataDir, log);
+		// skill 的目录：这时不读文件夹，每次准备请求时才看一遍（规格 3.18）。
+		const skills = new Skills(dataDir, log);
 		harness = await openHarness(
 			dataDir,
 			() => modelConfig.current(),
@@ -107,6 +110,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 			{ exa, fetch: options.web?.fetch, log },
 			execution.env,
 			memory,
+			skills,
 			options.clock,
 		);
 		const root = await ensureRootConversation(harness, defaultModel);

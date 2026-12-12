@@ -1,6 +1,7 @@
-// TGA 自己的扩展 tga：系统提示里的 TGA.md、笔记的说明和运行环境，发请求时给用户消息加时间标记，改装 pi 自带的写、编辑和 bash
-// （bash 在 Linux 上能在后台跑），网页工具，网页工具结果开头的外部内容提示，修改 TGA.md 的工具，记笔记、找记忆的工具，
-// 定时任务和它的工具，后台命令的任务，以及子 agent 的工具和它用的送信任务、锚任务。
+// TGA 自己的扩展 tga：系统提示里的 TGA.md、笔记的说明、运行环境和 skill 的目录，发请求时给用户消息加时间标记，改装 pi 自带的
+// 写、编辑和 bash（bash 在 Linux 上能在后台跑），网页工具，网页工具结果开头的外部内容提示，修改 TGA.md 的工具，记笔记、
+// 找记忆的工具，定时任务和它的工具，后台命令的任务，以及子 agent 的工具和它用的送信任务、锚任务。
+import { posix, win32 } from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	type Cursor,
@@ -20,12 +21,13 @@ import { timeParts } from "../shared/time-parts.ts";
 import { bashWrap } from "./background/bash.ts";
 import { backgroundTask } from "./background/command.ts";
 import { isCompactionSummary } from "./compaction-summary.ts";
-import { WorkspaceEnv } from "./execution-env.ts";
+import { SANDBOX_WORKSPACE, WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
 import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools.ts";
 import { relayTask } from "./relay.ts";
 import { scheduleTask } from "./schedule/task.ts";
 import { type AbortTask, createScheduleTool } from "./schedule/tool.ts";
+import { type Skills, skillsSection } from "./skills/catalog.ts";
 import { anchorTask } from "./subagent/child.ts";
 import { subagentReport } from "./subagent/text.ts";
 import { createSubagentTool } from "./subagent/tool.ts";
@@ -92,10 +94,20 @@ export function stampMessage(message: Message, timeZone: string): Message {
 }
 
 /**
+ * 本机模式下 skill 文件夹的路径（<数据目录>/workspace/skills），按 platform 的写法拼，Windows 上写成正斜杠。
+ * 按传入的 platform 而不按后端所在的系统拼：测试会在 Windows 上算 Linux 的写法。
+ */
+export function localSkillsRoot(platform: NodeJS.Platform, dataDir: string): string {
+	if (platform !== "win32") return posix.join(dataDir, "workspace", "skills");
+	return win32.join(dataDir, "workspace", "skills").replaceAll("\\", "/");
+}
+
+/**
  * 本机模式下系统提示片段 environment 的内容：系统、工作文件夹（子 agent 另写上一级是主 agent 的工作文件夹）、
- * 一条软约束（不要读取数据目录里工作文件夹以外的文件，子 agent 以主 agent 的工作文件夹为界）、Windows 上读写工具的路径写法、
- * 时间标记的含义。Windows 上路径写成正斜杠，和"路径"那一句要求的写法一致；其他系统不写 Git Bash 和"路径"那一句，路径照原样写。
- * B-7 起不再写"改动或删除这个文件夹以外的文件之前，先问用户"（DECISIONS 2026-12-11）。
+ * 一条软约束（不要读取数据目录里工作文件夹和 skill 文件夹以外的文件，子 agent 以主 agent 的工作文件夹为界）、
+ * Windows 上读写工具的路径写法、时间标记的含义。Windows 上路径写成正斜杠，和"路径"那一句要求的写法一致；
+ * 其他系统不写 Git Bash 和"路径"那一句，路径照原样写。
+ * B-7 起不再写"改动或删除这个文件夹以外的文件之前，先问用户"（DECISIONS 2026-12-11）；B-9 起放过 skill 文件夹（规格 3.18）。
  */
 export function environmentText(options: {
 	platform: NodeJS.Platform;
@@ -108,10 +120,12 @@ export function environmentText(options: {
 	const path = (value: string) => (windows ? value.replaceAll("\\", "/") : value);
 	const system = SYSTEM_NAMES[options.platform] ?? options.platform;
 	const { mainWorkspace } = options;
+	const skills = localSkillsRoot(options.platform, options.dataDir);
+	const others = `${skills}（skill 都在这里），不要读取 ${path(options.dataDir)} 里的其他文件，那里存着密钥和所有对话。`;
 	const boundary =
 		mainWorkspace === undefined
-			? `不要读取 ${path(options.dataDir)} 里工作文件夹以外的文件，那里存着密钥和所有对话。`
-			: `上一级 ${path(mainWorkspace)} 是主 agent 的工作文件夹。不要读取 ${path(options.dataDir)} 里主 agent 的工作文件夹以外的文件，那里存着密钥和所有对话。`;
+			? `除了工作文件夹和 ${others}`
+			: `上一级 ${path(mainWorkspace)} 是主 agent 的工作文件夹。除了主 agent 的工作文件夹和 ${others}`;
 	return [
 		windows ? `系统：${system}。bash 工具用的是 Git Bash。` : `系统：${system}。`,
 		`工作文件夹：${path(options.workspace)}。bash 在这里执行，读写文件时的相对路径也从这里算起。${boundary}`,
@@ -166,6 +180,18 @@ function environmentSection(env: ExecutionEnv | undefined, timeZone: string): st
 }
 
 /**
+ * 片段 skills（规格 3.18）：目录由 skills.catalog() 每次看一遍文件夹得出，路径按这次请求的执行环境写：容器模式是
+ * /workspace/skills，本机模式是本机的路径。拿不到执行环境时抛错，和片段 environment 一样，pi-durable 沿用已经显示的内容。
+ */
+async function skillsSectionFor(env: ExecutionEnv | undefined, skills: Skills): Promise<string> {
+	if (!(env instanceof WorkspaceEnv)) throw new Error("这次请求没有执行环境，写不出片段 skills");
+	const { place } = env;
+	const root =
+		place.kind === "sandbox" ? `${SANDBOX_WORKSPACE}/skills` : localSkillsRoot(place.platform, place.dataDir);
+	return skillsSection(await skills.catalog(), root);
+}
+
+/**
  * TGA 扩展：
  * - 系统提示片段 tga_md（tgaMdSection），排在最前面。每次准备请求时读一次 TGA.md，所以手工改了以后，
  *   各对话的下一次请求就用新内容；内容没变时 pi-durable 不写 pi.system。读不了时抛错，pi-durable 沿用这个对话
@@ -173,6 +199,8 @@ function environmentSection(env: ExecutionEnv | undefined, timeZone: string): st
  * - 系统提示片段 memory（MEMORY_SECTION），讲笔记和自动附上的笔记，内容固定；
  * - 系统提示片段 environment（environmentSection）。每个对话的内容固定，数据目录或系统时区变了才变，变时 pi-durable
  *   写一条 pi.system，平时不打乱厂商的缓存；
+ * - 系统提示片段 skills（skillsSectionFor），排在 environment 后面，一直放：每次准备请求时由 skills.catalog() 看一遍
+ *   skill 文件夹，装了、删了、改了名字或说明，各对话的下一次请求就用新的目录；没变时 pi-durable 不写 pi.system；
  * - beforeRequest 钩子：先自动附上笔记（memory.attach()，按附上记录原样附上，新消息去找），再给用户消息加上发送时间；
  *   都只用于这一次请求，存储不变。旧消息每次附的笔记和加的标记都一样，前面的内容不变，厂商的缓存用得上；
  * - 用 wrapTool 改装 pi 的 CodingTools：写、编辑、bash 按顺序执行；bash 另外补上默认超时、限制上限，说明跟着改，
@@ -196,6 +224,7 @@ export function tgaExtension(
 	dataDir: string,
 	web: WebTools,
 	memory: Memory,
+	skills: Skills,
 	abortTask: AbortTask,
 ): Extension<ToolRegistration> {
 	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -218,6 +247,7 @@ export function tgaExtension(
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
 			section("memory", () => MEMORY_SECTION),
 			section("environment", ({ env }) => environmentSection(env, timeZone)),
+			section("skills", ({ env }) => skillsSectionFor(env, skills)),
 		],
 		hooks: [
 			hook(GenerationTask, {

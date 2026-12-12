@@ -266,10 +266,11 @@ describe("执行顺序", () => {
 
 describe("bash 的超时", () => {
 	it("改装后的 bash：没给超时按 120 秒，超过 600 秒按 600 秒（Linux 上转后台，见 background-text.test.ts）；说明写明默认值和上限；只有 Linux 上有 run_in_background", async () => {
-		// 改装工具用不到数据目录、Exa、日志、记忆和取消定时任务的函数，随便给一个；Exa 的连接不搜索就不联网。
+		// 改装工具用不到数据目录、Exa、日志、记忆、skill 的目录和取消定时任务的函数，随便给一个；Exa 的连接不搜索就不联网。
 		const wrap = tgaExtension(
 			"data",
 			{ exa: new ExaConnection(), log: () => {} },
+			undefined as never,
 			undefined as never,
 			undefined as never,
 		).wraps?.find((item) => "tool" in item && item.tool === "bash");

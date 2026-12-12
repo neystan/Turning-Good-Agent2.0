@@ -43,8 +43,8 @@ const MAX_LINE = 200;
 /** 容器里守护进程的路径：创建容器时从 node_modules 只读挂进去的（deploy/sandbox/create.sh）。 */
 const SANDBOX_DAEMON = "/opt/pi-env/pi-env";
 
-/** 容器里放各个对话工作文件夹的目录：创建容器时挂进去的。 */
-const SANDBOX_WORKSPACE = "/workspace";
+/** 容器里放各个对话工作文件夹的目录：创建容器时挂进去的。skill 在它下面的 skills/（片段 skills 用）。 */
+export const SANDBOX_WORKSPACE = "/workspace";
 
 /**
  * agent-browser 认的会话名变量（B-4）。执行命令时带上这个对话的会话名，同一个对话的命令用同一个浏览器，

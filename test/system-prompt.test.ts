@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -6,11 +7,13 @@ import { describe, expect, it } from "vitest";
 import type { ConversationSummary, Result } from "../src/protocol/messages.ts";
 import {
 	environmentText,
+	localSkillsRoot,
 	sandboxEnvironmentText,
 	stampMessage,
 	tgaExtension,
 	timeStamp,
 } from "../src/server/extension.ts";
+import { Skills, skillsSection } from "../src/server/skills/catalog.ts";
 import { ExaConnection } from "../src/server/web/web-search.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
@@ -53,10 +56,15 @@ function recordTo(requests: (readonly Message[])[], answer: string) {
 	};
 }
 
+/** 请求里系统消息带的某个片段；有好几条时取最后一条，没有时为 undefined。 */
+function sectionOf(messages: readonly Message[], key: string): string | undefined {
+	const latest = messages.findLast((message) => message.role === "system" && message.sections?.[key]);
+	return latest?.role === "system" ? (latest.sections?.[key] ?? undefined) : undefined;
+}
+
 /** 请求里系统消息带的 environment 片段；有好几条时取最后一条，没有时为 undefined。 */
 function environmentOf(messages: readonly Message[]): string | undefined {
-	const latest = messages.findLast((message) => message.role === "system" && message.sections?.environment);
-	return latest?.role === "system" ? (latest.sections?.environment ?? undefined) : undefined;
+	return sectionOf(messages, "environment");
 }
 
 /** 一次请求的用户消息。 */
@@ -135,7 +143,7 @@ describe("系统提示片段的内容", () => {
 		expect(text).toBe(
 			[
 				"系统：Windows。bash 工具用的是 Git Bash。",
-				"工作文件夹：C:/data/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。不要读取 C:/data 里工作文件夹以外的文件，那里存着密钥和所有对话。",
+				"工作文件夹：C:/data/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。除了工作文件夹和 C:/data/workspace/skills（skill 都在这里），不要读取 C:/data 里的其他文件，那里存着密钥和所有对话。",
 				"路径：读、写、编辑文件的工具只认 Windows 路径，写成 C:/Users/... 的形式；bash 输出里的 /c/Users/... 要先改写成这种形式，再交给这些工具。",
 				"时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 Asia/Shanghai 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。",
 			].join("\n"),
@@ -152,7 +160,9 @@ describe("系统提示片段的内容", () => {
 		expect(lines).toHaveLength(3);
 		expect(lines[0]).toBe("系统：Linux。");
 		expect(lines[1]).toContain("工作文件夹：/srv/tga/workspace/41。");
-		expect(lines[1]).toContain("不要读取 /srv/tga 里工作文件夹以外的文件");
+		expect(lines[1]).toContain(
+			"除了工作文件夹和 /srv/tga/workspace/skills（skill 都在这里），不要读取 /srv/tga 里的其他文件",
+		);
 		expect(lines[2]).toContain("按 UTC 时区");
 	});
 
@@ -176,7 +186,7 @@ describe("系统提示片段的内容", () => {
 			timeZone: "Asia/Shanghai",
 		}).split("\n");
 		expect(local[1]).toBe(
-			"工作文件夹：C:/data/workspace/41/a5400。bash 在这里执行，读写文件时的相对路径也从这里算起。上一级 C:/data/workspace/41 是主 agent 的工作文件夹。不要读取 C:/data 里主 agent 的工作文件夹以外的文件，那里存着密钥和所有对话。",
+			"工作文件夹：C:/data/workspace/41/a5400。bash 在这里执行，读写文件时的相对路径也从这里算起。上一级 C:/data/workspace/41 是主 agent 的工作文件夹。除了主 agent 的工作文件夹和 C:/data/workspace/skills（skill 都在这里），不要读取 C:/data 里的其他文件，那里存着密钥和所有对话。",
 		);
 		const sandbox = sandboxEnvironmentText({
 			workspace: "/workspace/41/a5400",
@@ -199,18 +209,22 @@ describe("系统提示片段的内容", () => {
 		for (const text of texts) expect(text).not.toContain("先问用户");
 	});
 
-	it("片段拿不到 TGA 的执行环境时抛错，不返回空：这样 pi-durable 沿用已经显示的内容", () => {
-		// 片段 environment 用不到记忆和取消定时任务的函数。
-		const section = tgaExtension(
+	it("片段拿不到 TGA 的执行环境时抛错，不返回空：这样 pi-durable 沿用已经显示的内容", async () => {
+		// 片段 environment、skills 用不到记忆和取消定时任务的函数；skill 的目录在看文件夹之前就因为没有执行环境抛错。
+		const sections = tgaExtension(
 			"data",
 			{ exa: new ExaConnection(), log: () => {} },
 			undefined as never,
+			new Skills("data", () => {}),
 			undefined as never,
-		).sections?.find((item) => item.key === "environment");
-		if (section === undefined) throw new Error("TGA 扩展没有片段 environment");
+		).sections;
+		const environment = sections?.find((item) => item.key === "environment");
+		const skills = sections?.find((item) => item.key === "skills");
+		if (environment === undefined || skills === undefined) throw new Error("TGA 扩展没有片段 environment 或 skills");
 		// 没有执行环境，或者是别的执行环境（没有系统和数据目录可取）。
 		for (const env of [undefined, new NodeExecutionEnv({ cwd: "." })]) {
-			expect(() => section.render({ env } as never, BACKGROUND_CONTEXT)).toThrow("没有执行环境");
+			expect(() => environment.render({ env } as never, BACKGROUND_CONTEXT)).toThrow("没有执行环境");
+			await expect(async () => skills.render({ env } as never, BACKGROUND_CONTEXT)).rejects.toThrow("没有执行环境");
 		}
 	});
 });
@@ -234,6 +248,34 @@ describe("发给模型的请求", () => {
 		const tagged = `<environment>\n${expected}\n</environment>`;
 		expect(requests.map(environmentOf)).toEqual([tagged, tagged]);
 		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(1);
+	});
+
+	it("片段 skills 一直有；放进一个 skill 以后，下一次请求的目录就有它、多一条 pi.system；只改正文不多", async () => {
+		const { faux, connect, dataDir } = await startTestServer();
+		const requests: (readonly Message[])[] = [];
+		faux.setResponses([recordTo(requests, "一"), recordTo(requests, "二"), recordTo(requests, "三")]);
+		const client = await connect();
+		await watchRoot(client);
+		const root = localSkillsRoot(process.platform, dataDir);
+		const tagged = (text: string) => `<skills>\n${text}\n</skills>`;
+
+		await ask(client, "第一个问题", 1);
+		expect(sectionOf(requests[0]!, "skills")).toBe(tagged(skillsSection({ skills: [], problems: [] }, root)));
+		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(1);
+
+		// 不重启后端，直接放进一本。
+		const path = join(dataDir, "workspace", "skills", "pdf", "SKILL.md");
+		await mkdir(dirname(path), { recursive: true });
+		await writeFile(path, "---\nname: pdf\ndescription: 处理 PDF。\n---\n\n# 做法\n");
+		await ask(client, "第二个问题", 2);
+		const catalog = { skills: [{ folder: "pdf", name: "pdf", description: "处理 PDF。" }], problems: [] };
+		expect(sectionOf(requests[1]!, "skills")).toBe(tagged(skillsSection(catalog, root)));
+		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(2);
+
+		await writeFile(path, "---\nname: pdf\ndescription: 处理 PDF。\n---\n\n# 新的做法\n\n先看页数。\n");
+		await ask(client, "第三个问题", 3);
+		expect(sectionOf(requests[2]!, "skills")).toBe(tagged(skillsSection(catalog, root)));
+		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(2);
 	});
 
 	it("用户消息开头带发送时间；存下来的消息和对话列表的标题都不带", async () => {

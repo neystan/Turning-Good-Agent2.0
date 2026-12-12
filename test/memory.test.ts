@@ -537,7 +537,7 @@ describe("全文索引经过后端", () => {
 });
 
 describe("系统提示", () => {
-	it("片段 memory 的全文，排在 tga_md 后面、environment 前面", async () => {
+	it("片段 memory 的全文，排在 tga_md 后面、environment 和 skills 前面", async () => {
 		const dataDir = await tempDataDir();
 		const { server, faux } = await start(dataDir);
 		await writeFile(join(dataDir, "TGA.md"), "## 用户\n称呼：小林\n");
@@ -551,7 +551,7 @@ describe("系统提示", () => {
 		await ask(server.root, "你好");
 		const system = requests[0]?.find((message) => message.role === "system");
 		const sections = system?.role === "system" ? (system.sections ?? {}) : {};
-		expect(Object.keys(sections)).toEqual(["tga_md", "memory", "environment"]);
+		expect(Object.keys(sections)).toEqual(["tga_md", "memory", "environment", "skills"]);
 		expect(sections.memory).toBe(`<memory>\n${MEMORY_SECTION}\n</memory>`);
 		expect(MEMORY_SECTION).toContain('开头一行是"（以下是根据这句话自动找到的笔记……）"，那不是用户说的话。');
 	});

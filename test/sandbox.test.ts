@@ -2,7 +2,7 @@
 // Linux 上没有 Podman 或没有镜像时，建容器失败，这些测试跟着失败，不跳过。
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
@@ -164,6 +164,44 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 		const section = system?.role === "system" ? system.sections?.environment : undefined;
 		const expected = sandboxEnvironmentText({ workspace: "/workspace/1", timeZone: systemZone });
 		expect(section).toBe(`<environment>\n${expected}\n</environment>`);
+	}, 60_000);
+
+	it("skill：目录里写的是容器里的路径；模型在容器里读得到 SKILL.md，跑得了它带的脚本", async () => {
+		const { faux, connect, dataDir } = await startTestServer({ sandbox: sandbox.name });
+		// 服务器上，数据目录的 workspace/ 是容器工作文件夹的另一个入口（绑定挂载，部署说明 9.1）。测试里两个是分开的
+		// 临时目录，用链接模拟：后端看数据目录的 workspace/skills，看到的就是容器里的 /workspace/skills。
+		await symlink(sandbox.workspace, join(dataDir, "workspace"), "dir");
+		const folder = join(sandbox.workspace, "skills", "hello");
+		await mkdir(join(folder, "scripts"), { recursive: true });
+		await writeFile(
+			join(folder, "SKILL.md"),
+			"---\nname: hello\ndescription: 打招呼。\n---\n\n运行 scripts/hello.sh 加上名字。\n",
+		);
+		await writeFile(join(folder, "scripts", "hello.sh"), 'echo "你好，$1"\n');
+		let request: readonly Message[] = [];
+		faux.setResponses([
+			(context: { messages: readonly Message[] }) => {
+				request = context.messages;
+				return callTools(
+					["read", { path: "/workspace/skills/hello/SKILL.md" }],
+					["bash", { command: "bash /workspace/skills/hello/scripts/hello.sh 小林" }],
+				);
+			},
+			fauxAssistantMessage("打过招呼了"),
+		]);
+		const client = await connect();
+		okValue(await client.request({ type: "watch", conversationId: 1 }));
+		await ask(client, "用 hello 打个招呼", "打过招呼了");
+
+		const system = request.find((message) => message.role === "system");
+		const skills = system?.role === "system" ? system.sections?.skills : undefined;
+		expect(skills).toContain("skill 是针对某类任务的操作手册。/workspace/skills/ 下每个文件夹是一个 skill");
+		expect(skills).toContain("- hello（/workspace/skills/hello/SKILL.md）\n  打招呼。");
+		const [read, bash] = toolResults(client.views.get(1));
+		expect(read).toMatchObject({ name: "read", isError: false });
+		expect(read!.text).toContain("运行 scripts/hello.sh 加上名字。");
+		expect(bash).toMatchObject({ name: "bash", isError: false });
+		expect(bash!.text).toContain("你好，小林");
 	}, 60_000);
 
 	it("每个对话用自己的浏览器：两个对话各开一个网页，取标题各是各的；都关掉以后没有留下浏览器", async () => {

@@ -29,7 +29,8 @@
 		"onnxruntime-node": "1.30.0",
 		"piscina": "5.4.0",
 		"turndown": "7.2.5",
-		"ws": "8.23.1"
+		"ws": "8.23.1",
+		"yaml": "2.9.1"
 	},
 	"overrides": {
 		"cross-spawn": "7.1.2",

@@ -80,7 +80,7 @@ describe("子 agent 的写法", () => {
 		expect(text).toContain("主 agent 只看得到你这一轮最后的回答");
 		expect(text).toContain("主 agent 的工作文件夹是上一级");
 		expect(text).toContain(
-			"你不能记笔记、改 TGA.md、建定时任务、派子 agent 或起后台命令；bash 的命令最多跑 10 分钟。",
+			"你不能记笔记、改 TGA.md、建定时任务、派子 agent 或起后台命令，也不要新建、修改或删除 skill；bash 的命令最多跑 10 分钟。",
 		);
 	});
 
