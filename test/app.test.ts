@@ -1398,4 +1398,72 @@ describe("后台的活（/tasks）", () => {
 		expect(connection.tasks).toHaveBeenCalledTimes(2);
 		expect(connection.send).not.toHaveBeenCalled();
 	});
+
+	it("执行过的 /usage、/tasks 进输入框历史，↑ 翻出来回车再执行一次", async () => {
+		const { terminal, connection } = open(EMPTY);
+		/** 依次按下 keys，等输入框里出现 command，回车执行，等面板显示出 text，再按 Esc 关掉。 */
+		const run = async (keys: readonly string[], command: string, text: string) => {
+			let mark = terminal.output.length;
+			for (const key of keys) terminal.type(key);
+			await vi.waitFor(() => expect(screen(terminal, mark)).toContain(command));
+			mark = terminal.output.length;
+			terminal.type(KEY.enter);
+			await vi.waitFor(() => expect(screen(terminal, mark)).toContain(text));
+			terminal.type(KEY.esc);
+		};
+		await run(["/usage"], "/usage", "所有对话合计");
+		await run(["/tasks"], "/tasks", "现在没有在等的定时任务");
+		// ↑ 翻出上一条命令（/tasks），回车再执行一次；再往上是 /usage。
+		await run([KEY.up], "/tasks", "现在没有在等的定时任务");
+		expect(connection.tasks).toHaveBeenCalledTimes(2);
+		await run([KEY.up, KEY.up], "/usage", "所有对话合计");
+		expect(connection.usage).toHaveBeenCalledTimes(2);
+		expect(connection.abort).not.toHaveBeenCalled();
+		expect(connection.send).not.toHaveBeenCalled();
+	});
+
+	it("读取还没回来时又打开了别的面板：读回来以后不换掉它", async () => {
+		const { terminal, connection } = open(EMPTY);
+		/** 等一会儿，让迟到的回应和随后的重画都做完。 */
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+		// /tasks 的回应先压着，这期间打开 /usage 的面板。
+		let releaseTasks: (value: ResultValue["tasks"]) => void = () => {};
+		connection.tasks.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					releaseTasks = resolve;
+				}),
+		);
+		terminal.type("/tasks");
+		terminal.type(KEY.enter);
+		terminal.type("/usage");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("所有对话合计"));
+		let mark = terminal.output.length;
+		releaseTasks({ now: 0, groups: [] });
+		await settle();
+		expect(screen(terminal, mark)).not.toContain("现在没有在等的定时任务");
+		terminal.type(KEY.esc);
+
+		// 反过来：/usage 的回应压着，这期间打开 /tasks 的面板。
+		let releaseUsage: (value: ResultValue["usage"]) => void = () => {};
+		connection.usage.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					releaseUsage = resolve;
+				}),
+		);
+		terminal.type("/usage");
+		terminal.type(KEY.enter);
+		mark = terminal.output.length;
+		terminal.type("/tasks");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("现在没有在等的定时任务"));
+		mark = terminal.output.length;
+		releaseUsage({ models: {}, tools: {} });
+		await settle();
+		expect(screen(terminal, mark)).not.toContain("所有对话合计");
+		expect(connection.abort).not.toHaveBeenCalled();
+	});
 });

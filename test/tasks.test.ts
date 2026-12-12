@@ -1,5 +1,6 @@
 // tasks 请求（阶段文档 B-8 的 6.3）经过后端的测试：假模型调用 schedule、subagent 和后台的 bash，建出三种任务，
 // 经网关的 tasks 请求看分组、组的先后、组里的先后和每项的字段。主对话和子对话共用一个假模型，按最后一条消息里的指令回答。
+import { setTimeout as sleep } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
 	type AssistantMessage,
@@ -22,18 +23,19 @@ const linux = process.platform === "linux";
 const systemZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 /** 假时钟的起点：2026-12-12 06:00（UTC）。 */
 const T0 = Date.UTC(2026, 11, 12, 6, 0);
+const MINUTE = 60_000;
 
 /**
  * 假模型的一次回答：工具结果回"好了"，后端送来的子 agent、后台命令的消息回"收到"；其余按指令：
- * 建:<cron>:<周期|一次>:<内容>、取消:<编号>、派:<任务>、停:<编号>、后台:<命令>、问:<词>（答:<词>）、
- * 等:（挂住，直到被中止）。
+ * 建:<cron>:<周期|一次>:<内容>（内容可以跨行）、取消:<编号>、派:<任务>、发:<编号>:<话>、停:<编号>、
+ * 后台:<命令>（时限 3600 秒）、问:<词>（答:<词>）、等:（挂住，直到被中止）。
  */
 function answer(context: { messages: readonly Message[] }, options?: SimpleStreamOptions) {
 	const last = context.messages.findLast((message) => message.role !== "system");
 	const text = last === undefined ? "" : messageText(last);
 	if (last?.role === "toolResult") return fauxAssistantMessage("好了");
 	if (text.includes("［子 agent") || text.includes("［后台命令")) return fauxAssistantMessage("收到");
-	let match = /建:([^:]+):(周期|一次):(.+)/u.exec(text);
+	let match = /建:([^:]+):(周期|一次):(.+)/su.exec(text);
 	if (match !== null) {
 		return calls([
 			"schedule",
@@ -44,10 +46,12 @@ function answer(context: { messages: readonly Message[] }, options?: SimpleStrea
 	if (match !== null) return calls(["schedule", { action: "cancel", id: match[1] }]);
 	match = /派:(.+)/u.exec(text);
 	if (match !== null) return calls(["subagent", { action: "spawn", task: match[1] }]);
+	match = /发:(\w+):(.+)/u.exec(text);
+	if (match !== null) return calls(["subagent", { action: "send", id: match[1], message: match[2] }]);
 	match = /停:(\S+)/u.exec(text);
 	if (match !== null) return calls(["subagent", { action: "stop", id: match[1] }]);
 	match = /后台:(.+)/u.exec(text);
-	if (match !== null) return calls(["bash", { command: match[1], run_in_background: true }]);
+	if (match !== null) return calls(["bash", { command: match[1], run_in_background: true, timeout: 3600 }]);
 	match = /问:(\S+)/u.exec(text);
 	if (match !== null) return fauxAssistantMessage(`答:${match[1]}`);
 	if (text.includes("等:")) {
@@ -102,28 +106,34 @@ async function setup(clock?: FakeClock) {
 }
 
 describe("tasks 请求", () => {
-	it("按为哪个对话干活分组，组头的标题、组的先后和 /list 一样；组里先定时任务（按下次）、再子 agent；取消了的、闲着的不列", async () => {
+	it("按为哪个对话干活分组，组头的标题、组的先后和 /list 一样；组里先定时任务（按下次）、再子 agent；内容合成一行、只送前 200 个字；取消了的、闲着的不列", async () => {
 		const clock = new FakeClock(T0);
 		const { server } = await setup(clock);
 		expect(await tasks(server)).toEqual({ now: T0, groups: [] });
 
 		const first = await newConversation(server);
 		const second = await newConversation(server);
-		await ask(first, "建:0 9 * * *:周期:每天的简报");
-		const daily = await lastId(first);
+		// 先建下次晚的，再建下次早的：组里按下次的时间排，不按编号。
 		await ask(first, "建:0 15 24 12 *:一次:提醒打电话");
 		const once = await lastId(first);
+		await ask(first, `建:0 9 * * *:周期:  每天的简报\n第二行  有空格  ${"长".repeat(200)}`);
+		const daily = await lastId(first);
 		await ask(second, "建:0 8 * * *:周期:第二个对话的提醒");
 		const morning = await lastId(second);
-		await ask(first, "派:等:一直做的活");
+		// 下次的时间一样的，按编号排。
+		await ask(second, "建:0 8 * * *:周期:同一时间的另一个");
+		const alsoMorning = await lastId(second);
+		await ask(first, "派:等:一直  做的活，这条消息要超过三十个字才能看出有没有被截短，所以写得长一点");
 		const working = await lastId(first);
 		// 第二个对话派的子 agent 很快答完，送回以后就闲着了。
 		await ask(second, "派:问:很快");
 		await waitForHeader(second, "［子 agent");
+		// 过 5 分钟再看：now 是后端的时钟，子 agent 开始的时间还是派它的时候。
+		await clock.advanceTo(T0 + 5 * MINUTE);
 
 		const next = (cron: string) => checkCron(cron, systemZone, T0, 1).runs[0];
 		const listed = await tasks(server);
-		expect(listed.now).toBe(T0);
+		expect(listed.now).toBe(T0 + 5 * MINUTE);
 		// 第二个对话最近有消息（子 agent 送回的回答），排在前面。
 		expect(listed.groups).toEqual([
 			{
@@ -139,11 +149,20 @@ describe("tasks 请求", () => {
 						delivering: false,
 						content: "第二个对话的提醒",
 					},
+					{
+						kind: "schedule",
+						id: alsoMorning,
+						recurring: true,
+						cron: "0 8 * * *",
+						next: next("0 8 * * *"),
+						delivering: false,
+						content: "同一时间的另一个",
+					},
 				],
 			},
 			{
 				conversationId: first.id,
-				title: "建:0 9 * * *:周期:每天的简报",
+				title: "建:0 15 24 12 *:一次:提醒打电话",
 				tasks: [
 					{
 						kind: "schedule",
@@ -152,7 +171,8 @@ describe("tasks 请求", () => {
 						cron: "0 9 * * *",
 						next: next("0 9 * * *"),
 						delivering: false,
-						content: "每天的简报",
+						// 空白（包括换行）合成一个空格，只留前 200 个字。
+						content: `每天的简报 第二行 有空格 ${"长".repeat(186)}`,
 					},
 					{
 						kind: "schedule",
@@ -163,7 +183,12 @@ describe("tasks 请求", () => {
 						delivering: false,
 						content: "提醒打电话",
 					},
-					{ kind: "subagent", id: working, since: T0, message: "等:一直做的活" },
+					{
+						kind: "subagent",
+						id: working,
+						since: T0,
+						message: "等:一直 做的活，这条消息要超过三十个字才能看出有没有被截短，所以写得长一点",
+					},
 				],
 			},
 		]);
@@ -177,29 +202,73 @@ describe("tasks 请求", () => {
 				const after = await tasks(server);
 				expect(after.groups.map((group) => [group.conversationId, group.tasks.map((item) => item.id)])).toEqual([
 					[first.id, [daily]],
-					[second.id, [morning]],
+					[second.id, [morning, alsoMorning]],
 				]);
 			},
 			{ timeout: 10_000, interval: 50 },
 		);
 	}, 30_000);
 
+	it("同一个对话里几个子 agent 在干活时，按手上那条消息送出的先后排，不按编号", async () => {
+		const clock = new FakeClock(T0);
+		const { server } = await setup(clock);
+		const conversation = await newConversation(server);
+		// 甲先派，很快答完，闲下来；乙后派，一直在干活。
+		await ask(conversation, "派:问:甲");
+		const early = await lastId(conversation);
+		await waitForHeader(conversation, "［子 agent");
+		await ask(conversation, "派:等:乙");
+		const late = await lastId(conversation);
+		// 过一分钟再给甲发一条一直做的：甲的编号小，手上那条消息却送得晚。
+		await clock.advanceTo(T0 + MINUTE);
+		await ask(conversation, `发:${early}:等:甲的第二件事`);
+		expect((await tasks(server)).groups).toEqual([
+			{
+				conversationId: conversation.id,
+				title: "派:问:甲",
+				tasks: [
+					{ kind: "subagent", id: late, since: T0, message: "等:乙" },
+					{ kind: "subagent", id: early, since: T0 + MINUTE, message: "等:甲的第二件事" },
+				],
+			},
+		]);
+	}, 30_000);
+
 	it.runIf(linux)(
-		"后台命令：跑着的时候列在起它的对话下面，写明最多跑多久；跑完就不列了",
+		"后台命令：跑着的时候列在起它的对话下面，排在子 agent 前面，写明起的时间和最多跑多久；跑完就不列了",
 		async () => {
 			const { server } = await setup();
 			const conversation = await newConversation(server);
-			await ask(conversation, "后台:sleep 3");
-			const id = await lastId(conversation);
+			const before = Date.now();
+			await ask(conversation, "后台:  sleep 5;   echo 好了");
+			const after = Date.now();
+			const command = await lastId(conversation);
+			await ask(conversation, "派:等:后台测试里的子 agent");
+			const child = await lastId(conversation);
+			// 让"跑了多久"至少有 1 秒。
+			await sleep(1100);
 			const running = await tasks(server);
 			expect(running.groups).toHaveLength(1);
-			const [item] = running.groups[0]?.tasks ?? [];
-			expect(item).toMatchObject({ kind: "command", id, timeoutSeconds: 1800, command: "sleep 3" });
+			const [item, subagent] = running.groups[0]?.tasks ?? [];
+			// 命令的空白合成一个空格、去掉首尾空白；时限是调用时给的。
+			expect(item).toMatchObject({
+				kind: "command",
+				id: command,
+				timeoutSeconds: 3600,
+				command: "sleep 5; echo 好了",
+			});
 			if (item?.kind !== "command") throw new Error("不是后台命令");
-			expect(item.startedAt).toBeLessThanOrEqual(running.now);
+			expect(item.startedAt).toBeGreaterThanOrEqual(before);
+			expect(item.startedAt).toBeLessThanOrEqual(after);
+			expect(running.now - item.startedAt).toBeGreaterThanOrEqual(1000);
+			expect(subagent).toMatchObject({ kind: "subagent", id: child });
 
+			await ask(conversation, `停:${child}`);
 			await waitForHeader(conversation, "［后台命令");
-			expect((await tasks(server)).groups).toEqual([]);
+			await vi.waitFor(async () => expect((await tasks(server)).groups).toEqual([]), {
+				timeout: 10_000,
+				interval: 50,
+			});
 		},
 		30_000,
 	);

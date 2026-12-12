@@ -1085,6 +1085,31 @@ describe("列出模型和换模型", () => {
 	});
 });
 
+describe("读取用量和任务（B-8）", () => {
+	it("读取所有对话的用量合计和后台的任务：内容和后端给的一致，成功时清除上一次的失败原因", async () => {
+		const { server } = await startTestServer();
+		const probe = openProbe({ url: urlOf(server.port), token: server.token, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+
+		await probe.connection.setModel({ provider: "faux", modelId: "nope" });
+		expect(probe.connection.state.error).toBe("没有模型 faux/nope");
+		expect(await probe.connection.usage()).toEqual(await server.harness.usage(BACKGROUND_CONTEXT));
+		expect(probe.connection.state.error).toBeUndefined();
+
+		await probe.connection.setModel({ provider: "faux", modelId: "nope" });
+		expect(await probe.connection.tasks()).toEqual({ now: expect.any(Number), groups: [] });
+		expect(probe.connection.state.error).toBeUndefined();
+	});
+
+	it("没连上时不能读取用量和任务，并提示原因", async () => {
+		const probe = openProbe({ url: urlOf(await freePort()), token: TOKEN, conversationId: 1 });
+		expect(await probe.connection.usage()).toBeUndefined();
+		expect(probe.connection.state.error).toBe("没有连上后端，无法读取用量");
+		expect(await probe.connection.tasks()).toBeUndefined();
+		expect(probe.connection.state.error).toBe("没有连上后端，无法读取任务");
+	});
+});
+
 describe("识别接口地址和添加厂商", () => {
 	// 虚构的地址和密钥；这些测试不请求模型。
 	const KEY = "test-key-connection-add";

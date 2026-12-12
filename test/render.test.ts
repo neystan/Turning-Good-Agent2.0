@@ -771,12 +771,13 @@ describe("状态栏", () => {
 		const agent = { model: { provider: "deepseek", modelId: "deepseek-flash" } };
 		const line = (ledger: unknown) =>
 			plain(statusText(stateWith({ docs: { "pi.live": {}, "pi.agent": agent, "pi.usage": ledger } })));
-		// 模型和工具两部分都算：300k + 35k + 900k + 1k 个 token，费用 0.137 + 0.0004。
+		// 模型和工具两部分都算，token 数是输入、输出、缓存读、缓存写之和：300k + 35k + 800k + 100k + 90k 个，
+		// 费用 0.137 + 0.0024。少算工具或缓存写都会变成 1.2M。
 		const priced = {
-			models: { "deepseek/deepseek-flash": usage(300_000, 35_000, 900_000, 0, 0.137) },
-			tools: { web_fetch: usage(1000, 0, 0, 0, 0.0004) },
+			models: { "deepseek/deepseek-flash": usage(300_000, 35_000, 800_000, 100_000, 0.137) },
+			tools: { web_fetch: usage(90_000, 0, 0, 0, 0.0024) },
 		};
-		expect(line(priced)).toEqual(["已连接 · #1 · 空闲 · deepseek/deepseek-flash · 1.2M token · 约 $0.137"]);
+		expect(line(priced)).toEqual(["已连接 · #1 · 空闲 · deepseek/deepseek-flash · 1.3M token · 约 $0.139"]);
 		// 自定义厂商的模型费用记为 0：只写 token。
 		const unpriced = { models: { "my-proxy/model-a": usage(1200, 300, 0, 0, 0) }, tools: {} };
 		expect(line(unpriced)).toEqual(["已连接 · #1 · 空闲 · deepseek/deepseek-flash · 1.5k token"]);

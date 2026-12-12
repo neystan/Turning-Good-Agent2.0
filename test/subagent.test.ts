@@ -99,7 +99,7 @@ class Router {
 				{ length: Number(match[1]) },
 				(_, index): [string, { action: string; task: string }] => [
 					"subagent",
-					{ action: "spawn", task: `等:${index}` },
+					{ action: "spawn", task: `等:${index}${"很长的任务说明".repeat(5)}` },
 				],
 			);
 			return calls(...spawns);
@@ -413,7 +413,10 @@ describe("子 agent：上限、时限、出错、截断、去重", () => {
 		const lines = refused.text.split("\n");
 		const header = "这个对话同时在干活的子 agent 最多 10 个，现在已经有 10 个：";
 		expect(lines.some((line) => line.endsWith(header))).toBe(true);
-		expect(lines.filter((line) => /^- a\d+（做了 不到 1 秒）等:\d$/u.test(line))).toHaveLength(10);
+		// 每个写手上那条消息的开头：30 个字，后面加"…"。
+		expect(
+			lines.filter((line) => /^- a\d+（做了 不到 1 秒）等:\d(很长的任务说明){3}很长的任务说…$/u.test(line)),
+		).toHaveLength(10);
 		expect(lines).toContain("等其中一个做完，或者用 stop 停掉不用的，再派新的。");
 
 		const other = await newConversation(server);

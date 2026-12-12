@@ -17,7 +17,7 @@ function columnOf(line: string, word: string): number {
 }
 
 describe("/tasks 的面板（阶段文档 B-8 的 6.3）", () => {
-	it("每组先是组头，下面每项一行：种类和编号、状态、内容；时间按这台电脑的时区写，用时按后端的 now 算；各段对齐", () => {
+	it("每组先是组头，下面每项一行：种类和编号、状态、内容；时间按这台电脑的时区写，用时按后端的 now 算；前两段在所有组里对齐，列宽按所有组里最宽的算", () => {
 		const result: ResultValue["tasks"] = {
 			now: NOW,
 			groups: [
@@ -36,7 +36,7 @@ describe("/tasks 的面板（阶段文档 B-8 的 6.3）", () => {
 						},
 						{
 							kind: "command",
-							id: "b5300",
+							id: "b53000",
 							startedAt: NOW - 12 * MINUTE - 30_000,
 							timeoutSeconds: 7200,
 							command: "python train.py --epochs 50",
@@ -61,7 +61,7 @@ describe("/tasks 的面板（阶段文档 B-8 的 6.3）", () => {
 							kind: "schedule",
 							id: "s5211",
 							recurring: true,
-							cron: "*/5 * * * *",
+							cron: "*/15 8-18 * * 1-5",
 							next: NOW,
 							delivering: true,
 							content: "到点的那个",
@@ -76,26 +76,27 @@ describe("/tasks 的面板（阶段文档 B-8 的 6.3）", () => {
 		const escaped = (text: string) => text.replace(/[*]/gu, "\\*");
 		expect(lines[1]).toMatch(
 			new RegExp(
-				`^ {2}定时任务 s5200 {2}周期 ${escaped("0 9 * * *")} {2}下次 ${localTimeText(NOW + 3 * HOUR)} +给用户写今天的简报$`,
+				`^ {2}定时任务 s5200 +周期 ${escaped("0 9 * * *")} {2}下次 ${localTimeText(NOW + 3 * HOUR)} +给用户写今天的简报$`,
 				"u",
 			),
 		);
 		expect(lines[2]).toMatch(
-			/^ {2}后台命令 b5300 {2}跑了 12 分 30 秒（最多 2 小时） +python train\.py --epochs 50$/u,
+			/^ {2}后台命令 b53000 {2}跑了 12 分 30 秒（最多 2 小时） +python train\.py --epochs 50$/u,
 		);
-		expect(lines[3]).toMatch(/^ {2}子 agent a5400 {2}做了 3 分 +查三家公司家用车的车险报价$/u);
+		expect(lines[3]).toMatch(/^ {2}子 agent a5400 +做了 3 分 +查三家公司家用车的车险报价$/u);
 		expect(lines[4]).toBe("#12 （还没有消息）");
 		expect(lines[5]).toMatch(
-			new RegExp(`^ {2}定时任务 s5210 {2}只一次  ${localTimeText(NOW + 9 * HOUR)} +提醒用户给房东打电话。$`, "u"),
+			new RegExp(`^ {2}定时任务 s5210 +只一次 {2}${localTimeText(NOW + 9 * HOUR)} +提醒用户给房东打电话。$`, "u"),
 		);
-		expect(lines[6]).toMatch(/^ {2}定时任务 s5211 {2}周期 \*\/5 \* \* \* \* {2}到点了，正在送出 +到点的那个$/u);
+		expect(lines[6]).toMatch(/^ {2}定时任务 s5211 +周期 \*\/15 8-18 \* \* 1-5 {2}到点了，正在送出 {2}到点的那个$/u);
 		// 时间的写法：月-日 星期 时:分。
 		expect(localTimeText(NOW)).toMatch(/^\d{2}-\d{2} 周[一二三四五六日] \d{2}:\d{2}$/u);
-		// 状态和内容两段在所有组里对齐。
+		// 状态和内容两段在所有组里对齐：编号最长的（b53000）定第一段的宽，第二组的周期定第二段的宽。
 		const rows = [lines[1], lines[2], lines[3], lines[5], lines[6]] as string[];
+		const statuses = ["周期 0 9", "跑了", "做了", "只一次", "周期 */15"];
 		const contents = ["给用户写今天的简报", "python train.py", "查三家公司", "提醒用户", "到点的那个"];
+		expect(new Set(rows.map((row, i) => columnOf(row, statuses[i] as string))).size).toBe(1);
 		expect(new Set(rows.map((row, i) => columnOf(row, contents[i] as string))).size).toBe(1);
-		expect(new Set(rows.map((row) => columnOf(row, row.trim().split("  ")[1] as string))).size).toBe(1);
 	});
 
 	it("一样都没有时只有一行说明", () => {

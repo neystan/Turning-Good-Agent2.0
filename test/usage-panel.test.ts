@@ -55,6 +55,21 @@ describe("/usage 的面板（阶段文档 B-8 的 6.2）", () => {
 		]);
 	});
 
+	it("缓存命中率是缓存读占输入（输入、缓存读、缓存写之和）的百分比，四舍五入取整", () => {
+		const total = {
+			models: {
+				// 200 ÷ 300 = 66.7%，写 67%。
+				"a/round": usage(100, 10, 200, 0, 0.002),
+				// 600 ÷ 1000 = 60%：分母算上缓存写。
+				"b/write": usage(100, 10, 600, 300, 0.001),
+			},
+			tools: {},
+		};
+		const lines = usageLines(1, undefined, total);
+		expect(lines[3]).toMatch(/^ {2}a\/round +输入 300（缓存命中 67%） +输出 10 +约 \$0\.002$/u);
+		expect(lines[4]).toMatch(/^ {2}b\/write +输入 1\.0k（缓存命中 60%） +输出 10 +约 \$0\.001$/u);
+	});
+
 	it("费用一样时按 token 数排，再一样按名字；名字来自后端，去掉控制序列", () => {
 		const total = {
 			models: {

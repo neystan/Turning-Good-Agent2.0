@@ -54,18 +54,12 @@ describe("tga cli", () => {
 		expect(status).toBe(0);
 		expect(stdout).toContain("用法：tga cli");
 		expect(stdout).toContain("Ctrl+C");
-		for (const command of [
-			"/new",
-			"/list",
-			"/switch [编号]",
-			"/model ",
-			"/model 厂商/模型",
-			"/model add",
-			"/usage",
-			"/tasks",
-		]) {
+		for (const command of ["/new", "/list", "/switch [编号]", "/model ", "/model 厂商/模型", "/model add"]) {
 			expect(stdout).toContain(command);
 		}
+		// Esc 那一行里也写着 /usage、/tasks，所以命令要按行查。
+		expect(stdout).toMatch(/^ {2}\/usage +看用量/mu);
+		expect(stdout).toMatch(/^ {2}\/tasks +看后台在干什么/mu);
 		expect(stdout).toContain("--config <文件>");
 		expect(stderr).toBe("");
 	}, 30_000);
