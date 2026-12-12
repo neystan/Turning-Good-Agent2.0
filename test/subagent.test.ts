@@ -14,6 +14,7 @@ import {
 import { type Conversation, type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import { listConversations } from "../src/server/conversations.ts";
+import { SUBAGENT_NOTICE } from "../src/server/header-line.ts";
 import { latestEntries } from "../src/server/memory/history.ts";
 import { RELAY_KIND } from "../src/server/relay.ts";
 import { SubagentDoc } from "../src/server/subagent/child.ts";
@@ -228,7 +229,7 @@ describe("子 agent：派、送回、子对话", () => {
 		expect(result.details).toEqual({ action: "spawn", id, conversationId: result.childId });
 
 		const [report] = await waitForReports(main);
-		expect(report).toBe(`［子 agent ${id} 回答了：问:车险］\n答:车险`);
+		expect(report).toBe(`［子 agent ${id} 回答了：问:车险］\n${SUBAGENT_NOTICE}\n答:车险`);
 		await waitForAnswer(main, "收到子 agent 的消息");
 		// 子对话归主对话的锚任务；锚任务和送信任务都结束了。
 		const record = await server.harness.commit((tx) => tx.conversation(result.childId), ctx);
@@ -315,9 +316,9 @@ describe("子 agent：派、送回、子对话", () => {
 		await ask(main, `发:${childId}:问:三`);
 		const all = await waitForReports(main, 3);
 		expect(all).toEqual([
-			`［子 agent a${childId} 回答了：问:一］\n答:一`,
-			`［子 agent a${childId} 回答了：问:二］\n答:二`,
-			`［子 agent a${childId} 回答了：问:三］\n答:三`,
+			`［子 agent a${childId} 回答了：问:一］\n${SUBAGENT_NOTICE}\n答:一`,
+			`［子 agent a${childId} 回答了：问:二］\n${SUBAGENT_NOTICE}\n答:二`,
+			`［子 agent a${childId} 回答了：问:三］\n${SUBAGENT_NOTICE}\n答:三`,
 		]);
 		const child = await server.harness.conversation(childId, ctx);
 		if (child === undefined) throw new Error("子对话不存在");
@@ -372,7 +373,9 @@ describe("子 agent：派、送回、子对话", () => {
 		await waitForToolCall(child);
 		await main.abort(ctx);
 		const [report] = await waitForReports(main);
-		expect(report).toMatch(new RegExp(`^［子 agent a${childId} 回答了：慢:2］\\n工具结果：`, "u"));
+		expect(report).toMatch(
+			new RegExp(`^［子 agent a${childId} 回答了：慢:2］\\n${SUBAGENT_NOTICE}\\n工具结果：`, "u"),
+		);
 	}, 30_000);
 
 	it("主对话正忙时：回答在当前这一步做完以后并进这一轮，模型在同一轮里接着回答，不另开一轮", async () => {
@@ -388,7 +391,9 @@ describe("子 agent：派、送回、子对话", () => {
 			"pi.user",
 			"pi.assistant",
 		]);
-		expect(textOf(kinds[4]!)).toMatch(/^［子 agent a\d+ 回答了：问:快］\n答:快$/u);
+		expect(textOf(kinds[4]!)).toMatch(
+			new RegExp(`^［子 agent a\\d+ 回答了：问:快］\\n${SUBAGENT_NOTICE}\\n答:快$`, "u"),
+		);
 		expect(textOf(kinds[5]!)).toBe("收到子 agent 的消息");
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		expect((await entries(main)).filter((entry) => entry.kind === "pi.assistant")).toHaveLength(2);
@@ -443,7 +448,7 @@ describe("子 agent：上限、时限、出错、截断、去重", () => {
 		const long = await call({ action: "spawn", task: "\n  问:修剪  \n", timeout: 99_999 });
 		expect(long.text).toContain("最多做 2 小时；");
 		const [report] = await waitForReports(main);
-		expect(report).toBe(`［子 agent a${long.childId} 回答了：问:修剪］\n答:修剪`);
+		expect(report).toBe(`［子 agent a${long.childId} 回答了：问:修剪］\n${SUBAGENT_NOTICE}\n答:修剪`);
 		const child = await server.harness.conversation(long.childId, ctx);
 		if (child === undefined) throw new Error("子对话不存在");
 		expect((await entries(child)).filter((entry) => entry.kind === "pi.user").map(textOf)).toEqual(["问:修剪"]);
@@ -462,7 +467,9 @@ describe("子 agent：上限、时限、出错、截断、去重", () => {
 		expect(await reports(main)).toEqual([]);
 		await clock.advanceTo(T0 + 61_000);
 		const [report] = await waitForReports(main);
-		expect(report).toBe(`［子 agent a${result.childId} 超时被停了：做满了 1 分，没做完］\n最后说到：我先查一下`);
+		expect(report).toBe(
+			`［子 agent a${result.childId} 超时被停了：做满了 1 分，没做完］\n${SUBAGENT_NOTICE}\n最后说到：我先查一下`,
+		);
 		expect((await server.harness.snapshot(LiveDoc, result.childId, ctx))?.run).toBeUndefined();
 	}, 30_000);
 
@@ -507,7 +514,9 @@ describe("子 agent：上限、时限、出错、截断、去重", () => {
 		const [report] = await waitForReports(main);
 		const [head, ...body] = report!.split("\n");
 		expect(head).toBe(`［子 agent a${childId} 回答了：长:20005］`);
-		expect(body.join("\n")).toBe(`${"字".repeat(20_000)}\n……（后面还有 5 字，完整的在子对话 a${childId} 里）`);
+		expect(body.join("\n")).toBe(
+			`${SUBAGENT_NOTICE}\n${"字".repeat(20_000)}\n……（后面还有 5 字，完整的在子对话 a${childId} 里）`,
+		);
 	}, 30_000);
 
 	it("两条消息被同一个回答回答了：只送回一次", async () => {
@@ -529,7 +538,9 @@ describe("子 agent：上限、时限、出错、截断、去重", () => {
 		});
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		expect(await reports(main)).toEqual([report]);
-		expect(report).toMatch(new RegExp(`^［子 agent a${childId} 回答了：(慢:3|问:二)］\\n答:二$`, "u"));
+		expect(report).toMatch(
+			new RegExp(`^［子 agent a${childId} 回答了：(慢:3|问:二)］\\n${SUBAGENT_NOTICE}\\n答:二$`, "u"),
+		);
 	}, 30_000);
 });
 
@@ -548,7 +559,9 @@ describe("子 agent：重启", () => {
 		const main2 = await reopened.server.harness.conversation(main.id, ctx);
 		if (main2 === undefined) throw new Error("主对话不存在");
 		const [report] = await waitForReports(main2);
-		expect(report).toMatch(new RegExp(`^［子 agent a${childId} 回答了：慢:3］\\n工具结果：`, "u"));
+		expect(report).toMatch(
+			new RegExp(`^［子 agent a${childId} 回答了：慢:3］\\n${SUBAGENT_NOTICE}\\n工具结果：`, "u"),
+		);
 		expect(report).toContain("was interrupted");
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		expect(await reports(main2)).toHaveLength(1);
@@ -573,7 +586,9 @@ describe("子 agent：重启", () => {
 		const main2 = await reopened.server.harness.conversation(main.id, ctx);
 		if (main2 === undefined) throw new Error("主对话不存在");
 		const [report] = await waitForReports(main2);
-		expect(report).toBe(`［子 agent a${childId} 超时被停了：做满了 1 分，没做完］\n最后说到：我先查一下`);
+		expect(report).toBe(
+			`［子 agent a${childId} 超时被停了：做满了 1 分，没做完］\n${SUBAGENT_NOTICE}\n最后说到：我先查一下`,
+		);
 	}, 40_000);
 });
 

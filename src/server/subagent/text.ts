@@ -1,6 +1,6 @@
 // 子 agent（阶段文档 B-7 的 6.5、6.7）不碰后端的部分：编号、一段话的开头、送回主对话的三种消息、子 agent 的说明。
 import { durationText } from "../../shared/time-parts.ts";
-import { HEADER_END, SUBAGENT_HEADER } from "../header-line.ts";
+import { HEADER_END, SUBAGENT_HEADER, SUBAGENT_NOTICE } from "../header-line.ts";
 import type { RelayInput, RelayResult } from "../relay.ts";
 import { clip } from "../web/clip.ts";
 
@@ -39,6 +39,7 @@ function bounded(text: string, label: string): string {
  * - 回答了：［子 agent a5400 回答了：<它在回答的那条消息的前 30 个字>］，下面是这一轮最后的回答，最多 2 万字；
  * - 超时被停了：［子 agent a5400 超时被停了：做满了 30 分，没做完］，下面是"最后说到："和被停下前最后说的话，没有时不写；
  * - 出错了：［子 agent a5400 出错了：<原因>］。
+ * 有子 agent 写的文字（回答、最后说的话）时，开头那行下面先加一行提示 SUBAGENT_NOTICE，再接文字。
  * 正文只有回答的文字，不带思考和中间的工具调用：这些在子对话里，开发者切过去看得到。
  */
 export function subagentReport(input: RelayInput, result: RelayResult): string {
@@ -46,12 +47,14 @@ export function subagentReport(input: RelayInput, result: RelayResult): string {
 	const head = (text: string) => `${SUBAGENT_HEADER}${input.target} ${text}${HEADER_END}`;
 	switch (result.kind) {
 		case "answer": {
-			const body = result.text === "" ? "（回答里没有文字）" : bounded(result.text, label);
-			return `${head(`回答了：${previewOf(input.message)}`)}\n${body}`;
+			const line = head(`回答了：${previewOf(input.message)}`);
+			return result.text === ""
+				? `${line}\n（回答里没有文字）`
+				: `${line}\n${SUBAGENT_NOTICE}\n${bounded(result.text, label)}`;
 		}
 		case "timeout": {
 			const line = head(`超时被停了：做满了 ${durationText(input.deadline - input.createdAt)}，没做完`);
-			return result.last === "" ? line : `${line}\n最后说到：${bounded(result.last, label)}`;
+			return result.last === "" ? line : `${line}\n${SUBAGENT_NOTICE}\n最后说到：${bounded(result.last, label)}`;
 		}
 		case "error":
 			return head(`出错了：${oneLine(result.reason, REASON_LIMIT)}`);

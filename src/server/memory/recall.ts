@@ -44,8 +44,8 @@ export function withAttached(message: UserMessage, notes: readonly AttachedNote[
 }
 
 /**
- * 用户消息里用来找相关笔记的文字：图片不算；定时任务、后台命令送来的消息去掉开头那行（withoutHeaderLine()，B-6 的 6.6、B-7 的 6.3），
- * 算向量和按关键词找都用去掉以后的文字。
+ * 用户消息里用来找相关笔记的文字：图片不算；定时任务、后台命令、子 agent 送来的消息去掉开头那行，子 agent 的再去掉下面的提示行
+ * （withoutHeaderLine()，B-6 的 6.6、B-7 的 6.3），算向量和按关键词找都用去掉以后的文字。
  */
 export function userText(message: UserMessage): string {
 	const { content } = message;
