@@ -221,8 +221,9 @@ export class SearchIndex {
 	 * 用默认的回滚日志（不用 WAL）：WAL 文件里会留着删掉的笔记的旧页面，删掉的内容不该留在文件里（6.3）。
 	 */
 	static open(path: string, log: (line: string) => void): SearchIndex {
-		const reason = staleReason(path);
-		if (reason !== undefined) {
+		// 临时集合只在内存建表，不能碰工作目录里碰巧同名的文件。
+		const reason = path === ":memory:" ? "new" : staleReason(path);
+		if (path !== ":memory:" && reason !== undefined) {
 			if (reason !== "new") log(`全文索引 ${path} ${reason}，删掉重建`);
 			removeIndexFiles(path);
 		}

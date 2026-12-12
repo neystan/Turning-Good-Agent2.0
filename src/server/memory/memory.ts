@@ -11,7 +11,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { Cursor, EntryId, EntryRecord, Page } from "@earendil-works/pi-durable";
 import { removeLeftoverTempsIn } from "../../shared/atomic-write.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
-import { DIMENSIONS, type Vectorizer } from "./embedder.ts";
+import { DIMENSIONS, type EmbedKind, type Vectorizer } from "./embedder.ts";
 import {
 	BACKFILL_BATCH,
 	entryTitle,
@@ -472,7 +472,7 @@ export class Memory {
 		return this.#queued(async () => {
 			await this.#refresh(scopes ?? "all");
 			const keys = scopes?.map(scopeKey);
-			const vector = await this.#queryVector(query);
+			const vector = await this.textVector(query, "query");
 			let ids: string[];
 			if (vector === undefined) {
 				ids = this.#index.searchNotes(queryTerms(query), keys, limit).map((hit) => hit.id);
@@ -547,7 +547,7 @@ export class Memory {
 	 * 没有向量时照 B-5：按 BM25 找，分数不到第一名一半的不要。
 	 */
 	async #attachable(text: string, conversationId: number, shown: ReadonlySet<string>): Promise<AttachedNote[]> {
-		const vector = await this.#queryVector(text);
+		const vector = await this.textVector(text, "query");
 		let ids: string[];
 		if (vector === undefined) {
 			const hits = this.#index
@@ -587,16 +587,35 @@ export class Memory {
 		return rank(vector, candidates, bm25);
 	}
 
-	/** 用户消息或搜索词的向量。没有向量器、或者算的时候出错（记一行日志）时为 undefined，这一次照关键词。 */
-	async #queryVector(text: string): Promise<Float32Array | undefined> {
+	/** 复用向量器队列，临时文字不存进笔记索引。不可用时这一次照关键词找。 */
+	async textVector(text: string, kind: EmbedKind): Promise<Float32Array | undefined> {
 		const vectorizer = this.#vectorizer;
 		if (vectorizer === undefined) return undefined;
 		try {
-			return await vectorizer.embed(text, "query");
+			return await vectorizer.embed(text, kind);
 		} catch (error) {
 			if (this.#vectorizer !== undefined) this.#log(`算向量时出错，这一次照关键词找笔记：${messageOf(error)}`);
 			return undefined;
 		}
+	}
+
+	/** 用已算好的候选向量在全局和来源对话里一起找。关键词单独检索时沿用最高分一半的门槛。 */
+	similarNotes(
+		content: string,
+		vector: Float32Array | undefined,
+		conversationId: number,
+		minimum: number,
+		limit: number,
+	): Promise<Note[]> {
+		const scopes: NoteScope[] = ["global", conversationId];
+		return this.#queued(async () => {
+			await this.#refresh(scopes);
+			const hits =
+				vector === undefined
+					? closeToTop(this.#index.searchNotes(queryTerms(content), scopes.map(scopeKey), limit))
+					: this.#ranked(vector, content, scopes, () => true).filter((hit) => hit.score >= minimum);
+			return hits.slice(0, limit).flatMap(({ id }) => this.#files.find(id) ?? []);
+		});
 	}
 
 	/**

@@ -15,15 +15,19 @@ export const CORRECTION =
 	"\n上次结果未通过校验。请严格按上述 JSON 结构返回，正文不能为空，来源至少一个且只能引用这次提供的 entryId。";
 
 /** 先按 pi-ai 的字符估算，再用 UTF-8 多出的字节补偿中文等非 ASCII 文字。仅用于分段，实际用量取模型响应。 */
-function estimate(text: string): number {
+export function estimate(text: string): number {
 	return estimateTextTokens(text) + Math.ceil((Buffer.byteLength(text) - text.length) / 2);
 }
 
 /** 最多给输出留四分之一窗口，服从模型的输出上限。另留一成和固定开销，包含格式纠正所需的空间。 */
-export function budget(contextWindow: number, maxTokens: number, tgaMd: string) {
+export function requestBudget(contextWindow: number, maxTokens: number, fixed: string) {
 	const output = Math.min(maxTokens > 0 ? maxTokens : contextWindow, Math.max(1, Math.floor(contextWindow / 4)));
-	const overhead = estimate(INSTRUCTIONS + CORRECTION + JSON.stringify({ tgaMd, messages: [] }));
-	return { output, available: Math.floor(contextWindow * 0.9) - output - overhead - 128 };
+	return { output, available: Math.floor(contextWindow * 0.9) - output - estimate(fixed) - 128 };
+}
+
+/** 第一阶段先扣掉固定材料，剩下的位置用来装原话。 */
+export function budget(contextWindow: number, maxTokens: number, tgaMd: string) {
+	return requestBudget(contextWindow, maxTokens, INSTRUCTIONS + CORRECTION + JSON.stringify({ tgaMd, messages: [] }));
 }
 
 /** 优先在中间附近的段落边界切开。没有合适换行时按码点切，不拆开代理对。 */

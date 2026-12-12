@@ -1,13 +1,12 @@
 // 第一阶段只读原话。交给下一阶段的是候选、处理范围和用量，不往任何对话里追加消息。
 import type { Context } from "@earendil-works/chord";
-import type { AssistantMessage, Models, Usage } from "@earendil-works/pi-ai";
-import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
-import { isRetryableAssistantError, retryAssistantCall } from "@earendil-works/pi-ai/utils/retry";
-import { type ConversationId, DEFAULT_RETRY_POLICY, type Harness, type ModelRef } from "@earendil-works/pi-durable";
+import type { Models, Usage } from "@earendil-works/pi-ai";
+import type { ConversationId, Harness, ModelRef } from "@earendil-works/pi-durable";
 import { arr, compile, int, obj, type Static, str } from "@earendil-works/pi-schema";
 import { latestEntries } from "../memory/history.ts";
 import { readTgaMd } from "../tga-md.ts";
 import { budget, CORRECTION, chunks, INSTRUCTIONS, split } from "./input.ts";
+import { requestJson } from "./request.ts";
 import { type Original, originals, type Range, type ScanSubmissions } from "./source.ts";
 import { DreamingDoc } from "./task.ts";
 
@@ -33,15 +32,7 @@ export type Extraction = {
 type Inputs = { harness: Harness; scan: ScanSubmissions; models: Models; dataDir: string; now: () => number };
 
 /** 整段校验。只接受本次真正发给模型的编号，不能引用同对话其他段落。 */
-function parse(response: AssistantMessage, messages: Original[]): Proposal[] | undefined {
-	if (response.stopReason !== "stop" || response.content.some((block) => block.type === "toolCall")) return;
-	const text = response.content.map((block) => (block.type === "text" ? block.text : "")).join("");
-	let value: unknown;
-	try {
-		value = JSON.parse(text);
-	} catch {
-		return;
-	}
+function parse(value: unknown, messages: Original[]): Proposal[] | undefined {
 	if (!validator.check(value)) return;
 	const sent = new Set(messages.map((message) => message.entryId));
 	for (const proposal of value.candidates) {
@@ -74,52 +65,22 @@ export async function extractCandidates(
 	const tgaMd = await readTgaMd(dataDir);
 	const { available, output } = budget(model.contextWindow, model.maxTokens, tgaMd);
 
-	/** 每次尝试都记用量。网络重试由 pi 统一控制，格式纠正只重发原材料和纠正提示。 */
-	const request = async (messages: Original[], correct: boolean) => {
-		const content = JSON.stringify({ tgaMd, messages });
-		return retryAssistantCall(
-			async () => {
-				context.abortSignal?.throwIfAborted();
-				const response = await models.completeSimple(
-					model,
-					{
-						systemPrompt: correct ? INSTRUCTIONS + CORRECTION : INSTRUCTIONS,
-						messages: [{ role: "user", content, timestamp: now() }],
-					},
-					{
-						signal: context.abortSignal,
-						telemetry: context.telemetry,
-						maxTokens: output,
-						maxRetries: 0,
-						cacheRetention: "none",
-					},
-				);
-				result.usage.push(response.usage);
-				return response;
+	/** 原话范围和来源校验始终对应这次实际发出的片段。 */
+	const extractPart = (part: Original[]) =>
+		requestJson(
+			{
+				models,
+				model,
+				now,
+				usage: result.usage,
+				output,
+				instructions: INSTRUCTIONS,
+				correction: CORRECTION,
+				content: JSON.stringify({ tgaMd, messages: part }),
+				validate: (value) => parse(value, part),
 			},
-			DEFAULT_RETRY_POLICY,
-			context.abortSignal,
+			context,
 		);
-	};
-
-	/** 只有格式错误才纠正。截断的结果即使碰巧是合法 JSON 也整段放弃。 */
-	const extractPart = async (part: Original[]) => {
-		for (const correct of [false, true]) {
-			const response = await request(part, correct);
-			context.abortSignal?.throwIfAborted();
-			if (response.stopReason === "length" || isContextOverflow(response, model.contextWindow)) {
-				return { kind: "split" } as const;
-			}
-			if (response.stopReason === "aborted") return { kind: "stop", reason: "提取被中断" } as const;
-			if (response.stopReason === "error") {
-				if (isRetryableAssistantError(response)) return { kind: "failed", reason: "模型重试后仍失败" } as const;
-				return { kind: "stop", reason: "整理模型请求失败，无法重试" } as const;
-			}
-			const proposals = parse(response, part);
-			if (proposals) return { kind: "ok", proposals } as const;
-		}
-		return { kind: "failed", reason: "候选格式或来源不合法" } as const;
-	};
 
 	for (const range of ranges) {
 		if (result.stopped) {
@@ -160,7 +121,7 @@ export async function extractCandidates(
 					}
 					failure = "模型窗口不足或输出被截断";
 				} else if (response.kind === "failed") failure = response.reason;
-				else pending.push(...response.proposals);
+				else pending.push(...response.value);
 			}
 			i++;
 			// 原条目拆开的多段必须一起成功，不能把只提取了一半的条目标成完成。

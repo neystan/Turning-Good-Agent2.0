@@ -5,7 +5,7 @@ import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { ReadCommit } from "./history.ts";
 import type { Memory, Writer } from "./memory.ts";
-import { charCount, NOTE_LIMIT, type Note, normalizeContent, noteLine, scopeLabel } from "./notes.ts";
+import { checkedContent, NOTE_LIMIT, type Note, noteLine, scopeLabel } from "./notes.ts";
 
 /** 系统提示片段 memory 的全文（6.6），两种模式一样。 */
 export const MEMORY_SECTION =
@@ -48,17 +48,6 @@ const MAX_AROUND = 20;
 /** 一段给模型的文字。 */
 function text(value: string) {
 	return [{ type: "text" as const, text: value }];
-}
-
-/** 检查并整理笔记的内容：换行和连续的空白合成一个空格，去掉首尾空白；不能是空的，最多 NOTE_LIMIT 个字。 */
-function checkedContent(content: string): string {
-	const normalized = normalizeContent(content);
-	if (normalized === "") throw new Error("笔记的内容是空的");
-	const count = charCount(normalized);
-	if (count > NOTE_LIMIT) {
-		throw new Error(`一条笔记最多 ${NOTE_LIMIT} 个字，这条有 ${count} 个；拆成几条，一条记一件事`);
-	}
-	return normalized;
 }
 
 /**

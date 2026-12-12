@@ -85,6 +85,17 @@ export function charCount(text: string): number {
 	return [...text].length;
 }
 
+/** 检查并整理笔记的内容：换行和连续的空白合成一个空格，去掉首尾空白；不能是空的，最多 NOTE_LIMIT 个字。 */
+export function checkedContent(content: string): string {
+	const normalized = normalizeContent(content);
+	if (normalized === "") throw new Error("笔记的内容是空的");
+	const count = charCount(normalized);
+	if (count > NOTE_LIMIT) {
+		throw new Error(`一条笔记最多 ${NOTE_LIMIT} 个字，这条有 ${count} 个；拆成几条，一条记一件事`);
+	}
+	return normalized;
+}
+
 /** 一行是笔记（"- 内容"）时返回去掉首尾空白的内容；不是、或者内容是空的时为 undefined。 */
 function noteContent(line: string): string | undefined {
 	if (!line.startsWith("- ")) return undefined;
