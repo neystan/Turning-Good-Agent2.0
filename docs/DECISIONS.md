@@ -826,3 +826,23 @@ B-2 整体审查后我定下的。开发者要求审查发现的中等及以上�
 - 出错后留着：出错前已经重试过 3 次，马上接着答多半还是失败；pi-durable 的 `continue` 在出错的原因还在时让每条排着的消息各失败一次，`withdraw` 会丢掉定时任务、后台送来的消息。
 
 细节见 docs/phases/done/phase-b-8.md。
+
+## 2026-12-12 skill（B-9）
+
+- 格式：用 Agent Skills 的 SKILL.md，每个 skill 一个文件夹。后端只读开头的 `name` 和 `description`，宽松地读：没有 description、开头那段解析不出来的不加载，名字不合规范的照样加载；其他字段（包括 `disable-model-invocation` 等扩展字段）不处理。
+- 放在 `/workspace/skills/`（服务器上是数据目录的 `workspace/skills/`，在磁盘映像上），所有对话和子 agent 共用。模型用普通的读、写、编辑和 bash 读、装、写 skill；不放进数据目录，也不另外挂进容器。
+- 模型怎么知道：系统提示新加一段，列出每个 skill 的名字、SKILL.md 的路径和说明，没加载上的也列出来、写明原因；这一段一直放，每次请求重新看一遍文件夹。全文用 read 读，脚本用 bash 跑；不加专门的工具，不做手动调用的命令。
+- 谁来写：开发者自己放，或者开发者要求时 TGA 装网上的、把做过的事写成 skill；开发者不提时，TGA 不建，也不提议。子 agent 不写；装、写、改、删都在回复里告诉开发者。TGA 自己总结 skill，以及 skill 的版本、回滚，留给 B-10。
+- 内置两个 skill：装 skill 的 `tga-skill-installer` 和写 skill 的 `tga-skill-creator`，我们自己写，放在仓库里，后端每次启动时覆盖写入 `/workspace/skills/`。
+- 脚本：在容器里用 bash 跑；依赖由 TGA 按需装，常用的由开发者加进 Containerfile。要密钥的 skill 先不支持，密钥放哪在 B-11 定。
+
+理由：
+
+- 格式：pi-coding-agent、Claude Code、Codex、Gemini CLI、OpenClaw、Hermes 和 Claude 的 API 都用这个开放标准，网上现成的 skill 拿来就能用。宽松地读照 pi 和规范的接入指南，为了兼容别家写的 skill。
+- 位置：读、跑、用都在容器里，放在这里什么都不用另做；装 skill 多半是从 GitHub 拷一个文件夹，TGA 自己就能装；不动容器的配置，也不破 B-2 的磁盘隔离。工具在隔离环境里跑的产品，skill 都在执行环境里（Claude 的 API 放在容器的 `/mnt/skills`，OpenClaw 让沙箱读同步过去的副本）；Hermes 的 skill 文件夹 agent 能直接改。代价：备份跟着工作文件夹的包（超过 2000 MiB 不传）；谁都能改，没有版本，改了什么只能翻工具调用。B-10 可以在上面加写 skill 的工具（Hermes 的路），不用搬家。没选：数据目录加只读挂载加写 skill 的工具（OpenClaw 的路：要改容器、重建一次，B-9 就要做写的工具）；数据目录不挂（要读的工具，还要把脚本复制、同步进容器，最费事）。
+- 目录：pi、Codex、OpenClaw、Gemini CLI、Claude 的 API 都把目录放系统提示；用现成的读文件工具读全文，是 pi、OpenClaw、Claude 的 API 的做法。每次重新看，照 TGA.md 和架构约束（上下文每一轮按当前状态重新组装）；代价是目录变一次，各对话的缓存失效一次，Hermes 为了保住缓存等压缩时才换，B-10 让 TGA 频繁写 skill 时再看。一直放、列出没加载上的：不然一个都没有时 TGA 不知道往哪装，写坏了自己也不知道。
+- 只在开发者要求时写：开发者定。Codex、Claude Code 也由用户发起；Hermes、OpenClaw 默认会自己存（OpenClaw 带版本和撤销）。TGA 现在没有回滚和整理，自己写多了，目录越来越长，每写一个所有对话的缓存失效一次。
+- 内置：Codex 随附 skill-creator、skill-installer 两个系统 skill，OpenClaw 也随附 skill-creator。怎么装、怎么写要交代的东西多，做成 skill 只在用的时候读，不占每次请求；照抄 Codex 的不合适，里面是它自己的路径、配置和沙箱。覆盖写入最简单，和服务器上的 TGA 版本总是一致；Hermes 只更新没改过的，要记哈希，还要另配复原的命令。
+- 脚本和依赖：主流都经各自的 shell 工具跑脚本；依赖沿用 Containerfile 里写的"其余的 agent 自己装"。密钥：Hermes 在聊天里从不要，OpenClaw 写在配置里；TGA 还没有给容器放密钥的地方。
+
+细节见 docs/phases/phase-b-9.md。
