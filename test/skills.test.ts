@@ -1,5 +1,7 @@
 // skill 的目录（规格 3.18）：读 SKILL.md 开头那段、看 skill 文件夹、缓存、日志，以及片段 skills 的文字。
-import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { chmod, mkdir, mkdtemp, open, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -389,6 +391,32 @@ describe("看 skill 文件夹", () => {
 			problems: [{ folder: "pdf", reason: "SKILL.md 不是普通文件" }],
 		});
 	});
+
+	it.runIf(process.platform !== "win32")(
+		"看过以后、打开之前被换成命名管道：打开不等写入方（O_NONBLOCK），查出不是普通文件",
+		async () => {
+			const dataDir = await tempData();
+			const standIn = join(dataDir, "stand-in.md");
+			await writeFile(standIn, skillText("pdf", "处理 PDF"));
+			await mkdir(join(skillsDir(dataDir), "pdf"), { recursive: true });
+			const path = join(skillsDir(dataDir), "pdf", "SKILL.md");
+			execFileSync("mkfifo", [path]);
+			swaps.set(path, standIn);
+			onTestFinished(async () => {
+				swaps.delete(path);
+				// 打开要是卡住了（没带 O_NONBLOCK），以写的方式打开一次放它过去，测试进程才退得掉。
+				await open(path, constants.O_WRONLY | constants.O_NONBLOCK).then(
+					(writer) => writer.close(),
+					() => {},
+				);
+			});
+			expect(await new Skills(dataDir, () => {}).catalog()).toEqual({
+				skills: [],
+				problems: [{ folder: "pdf", reason: "SKILL.md 不是普通文件" }],
+			});
+		},
+		3000,
+	);
 
 	it("正好 64 KiB、最后一行就是结束的 ---（后面没有换行）：读全了，照样加载", async () => {
 		const dataDir = await tempData();

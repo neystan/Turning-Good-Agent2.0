@@ -25,6 +25,12 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 /** 打开 SKILL.md 时不跟随链接（Linux 上有这个标志；Windows 上没有，只靠打开之前的 lstat）。 */
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 
+/**
+ * 打开 SKILL.md 时不等待（Linux 上有这个标志；Windows 上没有，按 0 算），对普通文件没有影响。看过以后、打开之前被换成
+ * 命名管道时，不带它的打开会一直等写入方：卡住后端的一个文件线程，进程也退不掉（B-9 整体审查第 1 条）。
+ */
+const NO_WAIT = constants.O_NONBLOCK ?? 0;
+
 /** 一本加载上的 skill：文件夹名、名字和说明（都已经合成一行、截好）。 */
 export type Skill = { readonly folder: string; readonly name: string; readonly description: string };
 
@@ -244,10 +250,13 @@ export class Skills {
 	}
 }
 
-/** 读 SKILL.md 的前 HEAD_BYTES 个字节（不跟随链接）再解析。读不了时没加载上，原因是错误代号。 */
+/**
+ * 读 SKILL.md 的前 HEAD_BYTES 个字节（不跟随链接，不等命名管道）再解析。打开以后再查一次是不是普通文件：看过以后、
+ * 打开之前被换成文件夹、命名管道时，在这里挡下。读不了时没加载上，原因是错误代号。
+ */
 async function readSkill(folder: string, path: string, size: number): Promise<FolderResult> {
 	try {
-		const handle = await open(path, constants.O_RDONLY | NO_FOLLOW);
+		const handle = await open(path, constants.O_RDONLY | NO_FOLLOW | NO_WAIT);
 		try {
 			if (!(await handle.stat()).isFile()) return { kind: "problem", reason: "SKILL.md 不是普通文件" };
 			const buffer = new Uint8Array(Math.min(size, HEAD_BYTES));
