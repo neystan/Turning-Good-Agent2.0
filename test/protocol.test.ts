@@ -42,6 +42,7 @@ describe("parseRequest：合法的请求", () => {
 		// 编号最大到 JavaScript 的最大安全整数。
 		{ type: "watch", id: "17", conversationId: Number.MAX_SAFE_INTEGER, from: Number.MAX_SAFE_INTEGER },
 		{ type: "usage", id: "18" },
+		{ type: "tasks", id: "19" },
 	];
 
 	it.each(valid)("$type（请求编号 $id）通过校验", (request) => {
@@ -75,6 +76,7 @@ describe("parseRequest：被拒绝的请求", () => {
 		["缺字段", { type: "submit", id: "9", conversationId: 1, requestId: "r" }, "/text：缺少这个字段"],
 		["多余字段", { type: "watch", id: "9", conversationId: 1, extra: true }, "/extra：不认识的字段"],
 		["用量不带参数", { type: "usage", id: "9", conversationId: 1 }, "/conversationId：不认识的字段"],
+		["任务不带参数", { type: "tasks", id: "9", kind: "schedule" }, "/kind：不认识的字段"],
 		["类型不对", { type: "watch", id: "9", conversationId: "1" }, "/conversationId：类型不对"],
 		["对话编号为 0", { type: "abort", id: "9", conversationId: 0 }, "/conversationId：超出允许的范围"],
 		["条目编号为负数", { type: "watch", id: "9", conversationId: 1, from: -3 }, "/from：超出允许的范围"],

@@ -110,7 +110,9 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 			options.clock,
 		);
 		const root = await ensureRootConversation(harness, defaultModel);
-		gateway = await startGateway({ harness, models: modelConfig, memory, token, port: options.port, log });
+		// 处理函数用的时钟和 Harness 的一样：测试传了假时钟时用它，tga serve 用 pi-durable 的默认值 Date.now。
+		const now = options.clock?.now ?? Date.now;
+		gateway = await startGateway({ harness, models: modelConfig, memory, token, port: options.port, log, now });
 		// 开始监听以后才接着做上次没做完的工作：端口被占用等启动失败时，上次的模型请求、网页请求不会先重新发出去。
 		// 监听之后、这里之前收到的请求照常处理：只读的请求不启动 pi-durable 的调度，submit、abort 会顺带启动它（规范 2.2）。
 		harness.resume();

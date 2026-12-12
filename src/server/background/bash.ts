@@ -112,19 +112,22 @@ export function bashPlan(args: { timeout?: number; run_in_background?: boolean }
 	};
 }
 
-/** 一条还在跑的后台命令，上限的出错说明要用的字段（在提交里从任务记录复制出来）。 */
-type Running = {
+/** 一条还在跑的后台命令，上限的出错说明和 /tasks 要用的字段（在提交里从任务记录复制出来）。 */
+export type Running = {
 	readonly id: number;
 	readonly conversationId: number;
 	readonly command: string;
 	readonly createdAt: number;
+	/** 最多跑多久（秒）。 */
+	readonly timeoutSeconds: number;
 };
 
 /**
  * 在提交里扫出所有对话里还在跑的后台命令：种类是 tga.bg-command、状态是 running（正在跑或者正在送回）或 pending
  * （后端刚重启、还没接着做）。结束了的任务记录一直留着，按状态查就不用每次把它们都翻一遍。
+ * 上限检查用它，/tasks（server/tasks.ts）也用它。
  */
-async function runningCommands(tx: Tx): Promise<Running[]> {
+export async function runningCommands(tx: Tx): Promise<Running[]> {
 	const found: Running[] = [];
 	for (const status of ["running", "pending"] as const) {
 		let cursor: Parameters<Tx["scanTasks"]>[2];
@@ -137,6 +140,7 @@ async function runningCommands(tx: Tx): Promise<Running[]> {
 					conversationId: record.conversationId,
 					command: input.command,
 					createdAt: input.createdAt,
+					timeoutSeconds: input.timeoutSeconds,
 				});
 			}
 			cursor = page.next;

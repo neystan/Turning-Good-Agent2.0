@@ -1,9 +1,14 @@
 // 只读面板（阶段文档 B-8 的 6.4）：/usage 等命令在输入框的位置显示几行字，只看不操作；Esc 或回车关掉，行多了用 ↑↓ 翻。
-import { type Component, Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { type Component, Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { gray } from "./render.ts";
 
 /** 一次最多显示几行，多了用 ↑↓ 翻。 */
 export const INFO_ROWS = 15;
+
+/** 用空格补到 width 列，按终端里的显示宽度算（汉字占两列）。面板里的文字对齐各列用（/usage、/tasks）。 */
+export function padColumn(text: string, width: number): string {
+	return text + " ".repeat(Math.max(0, width - visibleWidth(text)));
+}
 
 export type InfoPanelOptions = {
 	/** 最后一行灰色说明的前半句（比如"费用是估算的"）；不给时只写翻页的说明和"Esc 关闭"。 */

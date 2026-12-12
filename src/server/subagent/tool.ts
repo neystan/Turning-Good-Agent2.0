@@ -43,8 +43,13 @@ const SUBAGENT_USAGE = {
 	stop: "停（stop）要给 id：子 agent 的编号（比如 a5400）",
 } as const;
 
-/** 一个在干活的子 agent：子对话的编号，它手上最早的一条消息的开头和送出的时间。 */
-type Active = { readonly conversationId: ConversationId; readonly preview: string; readonly since: number };
+/** 一个在干活的子 agent：子对话的编号、派它的主对话，它手上最早的一条消息（原文）和送出的时间。 */
+export type Active = {
+	readonly conversationId: ConversationId;
+	readonly parent: ConversationId;
+	readonly message: string;
+	readonly since: number;
+};
 
 /** 一段给模型的文字。 */
 function text(value: string) {
@@ -52,23 +57,27 @@ function text(value: string) {
 }
 
 /**
- * 在提交里扫出这个对话里在干活的子 agent：这个对话的、还没结束（pending、running）的送信任务，按送去的子对话合并，
- * 每个子对话取最早的那条。闲着的子 agent 没有这样的任务，不算。结束了的任务记录一直留着，按状态查就不用每次都翻一遍。
+ * 在提交里扫出在干活的子 agent：还没结束（pending、running）的送信任务，按送去的子对话合并，每个子对话取最早的那条。
+ * 给了 conversationId 时只看这个对话派出的（工具的上限和"发""停"的检查），不给时看所有对话的（/tasks，server/tasks.ts）。
+ * 送信任务属于收回答的对话，就是派它的主对话（parent）。闲着的子 agent 没有这样的任务，不算。
+ * 结束了的任务记录一直留着，按状态查就不用每次都翻一遍。
  * 要排在这次提交的第一次写之前：pi-durable 不许写了以后再读表（ReadAfterWrite）。
  */
-async function activeChildren(tx: Tx, conversationId: ConversationId): Promise<Active[]> {
+export async function activeChildren(tx: Tx, conversationId?: ConversationId): Promise<Active[]> {
 	const found = new Map<ConversationId, Active>();
+	const scope = conversationId === undefined ? {} : { conversationId };
 	for (const status of ["pending", "running"] as const) {
 		let cursor: Parameters<Tx["scanTasks"]>[2];
 		do {
-			const page = await tx.scanTasks({ conversationId, kind: RELAY_KIND, status }, PAGE_SIZE, cursor);
+			const page = await tx.scanTasks({ ...scope, kind: RELAY_KIND, status }, PAGE_SIZE, cursor);
 			for (const record of page.items) {
 				const input = record.input as unknown as RelayInput;
 				const known = found.get(input.target);
 				if (known === undefined || input.createdAt < known.since) {
 					found.set(input.target, {
 						conversationId: input.target,
-						preview: previewOf(input.message),
+						parent: record.conversationId,
+						message: input.message,
 						since: input.createdAt,
 					});
 				}
@@ -84,7 +93,8 @@ function limitText(active: readonly Active[], now: number): string {
 	return [
 		`这个对话同时在干活的子 agent 最多 ${SUBAGENT_LIMIT} 个，现在已经有 ${active.length} 个：`,
 		...active.map(
-			(item) => `- ${subagentLabel(item.conversationId)}（做了 ${durationText(now - item.since)}）${item.preview}`,
+			(item) =>
+				`- ${subagentLabel(item.conversationId)}（做了 ${durationText(now - item.since)}）${previewOf(item.message)}`,
 		),
 		"等其中一个做完，或者用 stop 停掉不用的，再派新的。",
 	].join("\n");

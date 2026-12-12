@@ -1,6 +1,6 @@
 // tga cli 的界面：pi-tui 的主屏模式，保留终端原有的滚动记录。
 // 从上到下依次是对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、输入框
-// （/list 时换成对话列表，/model 时换成模型列表，/model add 时换成添加框，/usage 时换成只读面板）。
+// （/list 时换成对话列表，/model 时换成模型列表，/model add 时换成添加框，/usage、/tasks 时换成只读面板）。
 // 只通过 Connection 拿数据、发请求。
 import type { EntryRecord, TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
 import {
@@ -41,6 +41,7 @@ import {
 	sameModel,
 	statusText,
 } from "./render.ts";
+import { tasksLines } from "./tasks-panel.ts";
 import { USAGE_NOTE, usageLines } from "./usage-panel.ts";
 
 /** 对话列表和模型列表最多显示几行，多了可以滚动。 */
@@ -124,7 +125,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	const status = new Text("", 0, 0);
 	const editor = new Editor(tui, EDITOR_THEME);
 	editor.setAutocompleteProvider(commandAutocomplete());
-	/** 最下面一块：平时是输入框，/list、/model 时换成列表，/model add 时换成添加框，/usage 时换成只读面板。 */
+	/** 最下面一块：平时是输入框，/list、/model 时换成列表，/model add 时换成添加框，/usage、/tasks 时换成只读面板。 */
 	const bottom = new Container();
 	bottom.addChild(editor);
 	for (const component of [
@@ -304,6 +305,16 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		showPanel(new InfoPanel(lines, { note: USAGE_NOTE, close: closePanel }));
 	}
 
+	/**
+	 * /tasks（阶段文档 B-8 的 6.3）：读出所有对话里还没做完的后台的活，按为哪个对话干活分组写成几行，在输入框的位置用只读面板显示。
+	 * 只看不操作。读取失败时原因由连接显示在状态栏。显示的是打开那一刻的样子，打开期间不刷新。
+	 */
+	async function openTasks(): Promise<void> {
+		const result = await connection.tasks();
+		if (result === undefined || panel !== undefined) return;
+		showPanel(new InfoPanel(tasksLines(result), { close: closePanel }));
+	}
+
 	/** 发出添加请求：成功时用灰色提示添加或更新了哪个厂商；失败时原因由连接显示在状态栏。不自动换模型。 */
 	async function addProvider(entry: NewProvider): Promise<void> {
 		const result = await connection.addProvider(entry);
@@ -413,6 +424,10 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 			case "usage":
 				editor.addToHistory(text);
 				void openUsage();
+				break;
+			case "tasks":
+				editor.addToHistory(text);
+				void openTasks();
 				break;
 		}
 		if (hint !== previousHint) update(connection.state);

@@ -79,6 +79,8 @@ const AttachedNotesRequest = obj({
 
 /** 所有对话的用量合计（阶段文档 B-8 的 6.2）。 */
 const UsageRequest = obj({ type: lit("usage"), id: NonEmpty });
+/** 所有对话里还没做完的后台的活（阶段文档 B-8 的 6.3）。 */
+const TasksRequest = obj({ type: lit("tasks"), id: NonEmpty });
 
 const RequestSchema = union([
 	WatchRequest,
@@ -94,6 +96,7 @@ const RequestSchema = union([
 	AddProviderRequest,
 	AttachedNotesRequest,
 	UsageRequest,
+	TasksRequest,
 ]);
 const requestValidator = compile(RequestSchema);
 
@@ -132,7 +135,40 @@ export type ResultValue = {
 	 * models 按"厂商/模型"，tools 按工具名，每项是累计的 token 和费用（pi-ai 的 Usage）。
 	 */
 	usage: UsageState;
+	/**
+	 * 所有对话里还在等的定时任务、还在跑的后台命令、正在干活的子 agent，按为哪个对话干活分组，组的先后和 list 一样。
+	 * now 是后端（Harness）的时钟，"跑了多久""做了多久"按它算，不用 CLI 自己的时钟。
+	 */
+	tasks: { now: number; groups: TaskGroup[] };
 };
+
+/** /tasks 里的一组：为这个对话干活的任务，先定时任务（按下次的时间）、再后台命令（按编号）、再子 agent（按开始的时间）。 */
+export type TaskGroup = {
+	conversationId: number;
+	/** 和 list 里的一样：第一条用户消息的开头，最多 50 个字；还没有用户消息时为空字符串。 */
+	title: string;
+	tasks: TaskItem[];
+};
+
+/**
+ * /tasks 里的一项。id 是带字母的编号（s5200、b5300、a5400），时间都是 Harness 时钟的毫秒数；
+ * 内容、命令、消息的空白（包括换行）合成一个空格，最多 200 个字。
+ * - schedule：定时任务。next 是这一次的原定时间；delivering 表示到点了、正在送出。
+ * - command：后台命令。startedAt 是起它的时间，timeoutSeconds 是最多跑多久。
+ * - subagent：在干活的子 agent。since 是它手上最早的那条消息送出的时间，message 是那条消息。
+ */
+export type TaskItem =
+	| {
+			kind: "schedule";
+			id: string;
+			recurring: boolean;
+			cron: string;
+			next: number;
+			delivering: boolean;
+			content: string;
+	  }
+	| { kind: "command"; id: string; startedAt: number; timeoutSeconds: number; command: string }
+	| { kind: "subagent"; id: string; since: number; message: string };
 
 /** 附在一条用户消息后面的一条笔记：编号和内容（附上那一刻的原文）。 */
 export type AttachedNoteSummary = { id: string; content: string };

@@ -29,7 +29,7 @@ export function listConversations(harness: Harness): Promise<ConversationSummary
 		do {
 			const page = await tx.scanConversations({}, PAGE_SIZE, cursor);
 			for (const record of page.items) {
-				if (record.owner === undefined) rows.push(await summarize(tx, record.id));
+				if (record.owner === undefined) rows.push(await summarizeConversation(tx, record.id));
 			}
 			cursor = page.next;
 		} while (cursor !== undefined);
@@ -38,8 +38,11 @@ export function listConversations(harness: Harness): Promise<ConversationSummary
 	}, BACKGROUND_CONTEXT);
 }
 
-/** 一个对话的摘要，以及排序用的编号：最近一条消息的条目编号，还没有消息时用对话编号。 */
-async function summarize(
+/**
+ * 一个对话的摘要，以及排序用的编号：最近一条消息的条目编号，还没有消息时用对话编号（越大越新）。
+ * /list 和 /tasks 的组头（server/tasks.ts）都用它，所以两处的标题和先后一样。要在一次提交里调用，只读。
+ */
+export async function summarizeConversation(
 	tx: Tx,
 	conversationId: ConversationId,
 ): Promise<{ summary: ConversationSummary; order: number }> {

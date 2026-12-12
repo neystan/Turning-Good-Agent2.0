@@ -335,19 +335,26 @@ function recallLine(fields: Record<string, unknown>, conversationId: number): st
 	return undefined;
 }
 
-/** 这台电脑的系统时区，schedule 的结果行按它写时间。 */
+/** 这台电脑的系统时区，schedule 的结果行和 /tasks 按它写时间。 */
 const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /**
+ * 按这台电脑的时区写到分钟、带星期、不带年份的时间，比如"12-12 周六 09:00"。服务器的时区设成开发者所在的时区
+ * （DECISIONS 2026-12-09"上云（B-1）"），和模型回复里按后端时区写的一致。schedule 的结果行和 /tasks 共用。
+ */
+export function localTimeText(timestamp: number): string {
+	const { date, weekday, time } = timeParts(timestamp, LOCAL_TIME_ZONE);
+	return `${date.slice("YYYY-".length)} ${weekday} ${time}`;
+}
+
+/**
  * schedule 成功时的结果行（阶段文档 B-6 的 6.7），取自 details：建是"设好了 s5200，下次 12-12 周六 09:00"，列出是"3 个定时任务"
- * 或"没有定时任务"，取消是"取消了 s5200"。下次的时间按这台电脑的时区写：服务器的时区设成开发者所在的时区
- * （DECISIONS 2026-12-09"上云（B-1）"），和模型回复里按后端时区写的一致。拿不到要用的字段时为 undefined。
+ * 或"没有定时任务"，取消是"取消了 s5200"。下次的时间按这台电脑的时区写（localTimeText()）。拿不到要用的字段时为 undefined。
  */
 function scheduleLine(fields: Record<string, unknown>): string | undefined {
 	const { action, id, next, count } = fields;
 	if (action === "create" && typeof id === "string" && typeof next === "number") {
-		const { date, weekday, time } = timeParts(next, LOCAL_TIME_ZONE);
-		return `设好了 ${oneLine(id)}，下次 ${date.slice("YYYY-".length)} ${weekday} ${time}`;
+		return `设好了 ${oneLine(id)}，下次 ${localTimeText(next)}`;
 	}
 	if (action === "list" && typeof count === "number") return count === 0 ? "没有定时任务" : `${count} 个定时任务`;
 	if (action === "cancel" && typeof id === "string") return `取消了 ${oneLine(id)}`;

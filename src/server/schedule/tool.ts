@@ -57,8 +57,8 @@ const SCHEDULE_USAGE = {
 	cancel: "取消（cancel）要给 id：要取消的定时任务的编号（比如 s5200），用 list 看",
 } as const;
 
-/** 一个还在等的定时任务，列出和取消要用的字段（在提交里从任务记录复制出来）。 */
-type LiveSchedule = {
+/** 一个还在等的定时任务，列出、取消和 /tasks 要用的字段（在提交里从任务记录复制出来）。 */
+export type LiveSchedule = {
 	readonly id: number;
 	readonly conversationId: number;
 	readonly cron: string;
@@ -109,8 +109,11 @@ function liveSchedule(record: TaskRecord<JsonValue, JsonValue, JsonValue>): Live
 	};
 }
 
-/** 在一次只读提交里扫出所有对话里还在等的定时任务。已经结束的任务记录一直留着，所以要筛掉。 */
-async function liveSchedules(tx: Tx): Promise<LiveSchedule[]> {
+/**
+ * 在一次只读提交里扫出所有对话里还在等的定时任务。已经结束的任务记录一直留着，所以要筛掉。
+ * 工具的列出、上限和取消用它，/tasks（server/tasks.ts）也用它。
+ */
+export async function liveSchedules(tx: Tx): Promise<LiveSchedule[]> {
 	const found: LiveSchedule[] = [];
 	let cursor: Parameters<Tx["scanTasks"]>[2];
 	do {

@@ -32,6 +32,8 @@ export type GatewayOptions = {
 	/** 传 0 时由系统分配。 */
 	readonly port: number;
 	readonly log: (line: string) => void;
+	/** Harness 的时钟，交给处理函数（tasks 的回应带上它）。 */
+	readonly now: () => number;
 };
 
 /** 正在运行的网关。关闭分两步，中间由调用方关闭 Harness。 */
@@ -58,14 +60,14 @@ type Connection = Peer & {
 
 /** 在 127.0.0.1 上开始监听。端口被占用时报 StartupError。 */
 export async function startGateway(options: GatewayOptions): Promise<Gateway> {
-	const { harness, models, memory, token, log } = options;
+	const { harness, models, memory, token, log, now } = options;
 	let closing = false;
 	let serverClosed: Promise<void> = Promise.resolve();
 	let nextNumber = 1;
 	const connections = new Set<Connection>();
 	/** 正在进行的工作：处理中的请求，以及等着推送 watch.end 的 watch。关闭时等它们做完。 */
 	const inflight = new Set<Promise<void>>();
-	const context: HandlerContext = { harness, models, memory, log, closing: () => closing };
+	const context: HandlerContext = { harness, now, models, memory, log, closing: () => closing };
 
 	/** 登记一件正在进行的工作。工作本身不应抛错，万一抛了只记日志。 */
 	const track = (work: Promise<void>): void => {

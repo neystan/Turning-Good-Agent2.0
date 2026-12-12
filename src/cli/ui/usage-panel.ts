@@ -2,6 +2,7 @@
 // 本对话的账本是 CLI 订阅对话时收到的 pi.usage，所有对话的合计是后端的 Harness.usage()。只把数据变成文字，不碰终端。
 import type { UsageState } from "@earendil-works/pi-durable";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { padColumn } from "./info-panel.ts";
 import { costText, safeText, tokensOf, tokenText, type UsageCounts } from "./render.ts";
 
 /** 面板最后一行灰色说明的前半句：费用是按价格表估算的。 */
@@ -55,11 +56,6 @@ function rowsOf(usage: UsageState | undefined): Row[] {
 		);
 }
 
-/** 用空格补到 width 列，按终端里的显示宽度算（汉字占两列）。 */
-function pad(text: string, width: number): string {
-	return text + " ".repeat(Math.max(0, width - visibleWidth(text)));
-}
-
 /**
  * /usage 面板的各行：先是"本对话 #41"和它的各项，再是"所有对话合计"和它的各项，没有用量的一块写"还没有用量"。
  * 每项一行，名字、输入、输出、费用四列，两块一起对齐。current 是当前对话的账本，total 是所有对话的合计。
@@ -80,7 +76,7 @@ export function usageLines(conversationId: number, current: UsageState | undefin
 		if (items.length === 0) lines.push("  还没有用量");
 		for (const row of items) {
 			lines.push(
-				`  ${pad(row.name, nameWidth)}   ${pad(row.input, inputWidth)}   ${pad(row.output, outputWidth)}   ${row.cost}`,
+				`  ${padColumn(row.name, nameWidth)}   ${padColumn(row.input, inputWidth)}   ${padColumn(row.output, outputWidth)}   ${row.cost}`,
 			);
 		}
 	}

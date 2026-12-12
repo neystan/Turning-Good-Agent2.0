@@ -1,5 +1,5 @@
 // watch / unwatch / submit / abort / entries / create / list / models / setModel / resolveProvider / addProvider /
-// attachedNotes / usage 十三种请求的处理函数。每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
+// attachedNotes / usage / tasks 十四种请求的处理函数。每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -16,10 +16,13 @@ import { listConversations } from "./conversations.ts";
 import type { Memory } from "./memory/memory.ts";
 import type { ModelConfig } from "./model-config.ts";
 import { providerForUrl, type ResolvedProvider } from "./models.ts";
+import { listTasks } from "./tasks.ts";
 
 /** 处理函数用到的后端状态。 */
 export type HandlerContext = {
 	readonly harness: Harness;
+	/** Harness 的时钟（测试里是假时钟）：tasks 的回应带上它，CLI 按它算"跑了多久"。 */
+	readonly now: () => number;
 	/** 模型配置：列出模型、换模型时先重新读取 models.json。 */
 	readonly models: ModelConfig;
 	/** 笔记：取附上记录。 */
@@ -107,6 +110,8 @@ function respond(context: HandlerContext, peer: Peer, request: Exclude<Request, 
 			return attachedNotes(context, request);
 		case "usage":
 			return usage(harness);
+		case "tasks":
+			return listTasks(harness, context.now());
 	}
 }
 

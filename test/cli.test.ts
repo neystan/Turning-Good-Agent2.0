@@ -62,6 +62,7 @@ describe("tga cli", () => {
 			"/model 厂商/模型",
 			"/model add",
 			"/usage",
+			"/tasks",
 		]) {
 			expect(stdout).toContain(command);
 		}

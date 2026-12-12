@@ -98,6 +98,7 @@ function fakeConnection(state: ConnectionState) {
 			}),
 		),
 		usage: vi.fn(async (): Promise<ResultValue["usage"] | undefined> => ({ models: {}, tools: {} })),
+		tasks: vi.fn(async (): Promise<ResultValue["tasks"] | undefined> => ({ now: 0, groups: [] })),
 		close: vi.fn(async () => {}),
 	} satisfies Connection;
 }
@@ -1322,6 +1323,79 @@ describe("用量（/usage）", () => {
 		terminal.type(KEY.enter);
 		await vi.waitFor(() => expect(screen(terminal)).toContain("用法：/usage（不带参数）"));
 		expect(connection.usage).not.toHaveBeenCalled();
+		expect(connection.send).not.toHaveBeenCalled();
+	});
+});
+
+describe("后台的活（/tasks）", () => {
+	it("/tasks 在输入框的位置打开只读面板：按对话分组，组头写编号和标题；Esc 只关面板，不中止回答", async () => {
+		const { terminal, connection } = open(FULL);
+		const now = Date.now();
+		connection.tasks.mockResolvedValue({
+			now,
+			groups: [
+				{
+					conversationId: 41,
+					title: "帮我比较一下三家公司的车险",
+					tasks: [
+						{
+							kind: "command",
+							id: "b5300",
+							startedAt: now - 12 * 60_000,
+							timeoutSeconds: 1800,
+							command: "python train.py --epochs 50",
+						},
+						{ kind: "subagent", id: "a5400", since: now - 3 * 60_000, message: "查三家公司的车险报价" },
+					],
+				},
+				{ conversationId: 12, title: "", tasks: [] },
+			],
+		});
+		const mark = terminal.output.length;
+		terminal.type("/tasks");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("#12 （还没有消息）"));
+		const text = screen(terminal, mark);
+		const parts = [
+			"#41 帮我比较一下三家公司的车险",
+			"后台命令 b5300",
+			"跑了 12 分（最多 30 分）",
+			"python train.py --epochs 50",
+			"子 agent a5400",
+			"做了 3 分",
+			"#12 （还没有消息）",
+			"Esc 关闭",
+		].map((part) => text.indexOf(part));
+		expect(parts.every((position) => position >= 0)).toBe(true);
+		expect(parts).toEqual([...parts].sort((a, b) => a - b));
+
+		terminal.type(KEY.esc);
+		expect(connection.abort).not.toHaveBeenCalled();
+		terminal.type("你好");
+		terminal.type(KEY.enter);
+		expect(connection.send).toHaveBeenCalledWith("你好");
+	});
+
+	it("一样都没有时面板里只有一行说明；读取失败时不打开；带参数时提示用法", async () => {
+		const { terminal, connection } = open(EMPTY);
+		terminal.type("/tasks");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() =>
+			expect(screen(terminal)).toContain("现在没有在等的定时任务、在跑的后台命令和在干活的子 agent。"),
+		);
+		terminal.type(KEY.enter);
+
+		connection.tasks.mockResolvedValue(undefined);
+		terminal.type("/tasks");
+		terminal.type(KEY.enter);
+		await connection.tasks.mock.results.at(-1)?.value;
+		terminal.type(KEY.esc);
+		expect(connection.abort).toHaveBeenCalledTimes(1);
+
+		terminal.type("/tasks 全部");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("用法：/tasks（不带参数）"));
+		expect(connection.tasks).toHaveBeenCalledTimes(2);
 		expect(connection.send).not.toHaveBeenCalled();
 	});
 });

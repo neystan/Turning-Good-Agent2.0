@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import { commandAutocomplete, parseCommand } from "../src/cli/commands.ts";
 
 describe("解析斜杠命令", () => {
-	it("/ 前面没有文字、第一个词是 /new、/list、/switch、/model、/usage 之一时才是命令", () => {
+	it("/ 前面没有文字、第一个词是 /new、/list、/switch、/model、/usage、/tasks 之一时才是命令", () => {
 		expect(parseCommand("/new")).toEqual({ kind: "new" });
 		expect(parseCommand("/list")).toEqual({ kind: "list" });
 		expect(parseCommand("/model")).toEqual({ kind: "model" });
 		expect(parseCommand("/usage")).toEqual({ kind: "usage" });
 		expect(parseCommand(" \n/usage  ")).toEqual({ kind: "usage" });
+		expect(parseCommand("/tasks")).toEqual({ kind: "tasks" });
 		// / 前面只有空格或空行也算。
 		expect(parseCommand("  /new")).toEqual({ kind: "new" });
 		expect(parseCommand("\n\n/list")).toEqual({ kind: "list" });
@@ -24,6 +25,8 @@ describe("解析斜杠命令", () => {
 			"/Model",
 			"/usages",
 			"/Usage",
+			"/task",
+			"/Tasks",
 			"/",
 			"/ new",
 			"你好",
@@ -63,6 +66,7 @@ describe("解析斜杠命令", () => {
 		expect(parseCommand("/new\n第二行")).toEqual(badArgs("new"));
 		expect(parseCommand("/list 2")).toEqual(badArgs("list"));
 		expect(parseCommand("/usage 今天")).toEqual(badArgs("usage"));
+		expect(parseCommand("/tasks 全部")).toEqual(badArgs("tasks"));
 		for (const args of ["abc", "0", "-1", "4.5", "# 41", "41 42", "99999999999999999999"]) {
 			expect(parseCommand(`/switch ${args}`), args).toEqual(badArgs("switch"));
 		}
@@ -83,7 +87,8 @@ describe("命令菜单的补全来源", () => {
 	}
 
 	it("只在 / 前面没有文字时给出命令，接着打字按命令名筛选", async () => {
-		expect(await names("/")).toEqual(["new", "list", "switch", "model", "usage"]);
+		expect(await names("/")).toEqual(["new", "list", "switch", "model", "usage", "tasks"]);
+		expect(await names("/ta")).toEqual(["tasks"]);
 		expect(await names("  /sw")).toEqual(["switch"]);
 		expect(await names("/m")).toEqual(["model"]);
 		expect(await names("/us")).toEqual(["usage"]);
