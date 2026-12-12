@@ -56,7 +56,7 @@ src/
 │            gateway.ts  handlers.ts  conversations.ts  tasks.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts  relay.ts
 │            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts  memory/scoring.ts
 │            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
-│            dreaming/task.ts
+│            dreaming/task.ts  source.ts  input.ts  extract.ts
 │            background/command.ts  background/bash.ts
 │            subagent/child.ts  subagent/text.ts  subagent/tool.ts
 │            skills/catalog.ts  skills/builtin.ts  skills/builtin/<名字>/SKILL.md
@@ -213,8 +213,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 **记忆整理（server/dreaming/）**
 
 - `task.ts` 的 `DreamingDoc` 是 pi-durable 的 session 文档 `tga.dreaming`，所有对话共用。保存模型引用和按主对话编号分开的阅读进度。列表只读快照，未启用时不建文档。
-- `setDreamModel()` 在一次 `harness.commit()` 里检查是否首次设置。首次用 `workerPositions()` 分页列出没有上级任务的对话，读 `tx.latestEntryId()`，再创建后台任务并保存模型。后续选择只更新模型。
-- `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。第 1 步到点只重新安排唤醒，不改阅读进度。
+- `setDreamModel()` 在一次 `harness.commit()` 里检查是否首次设置。首次用 `memory/history.ts` 的 `latestEntries()` 分页取各主对话的最后条目编号，再创建后台任务并保存模型。后续选择只更新模型。
+- `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。目前到点只重新安排唤醒，不改阅读进度。
+- `harness.ts` 的 `openHarness()` 返回 Harness 和分页查询历史提交的 `scanSubmissions()`。`serve.ts` 把查询函数、当前模型配置和时钟交给 `extractCandidates()`，只在后端内部提供提取方法，不增加网关请求，也不对外提供存储。
+- `source.ts` 按提交记录的 `requestId` 和 `entry` 排除自动输入。分段读指定范围的条目，复用 `indexedMessage()` 取原话，按系统时区标时间。
+- `input.ts` 管提取说明、窗口估算和问答分段。`extract.ts` 用 `latestEntries()` 固定所有对话的截止点，通过 `completeSimple()` 单独请求整理模型。用 pi-schema 和本段编号校验候选，返回带来源的结果、成功和失败范围及每次响应的用量。
 
 **定时任务（server/schedule/）**
 
@@ -579,6 +582,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 自动附上（`attach.test.ts`）：假模型的回答函数记下每次请求的消息，去掉时间标记以后看每条用户消息后面附了什么。重试用一个可以重试的出错回答（`stopReason: "error"`，说明是 overloaded），pi-durable 默认等 2 秒再请求；重启用同一个数据目录再启动一次；压缩照下面"压缩"的办法。"B-5 以前的消息"是先删掉附上记录、再重启。推送用两个协议客户端，一个在看这个对话、一个没在看。
     - CLI：附上的几行用构造好的状态测排列（紧接在用户消息下面）；连接什么时候问、推送和回应谁为准，用简易后端测（扣住回应、在此期间推送、断线重连）；界面另有一条接真实后端，模型先记一条，下一条消息附上它。pi-tui 只写出变了的行，附上的几行和状态栏的刷新交错写出，接真实后端的那条分开查每一行。
   - 记忆整理（B-10）：`dreaming.test.ts` 用假时钟和两个客户端核对首次启用、并发选择、对话起点、定时唤醒和重启。用 `observeCommits()` 检查起点与任务一起持久化，跨过多个唤醒点只重新安排一次。模型配置、命令、断线和界面沿用对应的测试文件。
+  - `dreaming-extract.test.ts` 用临时数据库和假厂商核对提取请求、原话来源、压缩和分段、并发来信、错误处理以及提取后的文件和进度。
   - 定时任务（B-6）：
     - 不碰 Harness 的部分直接测（`schedule-time.test.ts`）：cron 的检查、下一次、开头那行和去掉开头那行，时区都写明（夏令时用柏林的 2026-03-29 和 2026-10-25），不依赖本机时区。
     - `schedule.test.ts` 经过后端，后端用假时钟：假模型用 `fauxToolCall` 调用 `schedule`，拨钟让定时任务到点。后端按系统时区算时间，期望的时间也用测试进程读到的系统时区和 `cron.ts` 的函数算。建好以后先等任务睡下再拨钟。对话正忙：假模型的回答函数等测试放行才返回，放行以后先调用一次 `recall`，看这一轮做完、接着请求模型时，定时任务的消息有没有并进这次回答（排在后面的不该并进来）。取消只认定时任务：另一个对话的回答等着不返回，在提交里用 `tx.scanTasks()` 找出它正在运行的任务，拿这个编号去取消。Esc：回答函数等到这次请求的中止信号才返回（假模型拿到回答以后才看中止信号，不这样 `abort()` 会一直等）。停机：关掉后端，`jumpTo()` 跨过几次原定时间，用同一个数据目录和时钟再启动。自动附上不拿开头那行去搜：先建定时任务、再在别的对话里记两条全局笔记（一条只和开头那行的字对得上，一条和内容对得上），到点时看模型收到的消息后面附了哪条；先建再记，是为了建的那句话附不上这两条，否则它们在上下文里附过，到点时就不再附。

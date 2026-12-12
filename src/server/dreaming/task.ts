@@ -1,14 +1,7 @@
 // B-10 第 1 步：所有主对话共用一个整理模型和一份后台调度。进度按对话编号分开，和客户端当前看的对话无关。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import {
-	type Cursor,
-	defineDoc,
-	defineTask,
-	type Harness,
-	type ModelRef,
-	ROOT_CONVERSATION_ID,
-	type Tx,
-} from "@earendil-works/pi-durable";
+import { defineDoc, defineTask, type Harness, type ModelRef, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { latestEntries } from "../memory/history.ts";
 import { nextRun, SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
 
 /** 整理模型只存厂商和模型编号。每个主对话记录已读到的条目编号，没记录的从 0 开始。 */
@@ -22,20 +15,6 @@ export const DreamingDoc = defineDoc<DreamingState>({
 	initial: () => ({ positions: {} }),
 	checkpointWhen: () => true,
 });
-
-/** 取每个主对话此刻的末尾，不读消息正文。子 agent 的对话有归属，不参与整理。 */
-async function workerPositions(tx: Tx): Promise<Record<string, number>> {
-	const positions: Record<string, number> = {};
-	let cursor: Cursor | undefined;
-	do {
-		const page = await tx.scanConversations({}, 100, cursor);
-		for (const { id, owner } of page.items) {
-			if (owner === undefined) positions[id] = (await tx.latestEntryId(id)) ?? 0;
-		}
-		cursor = page.next;
-	} while (cursor !== undefined);
-	return positions;
-}
 
 /** 按系统时区找严格晚于给定时刻的下一个凌晨 3 点。 */
 function nextWake(after: number): number {
@@ -73,7 +52,7 @@ export function setDreamModel(harness: Harness, model: ModelRef, now: () => numb
 	return harness.commit(async (tx) => {
 		const state = await tx.doc(DreamingDoc);
 		if (state.model === undefined) {
-			state.positions = await workerPositions(tx);
+			for (const { conversationId, latest } of await latestEntries(tx)) state.positions[conversationId] = latest;
 			await tx.createTask(
 				dreamingTask,
 				{ firstDue: nextWake(now()) },

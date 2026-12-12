@@ -9,6 +9,7 @@ import {
 	type ModelRef,
 	type Report,
 	type SetTimer,
+	type Storage,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
@@ -47,7 +48,7 @@ export async function openHarness(
 	memory: Memory,
 	skills: Skills,
 	clock?: Clock,
-): Promise<Harness> {
+): Promise<{ harness: Harness; scanSubmissions: Storage["scanSubmissions"] }> {
 	const registry = createRegistry();
 	registry.install(CodingTools);
 	// 取消定时任务要用 Harness.abortTask()，工具接口里没有。扩展要在 Harness 打开之前装好，所以先给它这个函数，打开以后才接上。
@@ -71,7 +72,8 @@ export async function openHarness(
 		throw error;
 	}
 	opened = harness;
-	return harness;
+	// Harness 不能分页查历史提交，只交出查询函数，存储仍由 Harness 管理。
+	return { harness, scanSubmissions: storage.scanSubmissions.bind(storage) };
 }
 
 /**
