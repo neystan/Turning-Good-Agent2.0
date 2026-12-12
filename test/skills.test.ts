@@ -1,21 +1,19 @@
 // skill 的目录（规格 3.18）：读 SKILL.md 开头那段、看 skill 文件夹、缓存、日志，以及片段 skills 的文字。
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-	byCodePoint,
-	HEAD_BYTES,
-	MAX_DESCRIPTION,
-	MAX_NAME,
-	parseSkill,
-	Skills,
-	skillsDir,
-	skillsSection,
-} from "../src/server/skills/catalog.ts";
+import { byCodePoint, parseSkill, Skills, skillsDir, skillsSection } from "../src/server/skills/catalog.ts";
 
 /** 打开 SKILL.md 的次数：把 open 换成照常打开、只多记一次数的函数，用来看缓存起没起作用。 */
 const opened = vi.hoisted(() => ({ count: 0 }));
+/**
+ * 模拟"看过以后、打开之前被调包"：lstat 这里面的路径时，换成看对应的另一个路径（一个普通文件），
+ * 后端以为还是普通文件，接着去打开真的那个。
+ */
+const swaps = vi.hoisted(() => new Map<string, string>());
+/** readdir 的结果倒过来，看目录是不是自己排的序，不靠文件系统给的先后。 */
+const listing = vi.hoisted(() => ({ reverse: false }));
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
 	return {
@@ -23,6 +21,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 		open: (...args: Parameters<typeof actual.open>) => {
 			opened.count++;
 			return actual.open(...args);
+		},
+		lstat: (path: string, ...rest: unknown[]) => actual.lstat(swaps.get(path) ?? path, ...(rest as [])),
+		readdir: async (...args: Parameters<typeof actual.readdir>) => {
+			const entries = (await actual.readdir(...args)) as unknown[];
+			return listing.reverse ? [...entries].reverse() : entries;
 		},
 	};
 });
@@ -137,16 +140,40 @@ describe("读 SKILL.md 开头那段", () => {
 		const control = parse('---\nname: "p\\adf"\ndescription: "响\\a铃 \\x1b[31m红"\n---\n', "p df");
 		expect(control).toMatchObject({ skill: { name: "p df", description: "响 铃 [31m红" } });
 
-		const long = parse(
-			`---\nname: ${"a".repeat(MAX_NAME + 6)}\ndescription: ${"说".repeat(MAX_DESCRIPTION + 5)}\n---\n`,
-		);
+		// 上限写死，不用产品代码的常量：常量改错了，测试跟着变就测不出来。
+		const long = parse(`---\nname: ${"a".repeat(70)}\ndescription: ${"说".repeat(1029)}\n---\n`);
 		expect(long).toMatchObject({
 			kind: "skill",
-			skill: { name: "a".repeat(MAX_NAME), description: `${"说".repeat(MAX_DESCRIPTION)}…` },
+			skill: { name: "a".repeat(64), description: `${"说".repeat(1024)}…` },
 		});
 		// 按码点数：emoji 算一个字。
-		const emoji = parse(`---\nname: pdf\ndescription: ${"😀".repeat(MAX_DESCRIPTION)}\n---\n`);
-		expect(emoji).toMatchObject({ skill: { description: "😀".repeat(MAX_DESCRIPTION) } });
+		const emoji = parse(`---\nname: pdf\ndescription: ${"😀".repeat(1024)}\n---\n`);
+		expect(emoji).toMatchObject({ skill: { description: "😀".repeat(1024) } });
+	});
+
+	it("名字的警告：超过 64 个字符的不合规范；和文件夹名比的是合成一行、截过以后的名字", () => {
+		const rule = "name 不合规范（规范：小写字母、数字和连字符，最多 64 个字符）";
+		const long = "a".repeat(65);
+		expect(parse(`---\nname: ${long}\ndescription: d\n---\n`, "a".repeat(64))).toEqual({
+			kind: "skill",
+			skill: { folder: "a".repeat(64), name: "a".repeat(64), description: "d" },
+			warnings: [rule],
+		});
+		expect(parse('---\nname: "  pdf  "\ndescription: d\n---\n', "pdf")).toEqual({
+			kind: "skill",
+			skill: { folder: "pdf", name: "pdf", description: "d" },
+			warnings: [rule],
+		});
+	});
+
+	it("YAML 的警告不打印出来（比如认不出的标签），照样加载", () => {
+		const warned = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+		onTestFinished(() => warned.mockRestore());
+		expect(parse("---\nname: pdf\ndescription: !weird 处理 PDF\n---\n")).toMatchObject({
+			kind: "skill",
+			skill: { description: "处理 PDF" },
+		});
+		expect(warned).not.toHaveBeenCalled();
 	});
 
 	it("找不到用 --- 包起来的一段：第一行不是 ---、没有结束的那一行、空文件", () => {
@@ -222,8 +249,7 @@ describe("看 skill 文件夹", () => {
 		await writeFile(join(skillsDir(dataDir), "README.md"), "不是 skill");
 		const logs: string[] = [];
 		const skills = new Skills(dataDir, (line) => logs.push(line));
-
-		expect(await skills.catalog()).toEqual({
+		const expected = {
 			skills: [
 				{ folder: "pdf", name: "pdf", description: "处理 PDF" },
 				{ folder: "weekly", name: "weekly", description: "写周报" },
@@ -233,7 +259,15 @@ describe("看 skill 文件夹", () => {
 				{ folder: "folder-skill", reason: "SKILL.md 不是普通文件" },
 				{ folder: "group", reason: "里面没有 SKILL.md" },
 			],
+		};
+
+		expect(await skills.catalog()).toEqual(expected);
+		// 文件系统给的先后倒过来，结果一样：顺序是自己排的。
+		listing.reverse = true;
+		onTestFinished(() => {
+			listing.reverse = false;
 		});
+		expect(await skills.catalog()).toEqual(expected);
 		expect(logs).toEqual([
 			"skill 文件夹 empty 没能加载：里面没有 SKILL.md",
 			"skill 文件夹 folder-skill 没能加载：SKILL.md 不是普通文件",
@@ -304,9 +338,74 @@ describe("看 skill 文件夹", () => {
 		await expect(new Skills(dataDir, () => {}).catalog()).rejects.toThrow();
 	});
 
+	it.runIf(canDenyRead)("看不了文件夹里面时也写错误代号", async () => {
+		const dataDir = await tempData();
+		await writeSkill(dataDir, "pdf", skillText("pdf", "处理 PDF"));
+		const folder = join(skillsDir(dataDir), "pdf");
+		await chmod(folder, 0o000);
+		try {
+			expect(await new Skills(dataDir, () => {}).catalog()).toEqual({
+				skills: [],
+				problems: [{ folder: "pdf", reason: "读不了 SKILL.md（EACCES）" }],
+			});
+		} finally {
+			// 放开权限，测试结束时才删得掉。
+			await chmod(folder, 0o755);
+		}
+	});
+
+	it.runIf(process.platform !== "win32" && fileLinks)(
+		"看过以后、打开之前被换成链接：打开时也不跟着链接走（O_NOFOLLOW）",
+		async () => {
+			const dataDir = await tempData();
+			const secret = join(dataDir, "secret.md");
+			await writeFile(secret, skillText("secret", "sk-secret-in-data-dir"));
+			await mkdir(join(skillsDir(dataDir), "pdf"), { recursive: true });
+			const path = join(skillsDir(dataDir), "pdf", "SKILL.md");
+			await symlink(secret, path, "file");
+			swaps.set(path, secret);
+			onTestFinished(() => {
+				swaps.delete(path);
+			});
+			expect(await new Skills(dataDir, () => {}).catalog()).toEqual({
+				skills: [],
+				problems: [{ folder: "pdf", reason: "读不了 SKILL.md（ELOOP）" }],
+			});
+		},
+	);
+
+	it.runIf(process.platform !== "win32")("看过以后、打开之前被换成文件夹：打开以后再查一次", async () => {
+		const dataDir = await tempData();
+		const standIn = join(dataDir, "stand-in.md");
+		await writeFile(standIn, skillText("pdf", "处理 PDF"));
+		const path = join(skillsDir(dataDir), "pdf", "SKILL.md");
+		await mkdir(path, { recursive: true });
+		swaps.set(path, standIn);
+		onTestFinished(() => {
+			swaps.delete(path);
+		});
+		expect(await new Skills(dataDir, () => {}).catalog()).toEqual({
+			skills: [],
+			problems: [{ folder: "pdf", reason: "SKILL.md 不是普通文件" }],
+		});
+	});
+
+	it("正好 64 KiB、最后一行就是结束的 ---（后面没有换行）：读全了，照样加载", async () => {
+		const dataDir = await tempData();
+		const head = "---\nname: exact\ndescription: d\nnote: ";
+		const tail = "\n---";
+		const text = `${head}${"x".repeat(65536 - head.length - tail.length)}${tail}`;
+		expect(Buffer.byteLength(text)).toBe(65536);
+		await writeSkill(dataDir, "exact", text);
+		expect(await new Skills(dataDir, () => {}).catalog()).toEqual({
+			skills: [{ folder: "exact", name: "exact", description: "d" }],
+			problems: [],
+		});
+	});
+
 	it("SKILL.md 很长时只读开头 64 KiB：开头那段在里面就照样加载，在外面就不加载", async () => {
 		const dataDir = await tempData();
-		const filler = "照着做。\n".repeat(Math.ceil(HEAD_BYTES / 10));
+		const filler = "照着做。\n".repeat(Math.ceil(65536 / 10));
 		await writeSkill(dataDir, "long-body", skillText("long-body", "正文很长", filler));
 		await writeSkill(
 			dataDir,
@@ -339,6 +438,19 @@ describe("看 skill 文件夹", () => {
 		await writeSkill(dataDir, "pdf", skillText("pdf", "处理 PDF"));
 		expect((await skills.catalog()).skills).toEqual([{ folder: "pdf", name: "pdf", description: "处理 PDF" }]);
 		expect(opened.count).toBe(3);
+	});
+
+	it("缓存：内容换了、大小和修改时间都没变，也重读（看改属性的时间）", async () => {
+		const dataDir = await tempData();
+		const path = await writeSkill(dataDir, "pdf", skillText("pdf", "aaa"));
+		// 修改时间定在整秒，两次写完都设成它，只剩改属性的时间不一样。
+		const second = 1_700_000_000;
+		await utimes(path, second, second);
+		const skills = new Skills(dataDir, () => {});
+		expect((await skills.catalog()).skills[0]?.description).toBe("aaa");
+		await writeFile(path, skillText("pdf", "bbb"));
+		await utimes(path, second, second);
+		expect((await skills.catalog()).skills[0]?.description).toBe("bbb");
 	});
 
 	it("日志：同样的情况只记一次；修好以后不记，再坏了、换了原因再记；警告也只记一次", async () => {

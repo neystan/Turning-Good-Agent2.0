@@ -596,7 +596,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - skill（B-9）：
     - `skills.test.ts`：`parseSkill()` 直接喂字节测（BOM 和 `\r\n`、名字的几种警告、截断、64 KiB 截在半行、开头那段和正文里不合法的 UTF-8、YAML 的行号、没有 description 的几种）；`Skills` 在临时数据目录上测，片段的文字直接测。
     - 链接：文件夹是链接的那条，Windows 上用目录联接（不用管理员权限），各平台都跑；SKILL.md 是链接的那条要能建指向文件的链接，Windows 没开开发者模式时跳过（`it.runIf`）。读不了 SKILL.md 用 `chmod 000` 造，Windows 上和以 root 跑时做不到，跳过。
-    - 缓存：`vi.mock` 换掉 `node:fs/promises` 的 `open`，照常打开、只多数一次，看没变时不再打开、改了以后打开；单独一个文件，不影响其他测试。
+    - `vi.mock` 换掉 `node:fs/promises` 里的三个函数，单独一个文件，不影响其他测试：
+      - `open` 照常打开、只多数一次，看没变时不再打开、改了以后打开；缓存认的"样子"另有一条用例：两次写一样长的内容，修改时间都设成同一个整秒，只剩改属性的时间不同。
+      - `lstat` 遇到登记过的路径时去看另一个普通文件，模拟"看过以后、打开之前被调包"：SKILL.md 其实是链接时打开报 ELOOP，其实是文件夹时打开以后查出不是普通文件。只在 Linux 上跑。
+      - `readdir` 能把结果倒过来，看目录是自己排的序。
+    - 上限（64 KiB、1024、64）在测试里写死，不用产品代码的常量：常量改错了，测试跟着变就测不出来。
     - `system-prompt.test.ts` 经过后端：系统消息里有片段 `skills`，放进一个 skill 以后多一条 `pi.system`，只改正文不多；本机模式运行环境的例外。`subagent.test.ts`：子对话也有这个片段，运行环境那句以主对话的工作文件夹为界、放过 skill 文件夹。
     - 容器模式（`sandbox.test.ts`）：测试的数据目录和容器的工作文件夹本来是两个临时目录，启动前（`startTestServer()` 的 `prepare`）用一个链接把数据目录的 `workspace` 指到容器的工作文件夹，模拟服务器上的绑定挂载；启动时写进的内置 skill 在容器里看得到，目录里写的是 `/workspace/skills/…`，假模型用 read 读 SKILL.md、用 bash 跑它带的脚本。
     - 内置的 skill（`skills-builtin.test.ts`）：仓库里正好两个文件夹、两本手册本身能加载、片段的说明提到的名字一致；`writeBuiltinSkills()` 在临时数据目录上测新建、覆盖（多出来的文件删掉，别的 skill 不动）、被换成链接（Windows 上用目录联接）和文件；写不进用一个占着 skill 文件夹位置的文件造，经过后端测照常启动、照常回答。
