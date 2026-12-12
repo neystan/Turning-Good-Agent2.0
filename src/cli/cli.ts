@@ -29,6 +29,7 @@ const CLI_HELP = `用法：tga cli [选项]
   /model 厂商/模型 换成这个模型，比如 /model deepseek/deepseek-flash
   /model add       添加厂商或更换密钥：依次填接口地址、密钥，自定义厂商还要填模型 ID
   换模型只影响当前对话。手工改了 models.json 以后，用一次 /model 才生效。
+  /model dream     选择所有对话共用的记忆整理模型，不改变聊天模型
   /usage           看用量：本对话按模型分开的输入（缓存命中率）、输出和费用，所有对话的合计；
                    费用按价格表估算。状态栏一直显示当前对话累计的 token 和费用
   /tasks           看后台在干什么：所有对话里在等的定时任务、在跑的后台命令、在干活的子 agent，

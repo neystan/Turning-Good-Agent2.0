@@ -59,6 +59,7 @@ const ListRequest = obj({ type: lit("list"), id: NonEmpty });
 const ModelRefSchema = obj({ provider: NonEmpty, modelId: NonEmpty });
 const ModelsRequest = obj({ type: lit("models"), id: NonEmpty });
 const SetModelRequest = obj({ type: lit("setModel"), id: NonEmpty, conversationId: PositiveId, model: ModelRefSchema });
+const SetDreamModelRequest = obj({ type: lit("setDreamModel"), id: NonEmpty, model: ModelRefSchema });
 const ResolveProviderRequest = obj({ type: lit("resolveProvider"), id: NonEmpty, baseUrl: NonEmpty });
 /** 添加厂商：内置厂商不带 modelIds，自定义厂商至少带一个模型 ID。密钥只出现在这个请求里。 */
 const AddProviderRequest = obj({
@@ -92,6 +93,7 @@ const RequestSchema = union([
 	ListRequest,
 	ModelsRequest,
 	SetModelRequest,
+	SetDreamModelRequest,
 	ResolveProviderRequest,
 	AddProviderRequest,
 	AttachedNotesRequest,
@@ -120,10 +122,11 @@ export type ResultValue = {
 	list: { items: ConversationSummary[] };
 	/**
 	 * models.json 里所有厂商的对话模型，按厂商在文件里的顺序。重新读取 models.json 失败时带上 problems
-	 * （每条是"字段位置：原因"，不带字段的值），这时列的是上次读成功的配置里的模型。
+	 * （每条是"字段位置：原因"，不带字段的值），这时列的是上次读成功的配置里的模型。已选整理模型时另带 dreamModel。
 	 */
-	models: { items: ModelRef[]; problems?: string[] };
+	models: { items: ModelRef[]; problems?: string[]; dreamModel?: ModelRef };
 	setModel: null;
+	setDreamModel: null;
 	/** 接口地址对应的厂商：内置厂商用它的 ID，自定义厂商的名字是地址的主机名。 */
 	resolveProvider: { provider: string; builtin: boolean };
 	/** 写进 models.json 的厂商；created 表示是不是新加的，原来就有时是换了密钥。 */

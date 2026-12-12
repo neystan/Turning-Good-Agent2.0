@@ -135,6 +135,8 @@ export type Connection = {
 	models(): Promise<ResultValue["models"] | undefined>;
 	/** 把当前对话的模型换成 model；换好后状态里的模型随后端推送更新。不能换或失败时设置 error。 */
 	setModel(model: ModelRef): Promise<void>;
+	/** 选择所有对话共用的整理模型。成功返回 true，失败时设置 error。 */
+	setDreamModel(model: ModelRef): Promise<boolean>;
 	/**
 	 * 识别接口地址对应的厂商，不读也不写 models.json。没连上或认不出时设置 error，返回 undefined。
 	 * signal 中止以后（添加框按了 Esc），结果回来也不管：不改 error，返回 undefined。
@@ -665,6 +667,22 @@ export function openConnection(options: ConnectionOptions): Connection {
 			// 没有这个模型（或对话）时，后端的说明已经够清楚，比如"没有模型 deepseek/x"。
 			else if (result.error.code === "not_found") update({ error: result.error.message });
 			else update({ error: `切换模型失败：${result.error.message}` });
+		},
+		/** 只发全局选择，不带当前对话。断线时不能确定请求是否生效，不自动重发。 */
+		async setDreamModel(model) {
+			if (state.status !== "connected") {
+				notConnected("设置整理模型");
+				return false;
+			}
+			let result: Result;
+			try {
+				result = await request({ type: "setDreamModel", model });
+			} catch {
+				update({ error: "设置整理模型失败：连接断开，不确定是否已经保存，用 /model dream 查看" });
+				return false;
+			}
+			update({ error: result.ok ? undefined : `设置整理模型失败：${result.error.message}` });
+			return result.ok;
 		},
 		async resolveProvider(baseUrl, signal) {
 			if (state.status !== "connected") {

@@ -1,0 +1,176 @@
+// B-10 第 1 步：经过网关选模型，观察 pi-durable 实际存下的起点和任务。只拨测试时钟，不等真的凌晨。
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { describe, expect, it, vi } from "vitest";
+import { DreamingDoc } from "../src/server/dreaming/task.ts";
+import type { Server } from "../src/server/serve.ts";
+import { anchorTask } from "../src/server/subagent/child.ts";
+import { FakeClock } from "./fixtures/fake-clock.ts";
+import { ask, entries, newConversation, start, tempDataDir } from "./fixtures/memory-server.ts";
+import { connect } from "./fixtures/test-client.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const chat = { provider: "faux", modelId: "faux-1" };
+const dream = { provider: "faux", modelId: "faux-2" };
+const select = { type: "setDreamModel", model: dream } as const;
+
+/** 测试日期按进程的本地时间构造，不用被测的 cron 函数算期望值。 */
+function atThree(day: number): number {
+	return new Date(2026, 11, day, 3).getTime();
+}
+
+/** 只找整理任务，连结束了的也算上，发现意外重建或多建。 */
+function schedules(server: Server) {
+	return server.harness.commit(async (tx) => (await tx.scanTasks({ kind: "tga.dreaming" }, 10)).items, ctx);
+}
+
+/** 等到唯一的后台任务睡到指定时间。 */
+async function sleeping(server: Server, due: number) {
+	return vi.waitFor(async () => {
+		const tasks = await schedules(server);
+		expect(tasks).toHaveLength(1);
+		expect(tasks[0]).toMatchObject({
+			conversationId: server.root.id,
+			background: true,
+			abortRequested: false,
+			state: { status: "sleeping", until: due, checkpoint: { phase: "wake", due } },
+		});
+		return tasks[0].id;
+	});
+}
+
+describe("记忆整理的模型、起点和唤醒", () => {
+	it("没选、只看列表或选错模型都不启用，不自动借用聊天模型", async () => {
+		const clock = new FakeClock(atThree(12) - 1);
+		const { server } = await start(await tempDataDir(), {}, undefined, clock.options);
+		const client = await connect(server.port, server.token);
+		expect(await client.request({ type: "models" })).toMatchObject({ ok: true, value: { items: [chat, dream] } });
+		expect(await client.request({ type: "setDreamModel", model: { ...dream, modelId: "missing" } })).toMatchObject({
+			ok: false,
+			error: { code: "not_found" },
+		});
+		await clock.advanceTo(atThree(13));
+		expect(await server.harness.snapshot(DreamingDoc, ctx)).toBeUndefined();
+		expect(await schedules(server)).toEqual([]);
+		expect(await entries(server.root)).toEqual([]);
+	});
+
+	it("首次并发选择只建一个任务，保存各主对话末尾，跳过子对话。换模型不移动起点", async () => {
+		const clock = new FakeClock(atThree(12) - 60_000);
+		const { server, faux } = await start(await tempDataDir(), {}, undefined, clock.options);
+		const a = await connect(server.port, server.token);
+		const b = await connect(server.port, server.token);
+		const other = await newConversation(server);
+		const empty = await newConversation(server);
+		faux.setResponses([fauxAssistantMessage("甲的回答"), fauxAssistantMessage("乙的回答")]);
+		await ask(server.root, "甲的旧消息");
+		await ask(other, "乙的旧消息");
+		const positions = {
+			[server.root.id]: (await entries(server.root)).at(-1)?.id,
+			[other.id]: (await entries(other)).at(-1)?.id,
+			[empty.id]: 0,
+		};
+		await server.root.commit(async (tx) => {
+			const anchor = await tx.createTask(anchorTask, null, {
+				ownership: { kind: "conversation" },
+				background: true,
+			});
+			await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
+		}, ctx);
+		// 直接观察持久化提交，确认起点和调度不会只存下一半。
+		const atomic: boolean[] = [];
+		const observation = server.harness.observeCommits({
+			advance({ changes }) {
+				if (changes.some((change) => change.type === "document" && change.record.kind === "tga.dreaming")) {
+					atomic.push(changes.some((change) => change.type === "task" && change.value.kind === "tga.dreaming"));
+				}
+			},
+			end() {},
+		});
+		const replies = await Promise.all([a.request(select), b.request(select)]);
+		for (const reply of replies) expect(reply).toMatchObject({ ok: true, value: null });
+		observation.detach();
+		expect(atomic[0]).toBe(true);
+		const id = await sleeping(server, atThree(12));
+		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual({ model: dream, positions });
+		expect((await server.root.agent(ctx)).model).toEqual(chat);
+		expect((await other.agent(ctx)).model).toEqual(chat);
+		const created = await b.request({ type: "create", modelFrom: other.id });
+		if (!created.ok) throw new Error(created.error.message);
+		const { conversationId } = created.value as { conversationId: ConversationId };
+		const added = await server.harness.conversation(conversationId, ctx);
+		expect((await added?.agent(ctx))?.model).toEqual(chat);
+		expect(await b.request({ type: "models" })).toMatchObject({ ok: true, value: { dreamModel: dream } });
+		faux.setResponses([fauxAssistantMessage("新增回答")]);
+		await ask(other, "启用后的消息");
+		expect(await b.request({ type: "setDreamModel", model: chat })).toMatchObject({ ok: true, value: null });
+		expect(await a.request({ type: "models" })).toMatchObject({ ok: true, value: { dreamModel: chat } });
+		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual({ model: chat, positions });
+		expect(await sleeping(server, atThree(12))).toBe(id);
+	});
+
+	it("已有对话超过一页也能取到末尾，恰好 3 点启用从明天开始", async () => {
+		const clock = new FakeClock(atThree(12));
+		const { server, faux } = await start(await tempDataDir(), {}, undefined, clock.options);
+		await server.harness.commit(async (tx) => {
+			for (let i = 0; i < 100; i++) await tx.createConversation({ ownership: { kind: "ownerless" } });
+		}, ctx);
+		const last = await newConversation(server);
+		faux.setResponses([fauxAssistantMessage("末页的旧回答")]);
+		await ask(last, "末页的旧消息");
+		const client = await connect(server.port, server.token);
+		expect(await client.request(select)).toMatchObject({ ok: true });
+		await sleeping(server, atThree(13));
+		const state = await server.harness.snapshot(DreamingDoc, ctx);
+		expect(Object.keys(state!.positions)).toHaveLength(102);
+		expect(state!.positions[last.id]).toBe((await entries(last)).at(-1)?.id);
+	});
+
+	it("到点只醒一次，不发消息、不消耗新原话，Esc 和 /tasks 都不影响它。停机错过多天只补一次", async () => {
+		const dir = await tempDataDir();
+		const clock = new FakeClock(atThree(12) - 1);
+		const { server, faux } = await start(dir, {}, undefined, clock.options);
+		const client = await connect(server.port, server.token);
+		expect(await client.request(select)).toMatchObject({ ok: true });
+		const id = await sleeping(server, atThree(12));
+		const initial = { model: dream, positions: { [server.root.id]: 0 } };
+		faux.setResponses([fauxAssistantMessage("启用后的回复"), fauxAssistantMessage("不应被调用")]);
+		await ask(server.root, "待提取");
+		const before = await entries(server.root);
+		expect(await client.request({ type: "abort", conversationId: server.root.id })).toMatchObject({ ok: true });
+		expect(await client.request({ type: "tasks" })).toMatchObject({ ok: true, value: { groups: [] } });
+		expect(await sleeping(server, atThree(12))).toBe(id);
+		await clock.advanceTo(atThree(12));
+		expect(await sleeping(server, atThree(13))).toBe(id);
+		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual(initial);
+		expect(await entries(server.root)).toEqual(before);
+		expect(faux.getPendingResponseCount()).toBe(1);
+		await client.close();
+		await server.close();
+
+		clock.jumpTo(atThree(16) + 1000);
+		const { server: restarted } = await start(dir, {}, undefined, clock.options);
+		expect(await sleeping(restarted, atThree(17))).toBe(id);
+		expect(await restarted.harness.snapshot(DreamingDoc, ctx)).toEqual(initial);
+		expect(await entries(restarted.root)).toEqual(before);
+		const reopened = await connect(restarted.port, restarted.token);
+		expect(await reopened.request({ type: "models" })).toMatchObject({ ok: true, value: { dreamModel: dream } });
+		// 让正在运行的后端一次跨过三个唤醒点，逐次记录睡眠，防止逐日追跑后最终时间也恰好正确。
+		const sleeps: number[] = [];
+		const observation = restarted.harness.observeCommits({
+			advance({ changes }) {
+				for (const change of changes) {
+					if (change.type === "task" && change.value.id === id && change.value.state.status === "sleeping") {
+						sleeps.push(change.value.state.until);
+					}
+				}
+			},
+			end() {},
+		});
+		await clock.advanceTo(atThree(19));
+		expect(await sleeping(restarted, atThree(20))).toBe(id);
+		observation.detach();
+		expect(sleeps).toEqual([atThree(20)]);
+	});
+});

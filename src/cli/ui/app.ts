@@ -17,7 +17,7 @@ import {
 	Text,
 	TuiMainScreen,
 } from "@earendil-works/pi-tui";
-import type { AttachedNoteSummary } from "../../protocol/messages.ts";
+import type { AttachedNoteSummary, ModelRef } from "../../protocol/messages.ts";
 import { commandAutocomplete, parseCommand } from "../commands.ts";
 import type { Connection, ConnectionState, NewProvider } from "../connection.ts";
 import { AddProviderBox } from "./add-provider.ts";
@@ -36,6 +36,7 @@ import {
 	LiveToolsView,
 	liveAnswer,
 	modelItem,
+	modelName,
 	problemsText,
 	QueueView,
 	sameModel,
@@ -238,7 +239,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	 * 读出模型列表，在输入框的位置显示，选中当前模型，当前模型不在列表里时选中第一个；回车换成选中的模型。
 	 * models.json 有问题时，列表打开期间在状态栏列出问题。读取失败时原因由连接显示在状态栏。列表打开期间不刷新。
 	 */
-	async function openModelList(): Promise<void> {
+	async function openModelList(target: "chat" | "dream"): Promise<void> {
 		const result = await connection.models();
 		if (result === undefined || panel !== undefined) return;
 		const { items, problems } = result;
@@ -248,22 +249,34 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 			const text = problems === undefined ? NO_MODELS_TEXT : `${problemsText(problems)}\n${NO_MODELS_TEXT}`;
 			hint = { text, tone: "error" };
 		} else {
-			const current = currentModel(connection.state);
+			const current = target === "dream" ? result.dreamModel : currentModel(connection.state);
 			const selected = items.findIndex((model) => sameModel(model, current));
+			const title =
+				target === "dream"
+					? `记忆整理模型（所有对话共用） · ${current === undefined ? "未设置" : modelName(current)}`
+					: undefined;
 			showList(
 				items.map((model, index) => modelItem(model, index, current)),
 				Math.max(selected, 0),
 				MODEL_NOTE_COLUMNS,
 				(item) => {
 					const chosen = items[Number(item.value)];
-					// 和选中这一刻的当前模型比：选中的就是当前模型时只关列表。
-					if (chosen !== undefined && !sameModel(chosen, currentModel(connection.state))) {
-						void connection.setModel(chosen);
-					}
+					if (chosen === undefined) return;
+					// 整理模型按回车时的选择保存。聊天模型随推送更新，和回车这一刻的当前模型比。
+					if (target === "dream") void selectDreamModel(chosen);
+					else if (!sameModel(chosen, currentModel(connection.state))) void connection.setModel(chosen);
 				},
+				title,
 			);
 			if (problems !== undefined) hint = { text: problemsText(problems), tone: "error" };
 		}
+		update(connection.state);
+	}
+
+	/** 整理模型没有对话推送，等后端确认保存后再提示。 */
+	async function selectDreamModel(model: ModelRef): Promise<void> {
+		if (!(await connection.setDreamModel(model)) || panel !== undefined) return;
+		hint = { text: `已设置记忆整理模型 ${modelName(model)}（所有对话共用）`, tone: "notice" };
 		update(connection.state);
 	}
 
@@ -333,6 +346,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		selected: number,
 		noteColumns: number,
 		onSelect: (item: SelectItem) => void,
+		title?: string,
 	): void {
 		const opened = new SelectList(items, LIST_ROWS, EDITOR_THEME.selectList, {
 			minPrimaryColumnWidth: 12,
@@ -344,13 +358,14 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 			onSelect(item);
 		};
 		opened.onCancel = closePanel;
-		showPanel(opened);
+		showPanel(opened, title);
 	}
 
 	/** 把 component 放进最下面一块，换掉输入框，按键交给它。 */
-	function showPanel(component: Component): void {
+	function showPanel(component: Component, title?: string): void {
 		panel = component;
 		bottom.clear();
+		if (title !== undefined) bottom.addChild(new Text(title, 0, 0));
 		bottom.addChild(component);
 		tui.setFocus(component);
 		tui.requestRender();
@@ -413,8 +428,12 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 				break;
 			case "model":
 				editor.addToHistory(text);
-				if (command.model === undefined) void openModelList();
+				if (command.model === undefined) void openModelList("chat");
 				else void connection.setModel(command.model);
+				break;
+			case "dreamModel":
+				editor.addToHistory(text);
+				void openModelList("dream");
 				break;
 			case "addProvider":
 				// 命令本身进历史；添加框里填的内容不进。

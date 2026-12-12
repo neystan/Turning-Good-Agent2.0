@@ -1045,6 +1045,31 @@ describe("列出模型和换模型", () => {
 		expect(requests.at(-1)).toMatchObject({ type: "setModel", conversationId: 5, model: faux2 });
 	});
 
+	it("整理模型保存失败给出原因，收到回应前断线时不重发", async () => {
+		const model = { provider: "faux", modelId: "faux-2" };
+		const requests: Request[] = [];
+		const backend = await startFakeBackend((request) => {
+			if (request.type !== "setDreamModel") return { ok: true, value: null };
+			requests.push(request);
+			if (requests.length === 1) return { ok: false, error: { code: "not_found", message: "没有这个模型" } };
+			return new Promise<FakeReply>(() => {});
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		expect(await probe.connection.setDreamModel(model)).toBe(false);
+		expect(probe.connection.state.error).toBe("没有连上后端，无法设置整理模型");
+		await probe.waitFor(statusIs("connected"));
+		expect(await probe.connection.setDreamModel(model)).toBe(false);
+		expect(probe.connection.state.error).toBe("设置整理模型失败：没有这个模型");
+		const saving = probe.connection.setDreamModel(model);
+		await vi.waitFor(() => expect(requests).toHaveLength(2));
+		expect(requests[1]).toEqual({ type: "setDreamModel", id: expect.any(String), model });
+		backend.sockets[0]?.terminate();
+		expect(await saving).toBe(false);
+		expect(probe.connection.state.error).toBe("设置整理模型失败：连接断开，不确定是否已经保存，用 /model dream 查看");
+		await probe.waitFor(statusIs("connected"));
+		expect(requests).toHaveLength(2);
+	});
+
 	it("models.json 有问题时问题原样交出；后端回错、没收到回应就断线时提示原因（简易后端）", async () => {
 		/** models 和 setModel 请求的回应；undefined 时一直不回。 */
 		let reply: FakeReply | undefined;

@@ -21,10 +21,12 @@ import { timeParts } from "../shared/time-parts.ts";
 import { bashWrap } from "./background/bash.ts";
 import { backgroundTask } from "./background/command.ts";
 import { isCompactionSummary } from "./compaction-summary.ts";
+import { dreamingTask } from "./dreaming/task.ts";
 import { SANDBOX_WORKSPACE, WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
 import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools.ts";
 import { relayTask } from "./relay.ts";
+import { SYSTEM_TIME_ZONE } from "./schedule/cron.ts";
 import { scheduleTask } from "./schedule/task.ts";
 import { type AbortTask, createScheduleTool } from "./schedule/tool.ts";
 import { type Skills, skillsSection } from "./skills/catalog.ts";
@@ -212,6 +214,7 @@ async function skillsSectionFor(env: ExecutionEnv | undefined, skills: Skills): 
  *   以及定时任务的工具 schedule，按这个顺序排在工具清单的最后，所以对已有的对话只是加上新的工具；
  * - 定时任务 tga.schedule（scheduleTask）：schedule 建的后台睡眠任务，到点往建它的对话里送一条用户消息。
  *   abortTask 是 Harness.abortTask()，取消定时任务要用，由 harness.ts 在 Harness 打开以后接上；
+ * - 记忆整理 tga.dreaming：选好整理模型后每天唤醒一次，不给对话送消息；
  * - 后台命令 tga.bg-command（backgroundTask）：bash 按后台跑时建的任务，跑完往发起它的对话送一条用户消息。
  *   只有 Linux 上的 bash 会建它（Windows 本机模式不支持，DECISIONS 2026-12-11）；任务定义两种系统都装，
  *   换到 Windows 上打开 Linux 上建的 tga.db 时，留下的任务照常能结束；
@@ -227,7 +230,7 @@ export function tgaExtension(
 	skills: Skills,
 	abortTask: AbortTask,
 ): Extension<ToolRegistration> {
-	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const timeZone = SYSTEM_TIME_ZONE;
 	const schedule = scheduleTask(timeZone);
 	const background = backgroundTask(timeZone);
 	const relay = relayTask(subagentReport);
@@ -242,7 +245,7 @@ export function tgaExtension(
 			createScheduleTool(schedule, timeZone, abortTask),
 			createSubagentTool(relay),
 		],
-		tasks: [schedule, background, relay, anchorTask],
+		tasks: [schedule, background, relay, anchorTask, dreamingTask],
 		sections: [
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
 			section("memory", () => MEMORY_SECTION),

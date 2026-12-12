@@ -132,6 +132,31 @@ describe("models", () => {
 	});
 });
 
+describe("setDreamModel", () => {
+	it("选择时重新读配置，配置里删掉旧模型后仍保留选择，选错不覆盖，也不改聊天模型", async () => {
+		const file = await startFileServer({ providers: { proxy: proxy("chat") } });
+		const client = await file.connect();
+		const dream = { provider: "proxy", modelId: "dream" };
+		const original = { provider: "proxy", modelId: "chat" };
+		expect((await listModels(client)).dreamModel).toBeUndefined();
+		await file.writeModels({ providers: { proxy: proxy("chat", "dream") } });
+		expect(okValue(await client.request({ type: "setDreamModel", model: dream }))).toBeNull();
+		await file.writeModels({ providers: { proxy: proxy("chat") } });
+		expect(await client.request({ type: "setDreamModel", model: dream })).toMatchObject({
+			ok: false,
+			error: { code: "not_found", message: "没有模型 proxy/dream" },
+		});
+		expect(await listModels(client)).toEqual({ items: [original], dreamModel: dream });
+		await file.writeModels(BROKEN);
+		expect(await listModels(client)).toMatchObject({
+			items: [original],
+			dreamModel: dream,
+			problems: expect.any(Array),
+		});
+		expect(await modelOf(file.server, 1)).toEqual(original);
+	});
+});
+
 describe("setModel", () => {
 	it("只改这个对话的模型，推送里跟着变；其他对话不变；之后新建的对话沿用换过的模型", async () => {
 		const { connect, server } = await startFileServer({ providers: { "my-proxy": proxy("model-a", "model-b") } });

@@ -14,7 +14,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
   server/gateway   握手检查、心跳、连接、分发请求、推送
       ↓ 请求     ↑ watch 的视图和增量
   server/handlers  对话：watch / unwatch / submit / abort / entries / create / list
-                   模型：models / setModel / resolveProvider / addProvider
+                   模型：models / setModel / setDreamModel / resolveProvider / addProvider
                    笔记：attachedNotes；有新的附上记录时网关推送 notes.attached
       ↓                           ↓ 重新读取、添加厂商
   pi-durable 的 Harness  ←取模型─  server/model-config ⇄ models.json
@@ -26,6 +26,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
       │     note 和 recall 用；发请求前的钩子给用户消息附上笔记
       │     对话的索引：经只读提交读 tga.db 的条目，补进 index.db（启动后在后台补，搜对话前补）
       │  extension 里的任务：定时任务 server/schedule、后台命令 server/background、子 agent server/subagent 和送信 server/relay
+      │     记忆整理 server/dreaming：所有主对话共用一份模型选择和一个定时唤醒任务
       │  extension 里的 skill 目录：server/skills ⇄ <数据目录>/workspace/skills/（每次准备请求时看一遍，只读每个 SKILL.md 的开头那段；启动时写进内置的两个）
       ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env
       │     ⇅ 一条 pi-env 连接（守护进程的标准输入输出），所有对话共用
@@ -41,7 +42,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
 - 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。笔记也是（`server/memory/`）：后端启动时建一个 `Memory`（笔记文件、全文索引、附上记录、对话的索引和两个队列），工具 `note`、`recall` 经它读写，发请求前的钩子经它给用户消息附上笔记，片段 `memory` 是一段固定的说明；网关经它回答 `attachedNotes`、推送 `notes.attached`。搜对话用的消息从 tga.db 的条目派生：后端开始监听以后在后台补一次，每次搜对话前再补上新的。skill 的目录也是（`server/skills/`）：后端启动时建一个 `Skills`，片段 `skills` 每次准备请求时经它看一遍 `workspace/skills/`，路径按这次请求的执行环境写；手册的全文和脚本由模型用读和 bash 经执行环境去碰，后端只读每个 SKILL.md 的开头那段。执行环境由 `server/execution-env` 按对话建：读、写、编辑、bash 的文件读写和命令都交给 pi-env 的守护进程，后端自己不替模型打开文件、不起命令。片段 `environment` 要写的东西从执行环境对象上取，工作文件夹由守护进程建。守护进程在本机启动（本机模式）还是在 Podman 容器里启动（容器模式，`tga serve --sandbox`），只在 `openExecution()` 里有分别；容器的创建、启动、资源上限和网络限制不归后端管（`deploy/sandbox/`）。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
 - CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
-- 模型配置由 `server/model-config` 持有：Harness 每次用到模型时向它取当前的 `Models`；列出模型、换模型前重新读取 models.json，读到写错的文件时保留上次读成功的那份；添加厂商时改写文件。每个对话用哪个模型记在它自己的 `pi.agent` 里，换模型就是改这个文档。
+- 模型配置由 `server/model-config` 持有。Harness 每次用到模型时向它取当前的 `Models`。列出模型、换模型前重新读取 models.json，读到写错的文件时保留上次读成功的那份。添加厂商时改写文件。聊天模型记在各对话自己的 `pi.agent` 里，记忆整理模型记在整个后端共用的 `tga.dreaming` 文档里。
 - 一个 tga.db 只能由一个后端进程打开，单实例锁保证这一点。
 
 ## 2. 代码地图
@@ -55,6 +56,7 @@ src/
 │            gateway.ts  handlers.ts  conversations.ts  tasks.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts  relay.ts
 │            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts  memory/scoring.ts
 │            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
+│            dreaming/task.ts
 │            background/command.ts  background/bash.ts
 │            subagent/child.ts  subagent/text.ts  subagent/tool.ts
 │            skills/catalog.ts  skills/builtin.ts  skills/builtin/<名字>/SKILL.md
@@ -86,7 +88,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。`ServerOptions.sandbox` 是容器名，给了就是容器模式。
   - 用 `Memory.open()` 打开笔记和全文索引（`server/memory/memory.ts`），交给 `openHarness()`。启动失败时也关掉全文索引。
   - 打开 Harness 之前用 `writeBuiltinSkills()`（`server/skills/builtin.ts`）写进内置的 skill，它不抛错；再建一个 `Skills`（`server/skills/catalog.ts`，这时不读文件夹），交给 `openHarness()`。
-  - `ServerOptions.clock` 是只给测试用的 Harness 时钟（`Clock`：`now` 和 `setTimer`），原样交给 `openHarness()`；`tga serve` 不传。网关也拿它的 `now`（没给时是 `Date.now`），给 `tasks` 的回应用。
+  - `ServerOptions.clock` 是只给测试用的 Harness 时钟（`now` 和 `setTimer`），原样交给 `openHarness()`。`tga serve` 不传。网关也拿它的 `now`（没给时是 `Date.now`），用于 `tasks` 回应和计算记忆整理首次唤醒的时间。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，停下后台补对话的索引和笔记的向量（`memory.stopBackground()`：补完正在补的那一批，中止模型文件的下载，补算完正在算的那一条，再释放向量器），关闭 Harness，断开 Exa 的连接，断开执行环境的连接，关掉全文索引，关闭所有连接，释放锁。
   - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息（最后一行写明工具在哪里执行，按 `startServer()` 实际收到、记在 `Server.sandbox` 上的容器名写，不按命令行参数写：参数没传到后端时，这一行就对不上），等 Ctrl+C 或存储出错，然后关闭。
   - `reportLine()` 把 pi-durable 的后台报告写成一行日志：种类，报告里有的任务、没有任务时的对话、扩展名、原因、重启次数、出错的宿主回调，最后是错误。导出给测试用。
@@ -134,7 +136,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
       - 本机模式下再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上前一条的变量和调用方传的，用 `inheritEnv: false` 交给父类；调用方本来就不继承时不加副本。本机的守护进程带着后端的全部环境变量，所以不能让命令继承它；容器里的守护进程只有容器自己的，照常继承，前一条的变量叠加在上面。
   - `EnvConnection` 是 pi-env 的 `Connection` 的子类，只改出错说明：`info()`、`session()`、`request()` 抛出连接类的失败（`isConnectionLost()`）时，换成"执行环境不可用：<原因>"。执行环境的每个操作都经过这三个方法，所以读、写、编辑、bash 的说明一起变。`lostReason()` 从 pi-env 的说明里取出一行原因，导出给测试用；它认 pi-env 1.5.0 在启动命令的输出前面加的那一行 `remote stderr:`。
   - `logOutput()` 把 pi-env 交出的诊断输出逐行写进后端日志：去掉控制序列和控制字符，开头加"执行环境："，截到 200 个字符。
-- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, skills, abortTask)` 生成。建扩展时（后端启动时）读一次系统时区，片段、时间标记、定时任务和后台命令都用它。
+- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, skills, abortTask)` 生成。片段、时间标记、定时任务、后台命令和记忆整理共用 `schedule/cron.ts` 在后端启动时读到的系统时区。
+  - 记忆整理的任务定义 `dreamingTask` 放在扩展的 `tasks` 里。只有客户端选定整理模型才创建任务，不给模型添加工具。
   - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)`、`createEditTgaMdTool(dataDir)`、`createNoteTool(memory)`、`createRecallTool(memory)`、`createScheduleTool(schedule, timeZone, abortTask)` 和 `createSubagentTool(relay)`，按这个顺序。CodingTools 先装，新加的工具都排在工具清单的最后，pi-durable 对已有的对话只是加上它们。
   - 任务：定时任务的定义 `scheduleTask(timeZone)`（`schedule/task.ts`）和后台命令的定义 `backgroundTask(timeZone)`（`background/command.ts`）放在扩展的 `tasks` 里，还有送信任务 `relayTask(subagentReport)`（`relay.ts`，送回的消息按 `subagent/text.ts` 写）和锚任务 `anchorTask`（`subagent/child.ts`），pi-durable 按名字 `tga.schedule`、`tga.bg-command`、`tga.relay`、`tga.subagent-anchor` 找到它们；同一个定义也交给建任务的工具用（`schedule` 工具、改装后的 bash、`subagent` 工具）。后台命令的定义两种系统都装：Windows 上的 bash 不建这种任务，但打开 Linux 上建的 tga.db 时留下的任务照常能结束。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()`：`WEB_TOOLS` 里的工具（web_search、web_fetch）成功时，在 `output` 最前面单独加一段 `EXTERNAL_CONTENT_NOTICE`；出错的结果和其他工具的结果原样返回。
@@ -147,12 +150,12 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 每帧交给 `parseRequest()` 和处理函数；处理函数的上下文里有 Harness、模型配置、记忆、日志、关闭状态和时钟 `now`（pi-durable 的提交里没有时钟，要从外面给）。
   - 用 `memory.onAttached()` 接附上记录的变化，推送 `notes.attached` 给开着这个对话的 watch 的连接（推送也用 `track()` 登记）；停止接受新连接时取消。
   - 用 `track()` 登记正在进行的工作，关闭时等它们做完，最多 5 秒。WebSocket 连接都关完以后，用 `server.closeAllConnections()` 断开还没发完 HTTP 请求的连接（升级成 WebSocket 的连接不归 HTTP 服务管，不受影响），再等 HTTP 服务关闭：`server.close()` 不断开它们，要等 Node 的请求头超时（默认 60 秒）。
-- `handlers.ts`：`handleRequest()` 处理十四种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
+- `handlers.ts`：`handleRequest()` 处理十五种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
   - `usage()` 直接回 pi-durable 的 `Harness.usage()`（所有对话的 `pi.usage` 之和），只读。
   - `tasks` 交给 `tasks.ts` 的 `listTasks()`，带上上下文里的 `now`。
   - `watch()` 负责推送的顺序。
   - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
-  - `listModels()`、`setModel()` 先调模型配置的 `reload()`；`setModel()` 用 `Conversation.configure({ model })` 改对话的模型。
+  - `listModels()` 重新读取配置并附上 `DreamingDoc` 里的整理模型。`setModel()` 为两种选择请求重新读取配置、核对模型，聊天模型由 `Conversation.configure({ model })` 修改，整理模型交给 `dreaming/task.ts` 保存。
   - `resolveProvider()`、`addProvider()` 用 `providerForUrl()` 认地址；`addProvider()` 检查 `modelIds` 以后交给模型配置的 `add()`。
   - `attachedNotes()` 先确认对话存在，再从 `Memory.attachedNotes()` 取附上记录。
 - `conversations.ts`：`listConversations()` 列出对话，在一次只读的 `harness.commit()` 里完成。
@@ -206,6 +209,12 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `ensureModelFiles()` 准备数据目录 `models/multilingual-e5-small/` 里的模型文件，`signal` 触发时（后端关闭）中止下载。`MODEL_FILES` 是模型 `model_quantized.onnx` 和分词表 `sentencepiece.bpe.model`，Hugging Face 上的仓库、提交、大小和 sha256 都写死。先删掉残留的临时文件（`removeLeftoverTempsIn()`）；在、而且大小和 sha256 都对的不动，不然用 `fetch` 从 `https://huggingface.co/<仓库>/resolve/<提交>/<路径>` 下载到临时文件，边收边算 sha256，超过 60 秒没收到数据就中止，大小和 sha256 都对了才改名放到位。准备不好就抛错，写明是哪个文件、什么原因。
   - `Embedder.load()` 动态导入 `@sctg/sentencepiece-js`（分词）和 `onnxruntime-node`（推理，1 个线程、图优化全开）：用不到向量时不加载原生库，原生库坏了也只是这里出错。`embed(text, kind)` 加前缀（`query: `、`passage: `）、分词，`modelIds()` 按 XLM-R 的规则换成模型的编号、按 `MAX_TOKENS` 截断（查询 128、笔记 512），推理，`poolAndNormalize()` 求平均再归一化，得到 384 维的向量。请求排一个队，一次算一句，某一句出错只影响它自己；`close()` 等排着的算完再释放推理的会话。
   - 推理在主线程上同步执行，耗时随长度涨，所以查询只取前 128 个词块（DECISIONS 2026-12-11"向量的查询只取前 128 个词块"）。
+
+**记忆整理（server/dreaming/）**
+
+- `task.ts` 的 `DreamingDoc` 是 pi-durable 的 session 文档 `tga.dreaming`，所有对话共用。保存模型引用和按主对话编号分开的阅读进度。列表只读快照，未启用时不建文档。
+- `setDreamModel()` 在一次 `harness.commit()` 里检查是否首次设置。首次用 `workerPositions()` 分页列出没有上级任务的对话，读 `tx.latestEntryId()`，再创建后台任务并保存模型。后续选择只更新模型。
+- `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。第 1 步到点只重新安排唤醒，不改阅读进度。
 
 **定时任务（server/schedule/）**
 
@@ -303,13 +312,13 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `saveCurrentConversation()` 先重新读一次文件，只换掉 `currentConversation`，其他字段用文件里现在的；文件写错或不见了时不写，抛出一句简短的原因。
   - `conversationSaver()` 让写回在一条 Promise 链上排队，一次失败不影响后面的；`idle()` 等排着的都结束。
   - 写入都经 `shared/atomic-write.ts` 的 `writeAtomically()`。
-- `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`models()`、`setModel()`、`resolveProvider()`、`addProvider()`、`usage()`、`tasks()`、`close()` 十三个成员。
+- `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`models()`、`setModel()`、`setDreamModel()`、`resolveProvider()`、`addProvider()`、`usage()`、`tasks()`、`close()` 十四个成员。
   - 状态每次变化都换一个新对象，并调用 `onChange`。状态里有当前对话的编号 `conversationId`。
   - 读取类的请求（`list()`、`models()`、`usage()`、`tasks()`）共用 `read()`：检查是否连着、发请求，失败时设置失败原因，成功时清除。
   - 没连上时的"没有连上后端，无法……"都由 `notConnected()` 写；令牌被拒以后它什么都不写，失败原因一直是被拒的说明。
   - 连不上的原因记在状态的 `connectFailure`，不放进操作失败共用的 `error`。每次发起连接时清空 `attemptFailure`；网络错误（`networkReason()`，先记下的为准）、握手收到 401 和 403 以外的状态、心跳超时时记下；连接关闭时写进 `connectFailure`，这次没记下时沿用上一次的；订阅成功时清除。
   - `send()` 在新建或切换期间、令牌被拒以后返回 false，不收消息。
-  - `setModel()` 要求已连接、没有切换正在进行，不要求待发列表为空。`setModel()`、`addProvider()` 没收到回应就断线时不重发，提示去看结果。
+  - `setModel()` 要求已连接、没有切换正在进行，不要求待发列表为空。`setDreamModel()` 只要求已连接，不带对话编号。两种选择和 `addProvider()` 没收到回应就断线时都不重发，提示去看结果。
   - `resolveProvider()` 可以带一个 AbortSignal：中止以后结果回来也不管，不改失败原因。添加框按 Esc 时中止它。
   - 内部负责：请求编号配对、心跳超时、重连间隔（`reconnectDelay()`）、按输入顺序逐条发送（`flush()`）、本地视图和 `ConversationTranscript`、补缺口（`fillGaps()`）、发送前检查大小（`MAX_TEXT_BYTES`）。
   - 附上的笔记（状态里的 `attachedNotes`，按条目编号）：视图每次更新后，`askAttachedNotes()` 把还没问过的用户消息攒起来发 `attachedNotes`（每次最多 200 条，`askedNotes` 记着问过的）；`notes.attached` 推送直接改。推送按到达的先后编号（`notePushes`），每条消息记下最后一次推送的编号（`pushedNotes`），回应里比请求发出时还新的推送过的条目不覆盖。问失败的从 `askedNotes` 里拿掉，下次再问；切换对话、重新订阅时 `askedNotes` 换新的，再问一遍。
@@ -324,7 +333,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 从上到下依次是：对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表、模型列表时换成 pi-tui 的 `SelectList`，`/model add` 时换成添加框，`/usage`、`/tasks` 时换成只读面板 `InfoPanel`，关掉再换回来。换上去的东西记在 `panel` 里，由 `showPanel()` 换上、`closePanel()` 换下。
   - `openUsage()` 经 `Connection.usage()` 读出所有对话的合计，和当前对话的 `pi.usage`（`currentUsage()`）一起交给 `usageLines()` 写成几行，放进只读面板；`openTasks()` 经 `Connection.tasks()` 读出任务，交给 `tasksLines()`。
   - 回车时用 `parseCommand()` 分发。界面自己的提示（`hint`：命令的用法、models.json 的问题、添加成功等）显示在状态栏的失败原因那一行，盖住连接层的失败原因；下次提交或关掉列表、添加框时清除。
-  - `openModelList()` 读出模型列表，选中当前模型；`openAddBox()` 打开添加框，识别地址交给 `Connection.resolveProvider()`（带一个按 Esc 时中止的 signal），填好后先关掉添加框，再由 `addProvider()` 发出请求、显示灰色提示。
+  - `openModelList()` 复用同一个列表，按命令选中当前聊天模型或全局整理模型。`/model dream` 在列表上方写明全局范围，保存成功后由 `selectDreamModel()` 显示提示。
+  - `openAddBox()` 打开添加框，识别地址交给 `Connection.resolveProvider()`（带一个按 Esc 时中止的 signal），填好后先关掉添加框，再由 `addProvider()` 发出请求、显示灰色提示。
   - 条目组件按条目编号缓存，只给新条目建组件；换了对话就清空。用户消息附上了笔记时，组件是消息和 `attachedNotesView()` 叠在一起（`stacked()`）；缓存里记着当时的笔记，状态里这条的笔记换了就重建。
   - 排列条目时，`rememberCalls()` 把回答条目里工具调用的参数按调用编号记进 `calls`，换了对话就清空。结果条目的调用行和正在运行的调用都从这里找参数。回答条目排在它的结果之前，所以通常建结果的组件时参数已经记下了。
   - 例外是回答还在缺口里的结果：建组件时找不到参数，缓存里用 `missingCall()` 记下缺参数的调用编号；补齐缺口、找到参数以后，重建这一条。
@@ -568,6 +578,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 搜对话和看前后文（`history.test.ts`）：`snippet()` 直接测；经过后端时，在别的对话里调用 `recall`，结果和条目的编号、时间对比。思考（`fauxThinking`）、工具调用和结果、系统提示（TGA.md）、附上的笔记、压缩摘要里各放一个特别的词，搜不到；压缩照下面"压缩"的办法。后台补索引和测试里的提问谁先谁后不一定，看补索引的日志前先删掉 index.db，让它从头补。
     - 自动附上（`attach.test.ts`）：假模型的回答函数记下每次请求的消息，去掉时间标记以后看每条用户消息后面附了什么。重试用一个可以重试的出错回答（`stopReason: "error"`，说明是 overloaded），pi-durable 默认等 2 秒再请求；重启用同一个数据目录再启动一次；压缩照下面"压缩"的办法。"B-5 以前的消息"是先删掉附上记录、再重启。推送用两个协议客户端，一个在看这个对话、一个没在看。
     - CLI：附上的几行用构造好的状态测排列（紧接在用户消息下面）；连接什么时候问、推送和回应谁为准，用简易后端测（扣住回应、在此期间推送、断线重连）；界面另有一条接真实后端，模型先记一条，下一条消息附上它。pi-tui 只写出变了的行，附上的几行和状态栏的刷新交错写出，接真实后端的那条分开查每一行。
+  - 记忆整理（B-10）：`dreaming.test.ts` 用假时钟和两个客户端核对首次启用、并发选择、对话起点、定时唤醒和重启。用 `observeCommits()` 检查起点与任务一起持久化，跨过多个唤醒点只重新安排一次。模型配置、命令、断线和界面沿用对应的测试文件。
   - 定时任务（B-6）：
     - 不碰 Harness 的部分直接测（`schedule-time.test.ts`）：cron 的检查、下一次、开头那行和去掉开头那行，时区都写明（夏令时用柏林的 2026-03-29 和 2026-10-25），不依赖本机时区。
     - `schedule.test.ts` 经过后端，后端用假时钟：假模型用 `fauxToolCall` 调用 `schedule`，拨钟让定时任务到点。后端按系统时区算时间，期望的时间也用测试进程读到的系统时区和 `cron.ts` 的函数算。建好以后先等任务睡下再拨钟。对话正忙：假模型的回答函数等测试放行才返回，放行以后先调用一次 `recall`，看这一轮做完、接着请求模型时，定时任务的消息有没有并进这次回答（排在后面的不该并进来）。取消只认定时任务：另一个对话的回答等着不返回，在提交里用 `tx.scanTasks()` 找出它正在运行的任务，拿这个编号去取消。Esc：回答函数等到这次请求的中止信号才返回（假模型拿到回答以后才看中止信号，不这样 `abort()` 会一直等）。停机：关掉后端，`jumpTo()` 跨过几次原定时间，用同一个数据目录和时钟再启动。自动附上不拿开头那行去搜：先建定时任务、再在别的对话里记两条全局笔记（一条只和开头那行的字对得上，一条和内容对得上），到点时看模型收到的消息后面附了哪条；先建再记，是为了建的那句话附不上这两条，否则它们在上下文里附过，到点时就不再附。

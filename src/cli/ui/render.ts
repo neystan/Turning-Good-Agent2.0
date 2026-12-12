@@ -709,7 +709,7 @@ export function sameModel(a: ModelRef | undefined, b: ModelRef | undefined): boo
 }
 
 /** 模型写成"厂商/模型"，和 /model 命令的参数一样。名字来自后端，状态栏和模型列表都经过这里，先去掉控制序列。 */
-function modelName(model: ModelRef): string {
+export function modelName(model: ModelRef): string {
 	return safeText(`${model.provider}/${model.modelId}`);
 }
 

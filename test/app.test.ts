@@ -87,6 +87,7 @@ function fakeConnection(state: ConnectionState) {
 		switchTo: vi.fn(async (_conversationId: number) => {}),
 		models: vi.fn(async (): Promise<ResultValue["models"] | undefined> => ({ items: [] })),
 		setModel: vi.fn(async (_model: ModelRef) => {}),
+		setDreamModel: vi.fn(async (_model: ModelRef) => true),
 		resolveProvider: vi.fn(
 			async (_baseUrl: string, _signal?: AbortSignal): Promise<ResultValue["resolveProvider"] | undefined> =>
 				undefined,
@@ -564,7 +565,7 @@ describe("斜杠命令和对话列表", () => {
 		await vi.waitFor(() => expect(screen(terminal)).toContain("新建对话"));
 		expect(screen(terminal)).toContain("列出对话，选一个切换过去");
 		expect(screen(terminal)).toContain("[编号] — 切换到这个编号的对话；不带编号时同 /list");
-		expect(screen(terminal)).toContain("[厂商/模型] — 切换模型；/model add 添加厂商");
+		expect(screen(terminal)).toContain("[厂商/模型] — 换模型；/model add 加厂商；/model dream 选整理模型");
 		// 菜单打开时选中第一项，回车补全成 /new 并执行。
 		terminal.type(KEY.enter);
 		expect(connection.create).toHaveBeenCalledTimes(1);
@@ -780,6 +781,47 @@ describe("模型列表和换模型", () => {
 		terminal.type("你好");
 		terminal.type(KEY.enter);
 		expect(connection.send).toHaveBeenCalledWith("你好");
+	});
+
+	it("/model dream 打开全局整理模型列表，Esc 取消，不中止回答、不修改任何模型", async () => {
+		const { terminal, connection } = open(FULL);
+		connection.models.mockResolvedValue({
+			items: refs("faux/faux-1", "faux/faux-2"),
+			dreamModel: { provider: "faux", modelId: "faux-2" },
+			problems: ["虚构的配置错误"],
+		});
+		terminal.type("/model dream");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toMatch(/→ faux\/faux-2 +当前/));
+		expect(screen(terminal)).toContain("记忆整理模型（所有对话共用）");
+		expect(screen(terminal)).toContain("虚构的配置错误");
+		terminal.type(KEY.up);
+		terminal.type(KEY.esc);
+		expect(connection.abort).not.toHaveBeenCalled();
+		expect(connection.setModel).not.toHaveBeenCalled();
+		expect(connection.setDreamModel).not.toHaveBeenCalled();
+		expect(connection.send).not.toHaveBeenCalled();
+	});
+
+	it("连接后端选整理模型，再打开时标出已保存的模型，普通 /model 仍指向聊天模型", async () => {
+		const { terminal } = await openWithServer();
+		let mark = terminal.output.length;
+		terminal.type("/model dream");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("记忆整理模型（所有对话共用） · 未设置"));
+		expect(screen(terminal, mark)).not.toContain("当前");
+		terminal.type(KEY.down);
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("已设置记忆整理模型 faux/faux-2"));
+		mark = terminal.output.length;
+		terminal.type("/model dream");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toMatch(/→ faux\/faux-2 +当前/));
+		terminal.type(KEY.esc);
+		mark = terminal.output.length;
+		terminal.type("/model");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toMatch(/→ faux\/faux-1 +当前/));
 	});
 
 	it("回车时选中的就是当前模型：只关列表，不换；列表打开时 Esc 只关列表，不中止回答", async () => {

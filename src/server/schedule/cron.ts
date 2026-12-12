@@ -2,6 +2,9 @@
 // 只用调用方传进来的时刻（Harness 的时钟），不读 Date.now()，测试里换成假时钟也对得上。
 import { Cron } from "croner";
 
+/** 后端启动时读一次。消息时间标记、定时任务和记忆整理共用同一个时区。 */
+export const SYSTEM_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 /** cron 写错时给模型的写法说明（6.3）。 */
 export const CRON_USAGE =
 	"cron 要 5 段：分 时 日 月 星期，按用户消息时间标记的那个时区；比如 0 9 * * *（每天 9:00）、0 9 * * 1-5（工作日 9:00）；只一次的把分、时、日、月写死（比如 0 15 12 12 *），recurring 填 false";

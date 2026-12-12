@@ -1,5 +1,4 @@
-// watch / unwatch / submit / abort / entries / create / list / models / setModel / resolveProvider / addProvider /
-// attachedNotes / usage / tasks 十四种请求的处理函数。每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
+// 网关请求的处理函数。每个请求恰好回一条 result；watch 成功后还会推送 watch.value、watch.ops 和 watch.end。
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -13,6 +12,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
 import { listConversations } from "./conversations.ts";
+import { DreamingDoc, setDreamModel } from "./dreaming/task.ts";
 import type { Memory } from "./memory/memory.ts";
 import type { ModelConfig } from "./model-config.ts";
 import { providerForUrl, type ResolvedProvider } from "./models.ts";
@@ -21,7 +21,7 @@ import { listTasks } from "./tasks.ts";
 /** 处理函数用到的后端状态。 */
 export type HandlerContext = {
 	readonly harness: Harness;
-	/** Harness 的时钟（测试里是假时钟）：tasks 的回应带上它，CLI 按它算"跑了多久"。 */
+	/** Harness 的时钟（测试里是假时钟）：给 tasks 的回应和记忆整理首次唤醒用。 */
 	readonly now: () => number;
 	/** 模型配置：列出模型、换模型时先重新读取 models.json。 */
 	readonly models: ModelConfig;
@@ -49,7 +49,7 @@ type SubmitRequest = Extract<Request, { type: "submit" }>;
 type AbortRequest = Extract<Request, { type: "abort" }>;
 type EntriesRequest = Extract<Request, { type: "entries" }>;
 type CreateRequest = Extract<Request, { type: "create" }>;
-type SetModelRequest = Extract<Request, { type: "setModel" }>;
+type SetModelRequest = Extract<Request, { type: "setModel" | "setDreamModel" }>;
 type ResolveProviderRequest = Extract<Request, { type: "resolveProvider" }>;
 type AddProviderRequest = Extract<Request, { type: "addProvider" }>;
 type AttachedNotesRequest = Extract<Request, { type: "attachedNotes" }>;
@@ -99,8 +99,9 @@ function respond(context: HandlerContext, peer: Peer, request: Exclude<Request, 
 		case "list":
 			return list(harness);
 		case "models":
-			return listModels(context.models);
+			return listModels(context);
 		case "setModel":
+		case "setDreamModel":
 			return setModel(context, request);
 		case "resolveProvider":
 			return resolveProvider(request);
@@ -267,21 +268,23 @@ function usage(harness: Harness): Promise<ResultValue["usage"]> {
  * 列出模型：先重新读取 models.json，再按厂商在文件里的顺序列出每个厂商的对话模型。
  * 读取失败时列的是上次读成功的配置，并带上问题列表。
  */
-async function listModels(config: ModelConfig): Promise<ResultValue["models"]> {
+async function listModels({ models: config, harness }: HandlerContext): Promise<ResultValue["models"]> {
 	const { problems } = await config.reload();
 	const items = config
 		.current()
 		.getModels()
 		.map((model) => ({ provider: model.provider, modelId: model.id }));
-	return problems === undefined ? { items } : { items, problems: [...problems] };
+	const dreamModel = (await harness.snapshot(DreamingDoc, BACKGROUND_CONTEXT))?.model;
+	return { items, ...(problems && { problems: [...problems] }), ...(dreamModel && { dreamModel }) };
 }
 
 /**
- * 换一个对话的模型：先重新读取 models.json，确认有这个模型，再改这个对话的 pi.agent。
+ * 对话模型和整理模型共用重新读取、检查模型的逻辑。整理模型不属于某个对话，不改 pi.agent。
  * 对话正在回答时也照做：pi-durable 在准备每一次请求时才取模型，正在进行的那次请求用旧模型答完，之后的用新模型。
  */
-async function setModel(context: HandlerContext, request: SetModelRequest): Promise<ResultValue["setModel"]> {
-	const conversation = await findConversation(context.harness, request.conversationId);
+async function setModel(context: HandlerContext, request: SetModelRequest): Promise<null> {
+	const conversation =
+		request.type === "setModel" ? await findConversation(context.harness, request.conversationId) : undefined;
 	const { problems } = await context.models.reload();
 	const { provider, modelId } = request.model;
 	if (context.models.current().getModel(provider, modelId) === undefined) {
@@ -289,7 +292,8 @@ async function setModel(context: HandlerContext, request: SetModelRequest): Prom
 		const hint = problems === undefined ? "" : "（models.json 有问题，用 /model 看看）";
 		throw new RequestError("not_found", `没有模型 ${provider}/${modelId}${hint}`);
 	}
-	await conversation.configure({ model: { provider, modelId } }, BACKGROUND_CONTEXT);
+	if (conversation === undefined) await setDreamModel(context.harness, { provider, modelId }, context.now);
+	else await conversation.configure({ model: { provider, modelId } }, BACKGROUND_CONTEXT);
 	return null;
 }
 

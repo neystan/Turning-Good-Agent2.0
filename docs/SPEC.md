@@ -98,6 +98,7 @@
 - 对话创建时的模型：根对话用默认模型，`/new` 新建的对话沿用当时所在对话的模型（3.7 的 `create`）。
 - 之后可以用 `setModel`（3.7）单独换某个对话的模型，别的对话不受影响。对话正在回答时也能换：正在进行的那次请求用旧模型答完，之后的请求（包括重试）用新模型。
 - 如果之后从 models.json 删掉了某个对话的模型或它的厂商，重新读取（4.2）以后，这个对话下一次回答会失败，失败原因显示在 CLI 的状态栏，后端照常运行。
+- 记忆整理模型另外用 `/model dream` 选择，所有对话共用（3.19）。即使从根对话或子对话打开列表，也不会改变任何对话的聊天模型。
 
 ### 3.6 网关
 
@@ -120,7 +121,8 @@
 | `entries` | 找对话，分页读取条目，回 `{ items, next }`。`cursor` 不是上一页给出的值时，回 `bad_request`（"/cursor：不是上一页给出的值"）。 |
 | `create` | 按 `modelFrom` 找对话，找不到回 `not_found`；用 `Conversation.agent()` 读出它当前的模型，用这个模型新建一个无归属的对话，回 `{ conversationId }`。不按请求去重，CLI 没收到回应时不重发（6.6）。 |
 | `list` | 在一次只读的 `Harness.commit()` 里读出所有对话的摘要，排好序，回 `{ items }`。不写任何东西。有归属的对话（子 agent 的子对话，3.17）不列。 |
-| `models` | 先重新读取 models.json（4.2），再按厂商在文件里的顺序，列出每个厂商的对话模型，回 `{ items, problems? }`：内置厂商按 pi-ai 内置目录的顺序，自定义厂商按文件里 `models` 的顺序。重新读取失败时带上 `problems`，这时列的是上次读成功的配置里的模型。 |
+| `models` | 先重新读取 models.json（4.2），再按厂商在文件里的顺序，列出每个厂商的对话模型，回 `{ items, problems?, dreamModel? }`。内置厂商按 pi-ai 内置目录的顺序，自定义厂商按文件里 `models` 的顺序。重新读取失败时带上 `problems`，这时列的是上次读成功的配置里的模型。已选整理模型时带上 `dreamModel`，即使它已不在列表里。 |
+| `setDreamModel` | 重新读取并检查模型，找不到模型时的处理同 `setModel`。保存所有对话共用的整理模型，首次选择时启动后台调度（3.19），回 `null`。不带对话编号。 |
 | `setModel` | 找对话，找不到回 `not_found`；再重新读取 models.json。当前配置里没有这个模型时回 `not_found`，说明"没有模型 厂商/模型"，刚才重新读取失败时后面加上"（models.json 有问题，用 /model 看看）"。否则用 `Conversation.configure({ model })` 改这个对话的模型，回 `null`。 |
 | `resolveProvider` | 按接口地址认厂商（4.3），回 `{ provider, builtin }`；认不出时回 `bad_request`。不读也不写文件。 |
 | `addProvider` | 按接口地址认厂商，认不出时回 `bad_request`；内置厂商带了 `modelIds`、或者自定义厂商没带时，也回 `bad_request`。然后把厂商写进 models.json（4.3），回 `{ provider, created }`。文件本来就有问题时回 `invalid_config`，不写入。 |
@@ -888,6 +890,15 @@ skill 是针对某类任务的操作手册，格式是 Agent Skills 的 SKILL.md
 - 子 agent 用得了 skill，它的说明里写明不新建、修改或删除 skill（3.17），同样只是提示词。
 - 本机模式的运行环境说明里，"不要读取数据目录"那句放过 skill 文件夹（3.11）。
 
+### 3.19 记忆整理（Dreaming）
+
+B-10 第 1 步已接通模型选择和定时唤醒。当前到点只安排下一次唤醒，不调用整理模型、不推进阅读进度、不修改笔记或 TGA.md，也不生成运行简报。
+
+- 没有选择整理模型时不创建任务。首次用 `/model dream` 选定时，后端在同一次提交中保存模型的厂商和编号、每个主对话已有的最后一个条目编号和一份后台任务。空对话记 0，跳过子 agent 的对话。启用后新建的主对话没有旧进度，从 0 起算。
+- 设置保存在 tga.db，所有客户端和对话共用。更换整理模型、再次选择同一模型或重启后端，都保留原有的阅读起点和任务。各对话的聊天模型和 `/new` 的继承规则不变。
+- 后台任务按系统时区每天凌晨 3 点唤醒，第一次是启用时刻之后的下一个凌晨 3 点。后端停机错过多次，重启时只补一次，接着从当前时间算下一次。已排好的唤醒时刻和 3.15 一样保留。
+- 任务归根对话管理，不会让对话变忙，不给对话发消息，Esc 不会取消它。`schedule` 和 `/tasks` 不列出它，也不占用户定时任务的名额。
+
 ## 4. 模型配置（models.json）
 
 ### 4.1 格式
@@ -930,7 +941,7 @@ skill 是针对某类任务的操作手册，格式是 Agent Skills 的 SKILL.md
 
 ### 4.2 重新读取
 
-- 启动时读第一次。运行中不监视文件，收到 `models`、`setModel` 请求（CLI 的 `/model`）时先重新读一遍，所以手工改了文件，用一次 `/model` 才生效。
+- 启动时读第一次。运行中不监视文件，收到 `models`、`setModel`、`setDreamModel` 请求时先重新读一遍，所以手工改了文件，用一次 `/model` 或 `/model dream` 才生效。
 - 读取和校验的规则和启动时相同（4.1）。
 - 成功：用新文件整份换掉原来的配置。之后的请求用新的，正在进行的请求不受影响。
 - 失败（找不到文件、JSON 写错、字段不对）：继续用上次读成功的配置，所有对话照常回答。问题列表随 `models` 的回应带给 CLI；后端日志写一行"重新读取 models.json 失败，仍在用上次读成功的配置"，后面每个问题一行。
@@ -1000,6 +1011,7 @@ type Request =
   | { type: "list"; id: string }
   | { type: "models"; id: string }
   | { type: "setModel"; id: string; conversationId: number; model: ModelRef }
+  | { type: "setDreamModel"; id: string; model: ModelRef }
   | { type: "resolveProvider"; id: string; baseUrl: string }
   | { type: "addProvider"; id: string; baseUrl: string; apiKey: string; modelIds?: string[] }
   | { type: "attachedNotes"; id: string; conversationId: number; entryIds: number[] }
@@ -1028,12 +1040,12 @@ type Result =
 
 成功时的 `value`：
 
-- `watch`、`unwatch`、`abort`、`setModel` 为 `null`；
+- `watch`、`unwatch`、`abort`、`setModel`、`setDreamModel` 为 `null`；
 - `submit` 为 `{ submissionId: number }`；
 - `entries` 为 `{ items: EntryRecord[]; next?: Cursor }`；
 - `create` 为 `{ conversationId: number }`；
 - `list` 为 `{ items: ConversationSummary[] }`，已按最近活动排好序（3.7）；
-- `models` 为 `{ items: ModelRef[]; problems?: string[] }`：所有厂商的对话模型（3.7）；重新读取 models.json 失败时带上 `problems`，每条是"字段位置：原因"；
+- `models` 为 `{ items: ModelRef[]; problems?: string[]; dreamModel?: ModelRef }`，包括所有厂商的对话模型（3.7）和已选的整理模型。重新读取 models.json 失败时带上 `problems`，每条是"字段位置：原因"。
 - `resolveProvider` 为 `{ provider: string; builtin: boolean }`：内置厂商是它的 ID，自定义厂商是地址的主机名；
 - `addProvider` 为 `{ provider: string; created: boolean }`：`created` 表示是不是新加的厂商，原来就有时是换了密钥；
 - `attachedNotes` 为 `{ items: { entryId: number; notes: { id: string; content: string }[] }[] }`：问的条目里附上了笔记的那些，每条附着的笔记的编号和附上时的内容；没附上的、不是这个对话的条目不列（3.14）；
@@ -1094,7 +1106,7 @@ type Push =
 | 错误码 | 含义 |
 |---|---|
 | `bad_request` | 不是 JSON、拿不到 `id`、`type` 不认识、字段不对；认不出接口地址（4.3） |
-| `not_found` | 没有这个对话（`create` 是没有 `modelFrom` 这个对话）；`setModel` 还可能是没有这个模型 |
+| `not_found` | 没有这个对话（`create` 是没有 `modelFrom` 这个对话），或 `setModel`、`setDreamModel` 找不到模型 |
 | `already_watching` | 这个连接已经在看这个对话 |
 | `not_watching` | 这个连接没在看这个对话 |
 | `invalid_config` | models.json 有问题，不能添加厂商 |
@@ -1194,8 +1206,8 @@ type Push =
 - 参数：
   - `/new`、`/list`、`/usage`、`/tasks` 不带参数；
   - `/switch` 不带参数时和 `/list` 一样；带一个编号时直接切换，编号写成 `41` 或 `#41` 都可以；
-  - `/model` 不带参数时打开模型列表；`/model 厂商/模型` 直接切换，在第一个 `/` 处分开，厂商名里没有 `/`，模型 ID 里可以有，比如 OpenRouter 的 `anthropic/claude-…`；`/model add` 添加厂商（6.7）；
-  - 参数不对时（比如 `/model deepseek`、`/model add 多余的字`），状态栏提示用法（如"用法：/switch [编号]，例如 /switch 41""用法：/model [厂商/模型]，或 /model add"），不发送，文字按"消息太长"的方式放回输入框；下次提交时提示消失。
+  - `/model` 不带参数时打开模型列表。`/model 厂商/模型` 直接切换，在第一个 `/` 处分开，厂商名里没有 `/`，模型 ID 里可以有，比如 OpenRouter 的 `anthropic/claude-…`。`/model add` 添加厂商，`/model dream` 选择记忆整理模型（6.7）。
+  - 参数不对时（比如 `/model deepseek`、`/model add 多余的字`），状态栏提示用法（如"用法：/switch [编号]，例如 /switch 41""用法：/model [厂商/模型]，或 /model add、/model dream"），不发送，文字按"消息太长"的方式放回输入框。下次提交时提示消失。
 - 执行过的命令也进输入框的历史，可以用 ↑↓ 翻出来。
 - 命令菜单：
   - 在第一行打 `/`（前面只有空格）时弹出，列出六个命令和说明，接着打字按命令名筛选；
@@ -1236,7 +1248,10 @@ type Push =
   - 回应里有 `problems` 时，列表打开期间，状态栏用红字显示"models.json 有问题，仍在用上次读成功的配置："，下面每个问题一行；关掉列表时清除，免得盖住随后换模型失败的原因。
   - 一个模型也没有时（运行中把 models.json 改成只剩没有对话模型的厂商，比如 typesafe），不打开列表，提示"没有可选的模型：models.json 里的厂商都没有对话模型"。回应里同时有 `problems` 时，先列出问题，再加这一行。
   - 读取失败时提示"读取模型列表失败：原因"。
-- **换模型**（`/model 厂商/模型`，或在列表里选中别的模型）：发 `setModel`，对话编号填当前对话。
+- **/model dream** 打开同一份列表，标题写明“记忆整理模型（所有对话共用）”，后面显示已保存的厂商和模型或“未设置”。列表按整理模型标“当前”，没有选过或原来的模型已不在列表里时选中第一项。
+  - Esc 只关闭列表。回车发送 `setDreamModel` 保存选择，只要求已连接。成功时用灰字提示已设置的整理模型，状态栏第一行仍显示聊天模型。
+  - 失败时显示原因。没收到回应就断线时不重发，提示重连后用 `/model dream` 核对。
+- **换聊天模型**（`/model 厂商/模型`，或在列表里选中别的模型）：发 `setModel`，对话编号填当前对话。
   - 在列表里选中的就是当前模型时，只关列表。比的是回车那一刻的当前模型，列表打开期间模型可能被别处换过。
   - 成功后，状态栏的模型名随推送更新。
   - 失败时提示"切换模型失败：原因"；`not_found` 时直接显示后端的说明，比如"没有模型 deepseek/xxx"。
@@ -1303,7 +1318,7 @@ type Push =
     - 当前模型：来自 `pi.agent`；
     - 当前对话的用量（B-8）：来自 `pi.usage`，模型和工具两部分都算，写成两段，比如 `1.2M token · 约 $0.137`。token 数是输入、输出、缓存读、缓存写四项之和，写法照 pi 的命令行客户端：不到 1000 写原数，不到 1 万写一位小数的 k（`1.2k`），不到 100 万写整数的 k（`123k`），不到 1000 万写一位小数的 M（`1.2M`），再往上写整数的 M；四舍五入会进到下一档的（9,960、999,600）直接用下一档。费用是各项 `cost.total` 之和，按 pi-ai 内置的价格表估算，写三位小数，前面写"约 $"；为 0 时（价格表里没有价格的模型，第 8 节"价格未知"）不写这一段。还没有用量时两段都不写。不含当前对话派出的子 agent：切到子对话时显示的是子 agent 自己的。
   - 有失败原因或提示时另起一行。依次取：
-    - 界面自己的提示：命令的用法（6.5），模型列表打开期间 models.json 的问题、没有可选的模型、没连上时打不开添加框（6.7），用红色；添加厂商成功（6.7），用灰色。下次提交、关掉列表或添加框时清除。
+    - 界面自己的提示中，命令的用法（6.5）、模型列表打开期间 models.json 的问题、没有可选的模型、没连上时打不开添加框（6.7），用红色。添加厂商或选择整理模型成功（6.7）用灰色。下次提交、关掉列表或添加框时清除。
     - 连接层的失败和提示（令牌被拒，订阅、发送、中止、新建、列出、切换对话、读取模型列表、换模型、识别接口地址、添加厂商、读取用量、读取任务失败，消息太长，6.6、6.7 里的提示），用红色；
     - 没连上时，连不上的原因（6.3），用红色；这时视图里的模型重试和回答失败都是断线前的，排在它后面；
     - `pi.live` 里正在等待重试的模型请求，用红色；
@@ -1337,7 +1352,7 @@ type Push =
   - 输入框为空时，↑↓ 翻看发过的消息和执行过的命令；
   - 在第一行打 `/` 弹出命令菜单（6.5）；
   - Esc 发 `abort`；命令菜单、对话列表、模型列表、添加框或 `/usage`、`/tasks` 的面板打开时，Esc 只关闭它们，不中止回答；
-  - 对话列表和模型列表里 ↑↓ 选，回车切换（选中的是当前对话或当前模型时直接关闭）；
+  - 对话列表和模型列表里 ↑↓ 选，回车切换（选中当前对话或当前聊天模型时直接关闭，整理模型按回车时的选择保存）；
   - Ctrl+C 退出 CLI，后端不受影响，没答完的回答照常答完。
 
   支持 Kitty 键盘协议的终端会报告按键松开，这类事件跳过，一次按键只算一次。

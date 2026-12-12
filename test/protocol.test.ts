@@ -26,6 +26,7 @@ describe("parseRequest：合法的请求", () => {
 		{ type: "create", id: "9", modelFrom: 1 },
 		{ type: "list", id: "10" },
 		{ type: "models", id: "11" },
+		{ type: "setDreamModel", id: "dream", model: { provider: "p", modelId: "org/m" } },
 		{ type: "setModel", id: "12", conversationId: 1, model: { provider: "deepseek", modelId: "deepseek-flash" } },
 		// 模型 ID 里可以有 /，比如 OpenRouter 的模型。
 		{ type: "setModel", id: "13", conversationId: 41, model: { provider: "openrouter", modelId: "org/model-x" } },
@@ -98,6 +99,17 @@ describe("parseRequest：被拒绝的请求", () => {
 		["modelFrom 不是数字", { type: "create", id: "9", modelFrom: "1" }, "/modelFrom：类型不对"],
 		["list 带多余字段", { type: "list", id: "9", conversationId: 1 }, "/conversationId：不认识的字段"],
 		["models 带多余字段", { type: "models", id: "9", conversationId: 1 }, "/conversationId：不认识的字段"],
+		["setDreamModel 缺 model", { type: "setDreamModel", id: "9" }, "/model：缺少这个字段"],
+		[
+			"整理模型不能带对话编号",
+			{ type: "setDreamModel", id: "9", conversationId: 1, model: { provider: "p", modelId: "m" } },
+			"/conversationId：不认识的字段",
+		],
+		[
+			"整理模型的编号为空",
+			{ type: "setDreamModel", id: "9", model: { provider: "p", modelId: "" } },
+			"/model/modelId：不能为空",
+		],
 		["setModel 缺 model", { type: "setModel", id: "9", conversationId: 1 }, "/model：缺少这个字段"],
 		[
 			"setModel 缺对话编号",
