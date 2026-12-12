@@ -845,4 +845,4 @@ B-2 整体审查后我定下的。开发者要求审查发现的中等及以上�
 - 内置：Codex 随附 skill-creator、skill-installer 两个系统 skill，OpenClaw 也随附 skill-creator。怎么装、怎么写要交代的东西多，做成 skill 只在用的时候读，不占每次请求；照抄 Codex 的不合适，里面是它自己的路径、配置和沙箱。覆盖写入最简单，和服务器上的 TGA 版本总是一致；Hermes 只更新没改过的，要记哈希，还要另配复原的命令。
 - 脚本和依赖：主流都经各自的 shell 工具跑脚本；依赖沿用 Containerfile 里写的"其余的 agent 自己装"。密钥：Hermes 在聊天里从不要，OpenClaw 写在配置里；TGA 还没有给容器放密钥的地方。
 
-细节见 docs/phases/phase-b-9.md。
+细节见 docs/phases/done/phase-b-9.md。
