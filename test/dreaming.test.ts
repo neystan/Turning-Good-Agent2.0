@@ -127,7 +127,7 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect(state!.positions[last.id]).toBe((await entries(last)).at(-1)?.id);
 	});
 
-	it("到点只醒一次，不发消息、不消耗新原话，Esc 和 /tasks 都不影响它。停机错过多天只补一次", async () => {
+	it("到点只醒一次，不发消息、只提取一次新增原话，Esc 和 /tasks 都不影响它。停机错过多天只补一次", async () => {
 		const dir = await tempDataDir();
 		const clock = new FakeClock(atThree(12) - 1);
 		const { server, faux } = await start(dir, {}, undefined, clock.options);
@@ -135,13 +135,19 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect(await client.request(select)).toMatchObject({ ok: true });
 		const id = await sleeping(server, atThree(12));
 		const initial = { model: dream, positions: { [server.root.id]: 0 } };
-		faux.setResponses([fauxAssistantMessage("启用后的回复"), fauxAssistantMessage("不应被调用")]);
+		faux.setResponses([
+			fauxAssistantMessage("启用后的回复"),
+			fauxAssistantMessage('{"candidates":[]}'),
+			fauxAssistantMessage("不应被调用"),
+		]);
 		await ask(server.root, "待提取");
 		const before = await entries(server.root);
 		expect(await client.request({ type: "abort", conversationId: server.root.id })).toMatchObject({ ok: true });
 		expect(await client.request({ type: "tasks" })).toMatchObject({ ok: true, value: { groups: [] } });
 		expect(await sleeping(server, atThree(12))).toBe(id);
+		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual(initial);
 		await clock.advanceTo(atThree(12));
+		initial.positions[server.root.id] = before.at(-1)!.id;
 		expect(await sleeping(server, atThree(13))).toBe(id);
 		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual(initial);
 		expect(await entries(server.root)).toEqual(before);

@@ -21,6 +21,7 @@ import { timeParts } from "../shared/time-parts.ts";
 import { bashWrap } from "./background/bash.ts";
 import { backgroundTask } from "./background/command.ts";
 import { isCompactionSummary } from "./compaction-summary.ts";
+import type { Services } from "./dreaming/run.ts";
 import { dreamingTask } from "./dreaming/task.ts";
 import { SANDBOX_WORKSPACE, WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
@@ -229,6 +230,7 @@ export function tgaExtension(
 	memory: Memory,
 	skills: Skills,
 	abortTask: AbortTask,
+	services?: () => Services,
 ): Extension<ToolRegistration> {
 	const timeZone = SYSTEM_TIME_ZONE;
 	const schedule = scheduleTask(timeZone);
@@ -239,7 +241,7 @@ export function tgaExtension(
 		tools: [
 			createWebSearchTool(web.exa),
 			createWebFetchTool(web.fetch, web.log),
-			createEditTgaMdTool(dataDir),
+			createEditTgaMdTool(dataDir, (work) => memory.queued(work)),
 			createNoteTool(memory),
 			createRecallTool(memory),
 			createScheduleTool(schedule, timeZone, abortTask),
@@ -253,6 +255,7 @@ export function tgaExtension(
 			section("skills", ({ env }) => skillsSectionFor(env, skills)),
 		],
 		hooks: [
+			hook(dreamingTask, { services }),
 			hook(GenerationTask, {
 				beforeRequest: async ({ messages }, api, context) => {
 					const pages = (cursor: Cursor | undefined) => api.entries({ order: "descending" }, 50, cursor, context);

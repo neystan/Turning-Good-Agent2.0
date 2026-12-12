@@ -47,13 +47,20 @@ async function resolveTarget(path: string): Promise<string> {
  * 先写到目标文件旁边的临时文件并落盘，再改名替换目标文件：任何时候断电，原文件都是完整的。目标见 resolveTarget()。
  * 临时文件只有自己能读写（0600，Windows 上不起作用）。改名见 renameWithRetry()。失败时删掉临时文件，再把错误抛出去。
  */
-export async function writeAtomically(path: string, text: string): Promise<void> {
+export async function writeAtomically(
+	path: string,
+	text: string,
+	beforeReplace?: () => Promise<number | undefined>,
+): Promise<void> {
 	const target = await resolveTarget(path);
 	const temp = `${target}.${randomUUID()}.tmp`;
 	try {
 		const handle = await open(temp, "wx", 0o600);
 		try {
 			await handle.writeFile(text);
+			// 后台整理在替换前复核目标，并保留原文件权限。新文件沿用 0600。
+			const mode = await beforeReplace?.();
+			if (mode !== undefined) await handle.chmod(mode);
 			await handle.sync();
 		} finally {
 			await handle.close();

@@ -5,19 +5,18 @@ import type { Models } from "@earendil-works/pi-ai";
 import {
 	type Conversation,
 	createRegistry,
+	type Extension,
 	Harness,
 	type ModelRef,
 	type Report,
 	type SetTimer,
 	type Storage,
+	type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { Execution } from "./execution-env.ts";
-import { tgaExtension, type WebTools } from "./extension.ts";
-import type { Memory } from "./memory/memory.ts";
 import type { AbortTask } from "./schedule/tool.ts";
-import type { Skills } from "./skills/catalog.ts";
 import { subagentEnv } from "./subagent/child.ts";
 
 /**
@@ -36,17 +35,14 @@ export type Clock = { readonly now: () => number; readonly setTimer: SetTimer };
  * 在主对话的文件夹里。clock 只给测试用；其余设置用 pi-durable 的默认值。
  * models 是函数：Harness 每次用到模型时调用它取当前的 Models，换了模型配置不用重新打开 Harness。
  * onReport 收到 pi-durable 的后台报告：任务出错、存储出错等，这些问题不会出现在任何请求的回应里。
- * web 是网页工具要用的东西（Exa 的连接、测试参数和写日志的函数），memory 是笔记和全文索引，skills 是 skill 的目录，
- * 都交给 TGA 扩展。
+ * 由启动方组装应用扩展。这里只提供需要已打开 Harness 的任务取消能力。
  */
 export async function openHarness(
 	dataDir: string,
 	models: () => Models,
 	onReport: (report: Report) => void,
-	web: WebTools,
+	extension: (abortTask: AbortTask) => Extension<ToolRegistration>,
 	env: Execution["env"],
-	memory: Memory,
-	skills: Skills,
 	clock?: Clock,
 ): Promise<{ harness: Harness; scanSubmissions: Storage["scanSubmissions"] }> {
 	const registry = createRegistry();
@@ -57,7 +53,7 @@ export async function openHarness(
 		if (opened === undefined) throw new Error("后端还没打开，取消不了定时任务");
 		return opened.abortTask(id, context);
 	};
-	registry.install(tgaExtension(dataDir, web, memory, skills, abortTask));
+	registry.install(extension(abortTask));
 	const storage = await openNodeSqliteStorage(join(dataDir, "tga.db"));
 	let harness: Harness;
 	try {

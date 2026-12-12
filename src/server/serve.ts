@@ -10,6 +10,7 @@ import { removeLeftoverTemps } from "../shared/atomic-write.ts";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
 import { type Extraction, extractCandidates } from "./dreaming/extract.ts";
 import { type Execution, openExecution } from "./execution-env.ts";
+import { tgaExtension } from "./extension.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
 import { type Clock, ensureRootConversation, openHarness } from "./harness.ts";
 import { prepareEmbedder } from "./memory/embedder.ts";
@@ -107,6 +108,8 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		await writeBuiltinSkills(dataDir, log);
 		// skill 的目录：这时不读文件夹，每次准备请求时才看一遍（规格 3.18）。
 		const skills = new Skills(dataDir, log);
+		const notes = memory;
+		// 扩展先注册，等打开数据库并启动调度后才会调用整理任务的钩子。
 		const backend = await openHarness(
 			dataDir,
 			() => modelConfig.current(),
@@ -114,10 +117,14 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 				log(reportLine(report));
 				if (report.kind === "storage_failed") failed.resolve(report.error);
 			},
-			{ exa, fetch: options.web?.fetch, log },
+			(abortTask) =>
+				tgaExtension(dataDir, { exa, fetch: options.web?.fetch, log }, notes, skills, abortTask, () => ({
+					harness: backend.harness,
+					scan: backend.scanSubmissions,
+					memory: notes,
+					dataDir,
+				})),
 			execution.env,
-			memory,
-			skills,
 			options.clock,
 		);
 		harness = backend.harness;

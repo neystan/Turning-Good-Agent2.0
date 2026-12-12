@@ -1,0 +1,327 @@
+// 在记忆队列里核对快照、生成文件级修改清单。断点只保存替换片段和摘要，不留旧文件副本。
+import { createHash } from "node:crypto";
+import { mkdir, stat } from "node:fs/promises";
+import { dirname } from "node:path";
+import { writeAtomically } from "../../shared/atomic-write.ts";
+import type { Memory } from "../memory/memory.ts";
+import {
+	formatNoteFile,
+	minuteText,
+	type Note,
+	type NoteFiles,
+	type NoteScope,
+	type SourceItem,
+	sourceLine,
+	withNote,
+} from "../memory/notes.ts";
+import { SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
+import { normalizeText, readRawText, restoreFormat } from "../text-file.ts";
+import { lineChanges, tgaMdPath } from "../tga-md.ts";
+import type { BatchResult } from "./plan.ts";
+import type { Counts } from "./report.ts";
+
+type Batch = Extract<BatchResult, { kind: "ok" }>;
+type Change = { start: number; end: number; text: string };
+type Scope = NoteScope | "profile";
+type FileStep = { scope: Scope; before: string; after: string; changes: Change[] };
+export type Profile = { start: number; end: number; hash: string; sources: SourceItem[] }[];
+export type Intent = { files: FileStep[]; purge: string[]; profile: Profile; notes: Counts; tgaMd: Counts };
+type DraftFile = { scope: NoteScope; updates: Change[]; removals: Change[]; add: Note[]; requires: Set<NoteScope> };
+
+/** 文件已被日常工具或手工更新，需要重新检索和判断。 */
+export class StalePlan extends Error {}
+
+/** 严格区分文件不存在和已有空文件。 */
+function hash(text: string | undefined): string {
+	return text === undefined ? "missing" : createHash("sha256").update(text).digest("hex");
+}
+
+/** 对同一份原文从后向前应用已经核准的片段。 */
+function apply(raw: string | undefined, changes: Change[]) {
+	let text = normalizeText(raw ?? "");
+	for (const { start, end, text: insert } of changes.toSorted((a, b) => b.start - a.start))
+		text = text.slice(0, start) + insert + text.slice(end);
+	return restoreFormat(text, raw);
+}
+
+/** 展开原话和笔记的依据。去重按原对话和条目，手写来源按原编号，不能只看第一条用户消息。 */
+function sourcesOf(batch: Batch, from: string[], time: string, prior?: Note): SourceItem[] {
+	const items: SourceItem[] = [];
+	const seen = new Set<string>();
+	/** 旧笔记原有的记改顺序保留，新加的依据只标一次修改。 */
+	function include(item: SourceItem, original = false) {
+		const key =
+			item.kind === "手写"
+				? (item.id ?? prior?.id ?? "手写")
+				: `${item.conversationId}/${item.entryId ?? item.time}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		if (original || item.kind === "手写") items.push(item);
+		else
+			items.push({
+				...item,
+				kind: !items.length ? "记" : items.length === (prior?.sources.length ?? 0) ? "改" : "据",
+			});
+	}
+	for (const source of prior?.sources ?? []) include(source, true);
+	for (const id of from) {
+		const candidate = batch.candidates.find((c) => c.id === id);
+		if (candidate) {
+			for (const entryId of candidate.entryIds)
+				include({ kind: "记", conversationId: candidate.conversationId, entryId, time });
+		} else {
+			const old = batch.notes.find((n) => n.id === id)!;
+			for (const source of old.sources)
+				include(source.kind === "手写" ? { kind: "手写", id: source.id ?? id } : source);
+		}
+	}
+	return items;
+}
+
+/** 档案只保存改后片段的位置、摘要和依据。位置对不上的手工修改不冒认来源。 */
+function profileChanges(batch: Batch, profile: Profile, time: string, intent: Intent) {
+	const { tgaMd, plan } = batch;
+	const changes = plan.tgaMdEdits
+		.map((edit) => {
+			const start = tgaMd.trim() ? tgaMd.indexOf(edit.oldText) : 0;
+			return {
+				start,
+				end: tgaMd.trim() ? start + edit.oldText.length : tgaMd.length,
+				text: tgaMd.trim() ? edit.newText : plan.nextTgaMd,
+				from: edit.from,
+			};
+		})
+		.sort((a, b) => a.start - b.start);
+	for (const change of changes.toReversed()) {
+		const { start, end, text, from } = change;
+		const delta = text.length - (end - start);
+		const retained: Profile = [];
+		const inherited: SourceItem[] = [];
+		for (const span of profile) {
+			if (span.end <= start) retained.push(span);
+			else if (span.start >= end) retained.push({ ...span, start: span.start + delta, end: span.end + delta });
+			else inherited.push(...span.sources);
+		}
+		if (text)
+			retained.push({
+				start,
+				end: start + text.length,
+				hash: hash(text),
+				sources: [...inherited, ...sourcesOf(batch, from, time)],
+			});
+		profile = retained;
+	}
+	intent.profile = profile;
+	const { added, removed } = lineChanges(tgaMd, plan.nextTgaMd);
+	const edited = Math.min(added.length, removed.length);
+	intent.tgaMd = { added: added.length - edited, deleted: removed.length - edited, edited };
+	return changes.map(({ start, end, text }) => ({ start, end, text }));
+}
+
+/** 在原笔记所在的位置替换，保留其他条目、说明和空行。 */
+function locate(files: NoteFiles, old: Note, text: string): Change {
+	const file = files.file(old.scope)!;
+	let start = 0;
+	for (const part of file.parts) {
+		const length = formatNoteFile({ scope: file.scope, parts: [part] }).length;
+		if (part.kind === "note" && part.note.id === old.id) return { start, end: start + length, text };
+		start += length;
+	}
+	throw new StalePlan();
+}
+
+/** 模型只能给作用范围和内容。程序确定新编号、来源和文件顺序。 */
+async function prepare(
+	files: NoteFiles,
+	dataDir: string,
+	batch: Batch,
+	key: string,
+	now: number,
+	profile: Profile,
+): Promise<Intent> {
+	const time = minuteText(now, SYSTEM_TIME_ZONE);
+	const intent: Intent = {
+		files: [],
+		purge: [],
+		profile,
+		notes: { added: 0, edited: 0, deleted: 0 },
+		tgaMd: { added: 0, edited: 0, deleted: 0 },
+	};
+	const raw = await readRawText(tgaMdPath(dataDir));
+	if (normalizeText(raw ?? "") !== batch.tgaMd) throw new StalePlan();
+	for (const old of batch.notes) {
+		const current = files.find(old.id);
+		if (
+			!current ||
+			current.content !== old.content ||
+			current.scope !== old.scope ||
+			sourceLine(current) !== sourceLine(old)
+		)
+			throw new StalePlan();
+	}
+	/** 将实际格式算进前后摘要。 */
+	function stage(scope: Scope, before: string | undefined, changes: Change[]) {
+		const next = apply(before, changes);
+		if (next !== before) intent.files.push({ scope, before: hash(before), after: hash(next), changes });
+		return next;
+	}
+	if (batch.tgaMd !== batch.plan.nextTgaMd) {
+		const valid = profile.filter((p) => hash(batch.tgaMd.slice(p.start, p.end)) === p.hash);
+		const next = stage("profile", raw, profileChanges(batch, valid, time, intent));
+		if (normalizeText(next) !== batch.plan.nextTgaMd) throw new StalePlan();
+	}
+	const drafts = new Map<NoteScope, DraftFile>();
+	/** 同一个文件里的操作合成一次替换。 */
+	function draft(scope: NoteScope) {
+		const found = drafts.get(scope);
+		if (found) return found;
+		const d: DraftFile = { scope, updates: [], removals: [], add: [], requires: new Set() };
+		drafts.set(scope, d);
+		return d;
+	}
+	const deleted = new Set(batch.plan.notes.filter((n) => n.action === "delete").map((n) => n.id));
+	for (const [index, action] of batch.plan.notes.entries()) {
+		const old = action.action === "add" ? undefined : batch.notes.find((n) => n.id === action.id)!;
+		if (old && (action.action === "delete" || action.scope !== old.scope)) {
+			draft(old.scope).removals.push(locate(files, old, ""));
+			intent.purge.push(old.id);
+		}
+		if (action.action === "delete") {
+			intent.notes.deleted++;
+			continue;
+		}
+		const id = old?.id ?? `n${BigInt(`0x${hash(`${key}/${index}`).slice(0, 24)}`)}`;
+		if (!old && files.find(id)) throw new StalePlan();
+		const note: Note = {
+			id,
+			scope: action.scope,
+			content: action.content,
+			sources: sourcesOf(batch, action.from, time, old),
+		};
+		const target = draft(note.scope);
+		if (old?.scope === note.scope) {
+			if (old.content === note.content && sourceLine(old) === sourceLine(note)) continue;
+			target.updates.push(locate(files, old, `- ${note.content}\n${sourceLine(note)}\n`));
+		} else target.add.push(note);
+		if (old) intent.notes.edited++;
+		else intent.notes.added++;
+		// 移动或合并时，包含旧条目的文件必须等目标文件写成。
+		for (const source of batch.notes) {
+			if (
+				source.scope !== note.scope &&
+				(source.id === old?.id || (deleted.has(source.id) && action.from.includes(source.id)))
+			)
+				draft(source.scope).requires.add(note.scope);
+		}
+	}
+	const contents = new Map<NoteScope, string | undefined>();
+	for (const d of drafts.values()) {
+		const content = await readRawText(files.path(d.scope));
+		const text = normalizeText(content ?? "");
+		const file = files.file(d.scope);
+		if ((file ? formatNoteFile(file) : "") !== (text && !text.endsWith("\n") ? `${text}\n` : text))
+			throw new StalePlan();
+		contents.set(d.scope, content);
+		if (d.add.length) {
+			const insertion = d.add
+				.map((n, i) =>
+					!text && !i ? formatNoteFile(withNote(undefined, n)) : `- ${n.content}\n${sourceLine(n)}\n`,
+				)
+				.join("");
+			d.updates.push({
+				start: text.length,
+				end: text.length,
+				text: (text && !text.endsWith("\n") ? "\n" : "") + insertion,
+			});
+		}
+	}
+	while (drafts.size) {
+		const ready = [...drafts.values()].find((d) => [...d.requires].every((s) => !drafts.has(s)));
+		if (ready) {
+			stage(ready.scope, contents.get(ready.scope), [...ready.updates, ...ready.removals]);
+			drafts.delete(ready.scope);
+			continue;
+		}
+		// 两个文件互换时不存在先后顺序。先各自接收新条目，再移除旧条目。
+		for (const d of drafts.values()) {
+			if (d.updates.length) {
+				const after = stage(d.scope, contents.get(d.scope), d.updates);
+				for (const removal of d.removals) {
+					const shift = d.updates
+						.filter((c) => c.start < removal.start)
+						.reduce((n, c) => n + c.text.length - c.end + c.start, 0);
+					removal.start += shift;
+					removal.end += shift;
+				}
+				d.updates = [];
+				contents.set(d.scope, after);
+			}
+			d.requires.clear();
+		}
+	}
+	return intent;
+}
+
+/** 整批先核对，再在每次改名之前复核。恢复时允许文件已经是最终状态或互换过程的中间状态。 */
+async function install(files: NoteFiles, dataDir: string, intent: Intent, signal?: AbortSignal) {
+	const pending: FileStep[] = [];
+	const done = new Set<Scope>();
+	/** 只从程序给出的范围定位文件。 */
+	const path = (scope: Scope) => (scope === "profile" ? tgaMdPath(dataDir) : files.path(scope));
+	for (const step of intent.files.toReversed()) {
+		if (done.has(step.scope)) continue;
+		const current = hash(await readRawText(path(step.scope)));
+		if (current === step.after) {
+			done.add(step.scope);
+			continue;
+		}
+		pending.unshift(step);
+		if (current === step.before) done.add(step.scope);
+	}
+	if (pending.some((step) => !done.has(step.scope))) throw new StalePlan();
+	for (const step of pending) {
+		signal?.throwIfAborted();
+		const target = path(step.scope);
+		const current = await readRawText(target);
+		if (hash(current) !== step.before) throw new StalePlan();
+		const text = apply(current, step.changes);
+		if (hash(text) !== step.after) throw new StalePlan();
+		await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+		await writeAtomically(target, text, async () => {
+			signal?.throwIfAborted();
+			if (hash(await readRawText(target)) !== step.before) throw new StalePlan();
+			return current === undefined ? undefined : (await stat(target)).mode & 0o777;
+		});
+	}
+}
+
+/** 在内存校验与实际写入之间持久化清单，重启用同一份清单，不再请求模型。 */
+export async function writeBatch(
+	memory: Memory,
+	dataDir: string,
+	work: Intent | { batch: Batch; key: string; now: number; profile: Profile; save: (intent: Intent) => Promise<void> },
+	signal?: AbortSignal,
+) {
+	const scopes =
+		"files" in work
+			? work.files.map((f) => f.scope)
+			: [
+					...work.batch.notes.map((n) => n.scope),
+					...work.batch.plan.notes.flatMap((n) => (n.action === "delete" ? [] : [n.scope])),
+				];
+	const affected = [...new Set(scopes.filter((s): s is NoteScope => s !== "profile"))];
+	const purge: string[] = [];
+	const result = await memory.changeFiles(affected, purge, async (files) => {
+		let intent: Intent;
+		if ("files" in work) intent = work;
+		else {
+			intent = await prepare(files, dataDir, work.batch, work.key, work.now, work.profile);
+			await work.save(intent);
+		}
+		await install(files, dataDir, intent, signal);
+		purge.push(...intent.purge);
+		return intent;
+	});
+	await memory.vectorsIdle();
+	return result;
+}

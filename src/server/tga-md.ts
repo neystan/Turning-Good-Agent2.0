@@ -162,11 +162,12 @@ export function lineChanges(before: string, after: string): { added: string[]; r
  * - 按顺序执行，不声明重跑：后端在调用中途退出后不重跑，模型得到"被中断"。
  * - 写入前检查是否已中止；写入时恢复原来的 BOM 和换行，先写临时文件再改名替换。出错时文件不变。
  */
-export function createEditTgaMdTool(dataDir: string) {
+export function createEditTgaMdTool(dataDir: string, sharedQueue?: <T>(work: () => Promise<T>) => Promise<T>) {
 	let queue: Promise<unknown> = Promise.resolve();
 
 	/** 排队执行：前一次做完（不管成败）再开始这一次。 */
 	function queued<T>(work: () => Promise<T>): Promise<T> {
+		if (sharedQueue) return sharedQueue(work);
 		const run = queue.then(work);
 		queue = run.catch(() => {});
 		return run;

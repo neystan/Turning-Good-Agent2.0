@@ -56,7 +56,8 @@ src/
 │            gateway.ts  handlers.ts  conversations.ts  tasks.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts  relay.ts
 │            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts  memory/scoring.ts
 │            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
-│            dreaming/task.ts  source.ts  input.ts  request.ts  extract.ts  batches.ts  plan.ts  validate.ts
+│            dreaming/task.ts  state.ts  run.ts  source.ts  input.ts  request.ts  extract.ts  batches.ts  plan.ts  validate.ts
+│                      write.ts  report.ts
 │            background/command.ts  background/bash.ts
 │            subagent/child.ts  subagent/text.ts  subagent/tool.ts
 │            skills/catalog.ts  skills/builtin.ts  skills/builtin/<名字>/SKILL.md
@@ -110,7 +111,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`shared/atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
   - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
-  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `tgaExtension(dataDir, web, memory, skills, abortTask)`（`web` 是 Exa 的连接和只给测试用的 web_fetch 参数，`memory` 是笔记，`skills` 是 skill 的目录）；对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`，经 `subagent/child.ts` 的 `subagentEnv()` 包一层：异步，读对话上的 `tga.subagent`，子对话填上 `parent`）、`onReport` 和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`），其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
+  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `serve.ts` 传入的扩展工厂生成的 TGA 扩展。工厂接收 `abortTask`，具体功能和依赖由调用方组装。对话不另外选择扩展，所以所有对话都用这两个。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`，经 `subagent/child.ts` 的 `subagentEnv()` 包一层：异步，读对话上的 `tga.subagent`，子对话填上 `parent`）、`onReport` 和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`），其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
   - `abortTask` 是给 `schedule` 取消定时任务用的函数：工具接口里没有能中止别人的任务的操作，要用 `Harness.abortTask()`，可扩展要在 Harness 打开之前装好。所以先交给扩展一个函数，`Harness.open()` 成功以后才接上打开的 Harness；在那之前调用（正常不会发生）抛错。
   - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
   - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
@@ -191,7 +192,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `indexedMessage()` 把一个条目变成要收进索引的消息（`pi.user` 的文字、`pi.assistant` 的 text 块，其他条目和没有文字的不收），`entryTitle()` 取标题（`conversations.ts` 的 `titleOf()`），`latestEntries()` 读出所有对话和各自最新的条目编号，跳过有归属的对话（子 agent 的子对话不收进索引）。`BACKFILL_BATCH` 是补索引时每批读几条。
   - `readStretch()` 是看前后文：读出起点条目，在它的对话里往前、往后各找几条用户消息和回答（`nearbyMessages()`，跳过工具结果等），写成给模型看的文字（`messageLines()`，每条最多 `MESSAGE_LIMIT` 字）；加起来超过 `STRETCH_LIMIT` 字时，从离起点最远的一头少列几条。
   - `snippet()` 是搜对话结果里的原文片段：从第一个命中的词往前留一点，按码点截。
-- `memory.ts`：`Memory`，把 `NoteFiles`、`SearchIndex` 和 `AttachedRecords` 合在一起。笔记、附上记录的操作排一个队（`#queued()`）；对话的索引另排一个队（`#historyQueued()`），第一次补可能要一阵子，不挡自动附上和记笔记。
+- `memory.ts`：`Memory`，把 `NoteFiles`、`SearchIndex` 和 `AttachedRecords` 合在一起。笔记、附上记录和 TGA.md 的写入共用 `queued()`。整理走 `changeFiles()`，重读文件，更新缓存、索引和附上记录；对话的索引另排一个队（`#historyQueued()`），第一次补可能要一阵子，不挡自动附上和记笔记。
   - `Memory.open()` 建 `memory/`、删掉 `memory/` 和它下面 `conversations/`、`attached/` 里残留的临时文件（`removeLeftoverTempsIn()`）、打开索引，再 `#refresh("all")`。
   - `#refresh()` 先让 `NoteFiles` 跟上磁盘，再把大小和修改时间和索引里记的不同的范围（要的范围，加上 `NoteFiles` 一起重新读过的）整个重建索引（`replaceScope()`）；重建时索引里有、文件里没了的笔记（手工删掉的，挪到别的文件的不算）交给 `#purge()` 从附上记录里清掉。"all" 也包括索引里记着、文件已经没了的范围。每个操作开始前都调用它，只看要用到的范围：记一条只看那一个范围，附上只看全局和本对话，改、删和搜全部范围时看全部。
   - `attach()` 是发请求前的钩子调用的自动附上：在队列里先 `#refresh()` 全局和本对话，再读这个对话的附上记录；有记录的消息照原样附上，最后一条回答之后、没有记录的新消息由 `#attachable()` 找（BM25，去掉上下文里已经附过的，不到第一名一半的不要，最多 `ATTACH_LIMIT` 条），`entryIdsByTime()` 从最新的条目往前找它的条目编号，写一行记录。出错时记日志、原样返回消息。
@@ -212,15 +213,16 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 **记忆整理（server/dreaming/）**
 
-- `task.ts` 的 `DreamingDoc` 是 pi-durable 的 session 文档 `tga.dreaming`，所有对话共用。保存模型引用和按主对话编号分开的阅读进度。列表只读快照，未启用时不建文档。
+- `state.ts` 的 `DreamingDoc` 是 pi-durable 的 session 文档 `tga.dreaming`，所有对话共用。保存模型引用和按主对话编号分开的阅读进度，以及未完成范围、批次、当前断点和档案来源。列表只读快照，未启用时不建文档。
 - `setDreamModel()` 在一次 `harness.commit()` 里检查是否首次设置。首次用 `memory/history.ts` 的 `latestEntries()` 分页取各主对话的最后条目编号，再创建后台任务并保存模型。后续选择只更新模型。
-- `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。目前到点只重新安排唤醒，不改阅读进度。
-- `harness.ts` 的 `openHarness()` 返回 Harness 和分页查询历史提交的 `scanSubmissions()`。`serve.ts` 把查询函数、当前模型配置和时钟交给 `extractCandidates()`，只在后端内部提供提取方法，不增加网关请求，也不对外提供存储。
+- `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。到点交给 `run.ts`，文件、索引等异常时保留原轮编号，一分钟后继续。
+- `harness.ts` 只返回 Harness 和分页查询历史提交的 `scanSubmissions()`。`serve.ts` 把查询函数、Harness、数据目录和记忆服务经 `extension.ts` 交给后台任务。`run.ts` 在模型请求外分别保存进度，最后在同一次提交里结束本轮并排好下次。
 - `source.ts` 按提交记录的 `requestId` 和 `entry` 排除自动输入。分段读指定范围的条目，复用 `indexedMessage()` 取原话，按系统时区标时间。
 - `input.ts` 管提取说明、窗口估算和问答分段。`extract.ts` 用 `latestEntries()` 固定所有对话的截止点，用 pi-schema 和本段编号校验候选，返回带来源的结果、成功和失败范围及每次响应的用量。
 - `request.ts` 供两阶段共用。用 `completeSimple()` 单独请求指定模型，收集每次用量，处理临时故障、截断和一次格式纠正。只解析正常结束的 JSON 回答。
 - `batches.ts` 用 `Memory.textVector()` 算临时笔记向量，在内存里用 `SearchIndex` 算关键词分，复用 `rank()` 分批。每批调用 `Memory.similarNotes()` 查全局和来源对话，保留命中关系，按旧编号去重。临时集合不进正式索引。
 - `plan.ts` 的 `planChanges()` 按批返回方案、改前材料和用量。取下一批才重读档案和笔记。模型等待期间不占笔记队列。`validate.ts` 校验整批操作、来源和范围，复用 `notes.ts` 的 `checkedContent()` 和 `tga-md.ts` 的 `applyTgaMdEdits()`，在内存里核对用户一节和其余正文的边界。
+- `write.ts` 先展开来源，生成要替换的片段和文件前后摘要。通过共享队列核对最新内容，先写目标再移除原件。`report.ts` 累计用量，按轮编号核对最后一行并追加简报。
 
 **定时任务（server/schedule/）**
 
@@ -587,6 +589,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 记忆整理（B-10）：`dreaming.test.ts` 用假时钟和两个客户端核对首次启用、并发选择、对话起点、定时唤醒和重启。用 `observeCommits()` 检查起点与任务一起持久化，跨过多个唤醒点只重新安排一次。模型配置、命令、断线和界面沿用对应的测试文件。
   - `dreaming-extract.test.ts` 用临时数据库和假厂商核对提取请求、原话来源、压缩和分段、并发来信、错误处理以及提取后的文件和进度。
   - `dreaming-plan.test.ts` 核对相似分批、范围、分数门槛、去重、跨批更新、模型材料和失败处理。`dreaming-validate.test.ts` 核对笔记来源、归属和档案的编辑边界。
+  - `dreaming-run.test.ts` 从定时唤醒跑到文件、来源、检索和简报，模拟手工修改、跨文件的中断、重启和次日续做。
   - 定时任务（B-6）：
     - 不碰 Harness 的部分直接测（`schedule-time.test.ts`）：cron 的检查、下一次、开头那行和去掉开头那行，时区都写明（夏令时用柏林的 2026-03-29 和 2026-10-25），不依赖本机时区。
     - `schedule.test.ts` 经过后端，后端用假时钟：假模型用 `fauxToolCall` 调用 `schedule`，拨钟让定时任务到点。后端按系统时区算时间，期望的时间也用测试进程读到的系统时区和 `cron.ts` 的函数算。建好以后先等任务睡下再拨钟。对话正忙：假模型的回答函数等测试放行才返回，放行以后先调用一次 `recall`，看这一轮做完、接着请求模型时，定时任务的消息有没有并进这次回答（排在后面的不该并进来）。取消只认定时任务：另一个对话的回答等着不返回，在提交里用 `tx.scanTasks()` 找出它正在运行的任务，拿这个编号去取消。Esc：回答函数等到这次请求的中止信号才返回（假模型拿到回答以后才看中止信号，不这样 `abort()` 会一直等）。停机：关掉后端，`jumpTo()` 跨过几次原定时间，用同一个数据目录和时钟再启动。自动附上不拿开头那行去搜：先建定时任务、再在别的对话里记两条全局笔记（一条只和开头那行的字对得上，一条和内容对得上），到点时看模型收到的消息后面附了哪条；先建再记，是为了建的那句话附不上这两条，否则它们在上下文里附过，到点时就不再附。

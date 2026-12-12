@@ -207,7 +207,7 @@ export class Memory {
 		const index = SearchIndex.open(join(dir, "index.db"), log);
 		const memory = new Memory(dir, index, log);
 		try {
-			await memory.#queued(() => memory.#refresh("all"));
+			await memory.queued(() => memory.#refresh("all"));
 		} catch (error) {
 			index.close();
 			throw error;
@@ -280,7 +280,7 @@ export class Memory {
 			}
 			let pending: number;
 			try {
-				pending = await this.#queued(async () => {
+				pending = await this.queued(async () => {
 					if (this.#index.vectorModel() !== vectorizer.model) this.#index.resetVectors(vectorizer.model);
 					for (const { id, hash, vector } of this.#index.noteVectors()) {
 						if (vector.length === DIMENSIONS) this.#vectors.set(id, { hash, vector });
@@ -395,7 +395,7 @@ export class Memory {
 	addNote(scope: NoteScope, content: string, id: string, writer: Writer): Promise<AddOutcome> {
 		// 找相似的看全局和写它的对话（新笔记的范围是其中之一），先让这两个文件都跟上磁盘
 		const nearby: NoteScope[] = scope === "global" ? ["global", writer.conversationId] : ["global", scope];
-		return this.#queued(async () => {
+		return this.queued(async () => {
 			await this.#refresh(nearby);
 			const file = this.#files.file(scope);
 			const same = notesOf(file).find((note) => normalizeContent(note.content) === content);
@@ -428,7 +428,7 @@ export class Memory {
 	 * 内容和原来一样时不写文件。
 	 */
 	editNote(id: string, content: string, writer: Writer): Promise<EditOutcome> {
-		return this.#queued(async () => {
+		return this.queued(async () => {
 			await this.#refresh("all");
 			const note = this.#files.find(id);
 			if (note === undefined) throw missing(id);
@@ -448,7 +448,7 @@ export class Memory {
 	 * 可以删任何范围的笔记。返回删掉的那条。
 	 */
 	deleteNote(id: string): Promise<Note> {
-		return this.#queued(async () => {
+		return this.queued(async () => {
 			await this.#refresh("all");
 			const note = this.#files.find(id);
 			if (note === undefined) throw missing(id);
@@ -469,7 +469,7 @@ export class Memory {
 	 * 关键词按空白拆开，每一段在原文里找，按命中了几段排序。
 	 */
 	searchNotes(query: string, scopes: readonly NoteScope[] | undefined, limit: number): Promise<Note[]> {
-		return this.#queued(async () => {
+		return this.queued(async () => {
 			await this.#refresh(scopes ?? "all");
 			const keys = scopes?.map(scopeKey);
 			const vector = await this.textVector(query, "query");
@@ -497,7 +497,7 @@ export class Memory {
 	 */
 	async attach(conversationId: number, messages: readonly Message[], pages: EntryPages): Promise<readonly Message[]> {
 		try {
-			return await this.#queued(() => this.#attach(conversationId, messages, pages));
+			return await this.queued(() => this.#attach(conversationId, messages, pages));
 		} catch (error) {
 			this.#log(
 				`对话 ${conversationId} 附上笔记时出错，这次请求不附：${error instanceof Error ? error.message : String(error)}`,
@@ -608,7 +608,7 @@ export class Memory {
 		limit: number,
 	): Promise<Note[]> {
 		const scopes: NoteScope[] = ["global", conversationId];
-		return this.#queued(async () => {
+		return this.queued(async () => {
 			await this.#refresh(scopes);
 			const hits =
 				vector === undefined
@@ -686,7 +686,7 @@ export class Memory {
 			if (vectorizer === undefined || next.done) break;
 			const id = next.value;
 			this.#pendingVectors.delete(id);
-			const note = await this.#queued(async () => this.#files.find(id));
+			const note = await this.queued(async () => this.#files.find(id));
 			if (note === undefined) continue;
 			let vector: Float32Array;
 			try {
@@ -696,7 +696,7 @@ export class Memory {
 				continue;
 			}
 			try {
-				await this.#queued(async () => {
+				await this.queued(async () => {
 					const now = this.#files.find(id);
 					if (now !== undefined && now.content === note.content)
 						this.#storeVector(id, contentHash(now.content), vector);
@@ -719,7 +719,7 @@ export class Memory {
 		conversationId: number,
 		entryIds: readonly number[],
 	): Promise<{ entryId: number; notes: AttachedNoteView[] }[]> {
-		return this.#queued(async () => {
+		return this.queued(async () => {
 			const wanted = new Set(entryIds);
 			const items: { entryId: number; notes: AttachedNoteView[] }[] = [];
 			for (const record of (await this.#records.load(conversationId)).values()) {
@@ -812,14 +812,29 @@ export class Memory {
 		}
 	}
 
+	/** 整批写入与日常工具共用队列。即使中途失败也按磁盘现状刷新，重试时补齐删除和归属变化的附上记录。 */
+	changeFiles<T>(scopes: NoteScope[], purge: string[], work: (files: NoteFiles) => Promise<T>): Promise<T> {
+		return this.queued(async () => {
+			await this.#refresh(scopes);
+			try {
+				const result = await work(this.#files);
+				if (purge.length) await this.#purge(new Set(purge));
+				return result;
+			} finally {
+				this.#files.invalidate(scopes);
+				await this.#refresh(scopes);
+			}
+		});
+	}
+
 	/** 排队执行：前一个操作做完（不管成败）再开始这一个。 */
-	#queued<T>(work: () => Promise<T>): Promise<T> {
+	queued<T>(work: () => Promise<T>): Promise<T> {
 		const run = this.#queue.then(work);
 		this.#queue = run.catch(() => {});
 		return run;
 	}
 
-	/** 对话的索引那边的队列，同 #queued()。 */
+	/** 对话的索引那边的队列，同 queued()。 */
 	#historyQueued<T>(work: () => Promise<T>): Promise<T> {
 		const run = this.#historyQueue.then(work);
 		this.#historyQueue = run.catch(() => {});

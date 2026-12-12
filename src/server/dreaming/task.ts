@@ -1,20 +1,11 @@
-// B-10 第 1 步：所有主对话共用一个整理模型和一份后台调度。进度按对话编号分开，和客户端当前看的对话无关。
+// B-10：所有主对话共用一个整理模型和一份后台调度。进度按对话编号分开，和客户端当前看的对话无关。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDoc, defineTask, type Harness, type ModelRef, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { defineTask, type Harness, type ModelRef, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { latestEntries } from "../memory/history.ts";
 import { nextRun, SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
-
-/** 整理模型只存厂商和模型编号。每个主对话记录已读到的条目编号，没记录的从 0 开始。 */
-type DreamingState = { model?: ModelRef; positions: Record<string, number> };
-
-/** 首次选模型时才创建，读取列表用 snapshot，不会启用整理。 */
-export const DreamingDoc = defineDoc<DreamingState>({
-	kind: "tga.dreaming",
-	version: 1,
-	scope: "session",
-	initial: () => ({ positions: {} }),
-	checkpointWhen: () => true,
-});
+import { type Checkpoint, type Hooks, runDreaming } from "./run.ts";
+import { DreamingDoc } from "./state.ts";
+export { DreamingDoc };
 
 /** 按系统时区找严格晚于给定时刻的下一个凌晨 3 点。 */
 function nextWake(after: number): number {
@@ -23,13 +14,11 @@ function nextWake(after: number): number {
 	return due;
 }
 
-type Checkpoint = { phase: "wait"; due: number } | { phase: "wake"; due: number };
-
 /**
  * 第一次先睡到启用时算出的时间。重启错过多天时只醒一次，时钟往回拨时也不再安排同一个时间。
- * 本步只接通唤醒，不向对话送消息，也不推进尚未提取的原话进度。
+ * 临时文件或索引故障保留同一轮断点，一分钟后再试。
  */
-export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null>({
+export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null, Hooks>({
 	name: "tga.dreaming",
 	version: 1,
 	initial: ({ firstDue }) => ({ phase: "wait", due: firstDue }),
@@ -38,9 +27,15 @@ export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null>({
 			const { due } = task.state.checkpoint;
 			return runtime.sleepUntil(due, { phase: "wake", due }, context);
 		},
-		wake: (task, runtime, context) => {
-			const due = nextWake(Math.max(runtime.now(), task.state.checkpoint.due));
-			return runtime.sleepUntil(due, { phase: "wake", due }, context);
+		wake: async (task, runtime, context) => {
+			const { due } = task.state.checkpoint;
+			try {
+				await runDreaming(runtime, due, context, nextWake);
+			} catch {
+				runtime.signal.throwIfAborted();
+				runtime.report(new Error("记忆整理未完成，一分钟后从断点继续"));
+				await runtime.sleepUntil(runtime.now() + 60_000, { phase: "wake", due }, context);
+			}
 		},
 	},
 	abort: (_task, runtime, context) =>

@@ -16,16 +16,16 @@ export const NOTE_LIMIT = 500;
 
 /** 来源的一项"记"或"改"：在哪个对话、对着哪条用户消息（条目编号，找不到用户消息时没有）、什么时候（系统时区，到分钟）。 */
 export type WrittenItem = {
-	readonly kind: "记" | "改";
+	readonly kind: "记" | "改" | "据";
 	readonly conversationId: number;
 	readonly entryId?: number;
 	readonly time: string;
 };
 
 /** 来源的一项：记或改；开发者手写的笔记第一项是"手写"。 */
-export type SourceItem = WrittenItem | { readonly kind: "手写" };
+export type SourceItem = WrittenItem | { readonly kind: "手写"; readonly id?: string };
 
-/** 一条笔记。sources 的第一项是"记"或"手写"，之后每改一次加一项"改"。 */
+/** 一条笔记。sources 的第一项是"记"或"手写"，之后记录修改和额外依据。 */
 export type Note = {
 	readonly id: string;
 	readonly scope: NoteScope;
@@ -46,7 +46,7 @@ const SOURCE_LINE = /^\s*〔(.*)〕\s*$/u;
 /** 来源行开头的编号：n 加任务编号，或者 h 加 8 位十六进制。 */
 const NOTE_ID = /^(?:n\d+|h[0-9a-f]{8})$/;
 /** 来源的一项"记"或"改"：对话、条目（可以没有）、时间，用" · "隔开。 */
-const SOURCE_ITEM = /^(记|改)：对话 (\d+)(?: · 条目 (\d+))? · (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$/u;
+const SOURCE_ITEM = /^(记|改|据)：对话 (\d+)(?: · 条目 (\d+))? · (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$/u;
 
 /** 范围在索引和日志里的写法：global，或者对话编号的十进制。 */
 export function scopeKey(scope: NoteScope): string {
@@ -116,11 +116,16 @@ function parseSourceLine(line: string): { id: string; sources: SourceItem[] } | 
 			sources.push({ kind: "手写" });
 			continue;
 		}
+		// 整理时可以合并多条手写笔记。记下原编号，和本条自身的“手写”区分。
+		if (/^手写：h[0-9a-f]{8}$/.test(item)) {
+			sources.push({ kind: "手写", id: item.slice(3) });
+			continue;
+		}
 		const match = SOURCE_ITEM.exec(item);
 		if (match === null) return undefined;
-		const kind = match[1] as "记" | "改";
-		// 第一项是"记"（n 开头的编号）或"手写"（h 开头的），之后都是"改"。
-		if (index === 0 ? kind !== "记" || !id.startsWith("n") : kind !== "改") return undefined;
+		const kind = match[1] as "记" | "改" | "据";
+		// 第一项是"记"（n 开头的编号）或"手写"（h 开头的），之后可以是"改"或额外依据"据"。
+		if (index === 0 ? kind !== "记" || !id.startsWith("n") : kind === "记") return undefined;
 		const [, , conversationId = "", entryId, time = ""] = match;
 		sources.push({
 			kind,
@@ -134,7 +139,7 @@ function parseSourceLine(line: string): { id: string; sources: SourceItem[] } | 
 
 /** 来源的一项写成文字。 */
 function sourceItemText(item: SourceItem): string {
-	if (item.kind === "手写") return "手写";
+	if (item.kind === "手写") return item.id ? `手写：${item.id}` : "手写";
 	const entry = item.entryId === undefined ? "" : ` · 条目 ${item.entryId}`;
 	return `${item.kind}：对话 ${item.conversationId}${entry} · ${item.time}`;
 }
@@ -374,6 +379,11 @@ export class NoteFiles {
 		for (const { scope } of changed) this.#cache.delete(scopeKey(scope));
 		for (const { scope, stamp } of changed) this.#cache.set(scopeKey(scope), await this.#read(scope, stamp));
 		return changed.map(({ scope }) => scope);
+	}
+
+	/** 跨文件移动后一起重读两边，避免恢复过程中把同编号的目标当作手写副本。 */
+	invalidate(scopes: readonly NoteScope[]): void {
+		for (const scope of scopes) this.#cache.delete(scopeKey(scope));
 	}
 
 	/** scopes 里大小和修改时间和内存里记的不一样的（包括还没读过的），连同刚看到的大小和修改时间。 */

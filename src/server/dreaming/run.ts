@@ -1,0 +1,228 @@
+// 一次唤醒固定一个模型和各主对话的截止点。模型等待不占事务或文件队列。
+import type { Context } from "@earendil-works/chord";
+import type { Harness, TaskRuntime } from "@earendil-works/pi-durable";
+import { latestEntries } from "../memory/history.ts";
+import type { Memory } from "../memory/memory.ts";
+import { type Candidate, extractCandidates } from "./extract.ts";
+import { planChanges } from "./plan.ts";
+import { appendReport, countUsage, totals } from "./report.ts";
+import type { Range, ScanSubmissions } from "./source.ts";
+import { DreamingDoc, type Run } from "./state.ts";
+import { type Intent, StalePlan, writeBatch } from "./write.ts";
+
+export type Services = { harness: Harness; scan: ScanSubmissions; dataDir: string; memory: Memory };
+export type Hooks = { services: () => Services };
+export type Checkpoint = { phase: "wait"; due: number } | { phase: "wake"; due: number };
+type Runtime = TaskRuntime<{ firstDue: number }, Checkpoint, null, Hooks>;
+
+/** 一轮只给候选分配一次编号。上轮未完成的批次先编号，保留它们的分组。 */
+async function begin(runtime: Runtime, due: number, context: Context): Promise<Run> {
+	const state = await runtime.snapshot(DreamingDoc, context);
+	if (!state?.model) throw new Error("整理任务缺少模型");
+	if (state.active) {
+		const run = structuredClone(state.active);
+		// 上一次可能停在厂商已接收请求、用量还没提交之间。
+		if (!run.writing && !run.stopped && (run.ranges.length || run.groups.length)) {
+			run.sum.incompleteUsage = true;
+			run.sum.estimatedCostUsd = null;
+		}
+		return run;
+	}
+	const ranges = structuredClone(state.pending?.ranges ?? []);
+	const groups = structuredClone(state.pending?.groups ?? []);
+	let serial = 0;
+	for (const group of groups) for (const item of group) item.id = `c${++serial}`;
+	await runtime.commit(async (tx) => {
+		for (const { conversationId, latest } of await latestEntries(tx)) {
+			const after = state.positions[conversationId] ?? 0;
+			if (latest > after) ranges.push({ conversationId, after, through: latest });
+		}
+		return undefined;
+	}, context);
+	const conversations = new Set([...ranges, ...groups.flat()].map((r) => r.conversationId)).size;
+	return {
+		id: `d${runtime.taskId}-${due}`,
+		model: state.model,
+		startedAt: runtime.now(),
+		conversations,
+		serial,
+		ranges,
+		groups,
+		failed: { ranges: [], groups: [] },
+		sum: totals(),
+		done: 0,
+	};
+}
+
+/** 将已确认写入的改动计一次，恢复时也走这里。 */
+function applied(run: Run, intent: Intent) {
+	for (const key of ["added", "edited", "deleted"] as const) {
+		run.sum.notes[key] += intent.notes[key];
+		run.sum.tgaMd[key] += intent.tgaMd[key];
+	}
+	run.done++;
+}
+
+/** 成功和失败都从当前队列移出。失败的原批单独保留到下次，不能因后续批次成功而丢掉。 */
+function removeBatch(run: Run, items: Candidate[]) {
+	const ids = new Set(items.map((c) => c.id));
+	run.groups[0] = run.groups[0].filter((c) => !ids.has(c.id));
+	if (!run.groups[0].length) run.groups.shift();
+}
+
+/** 所有断点和进度走任务的同一条提交队列，保存期间别的客户端仍可换下一轮的模型。 */
+export async function runDreaming(
+	runtime: Runtime,
+	due: number,
+	context: Context,
+	nextWake: (after: number) => number,
+) {
+	let services: Services | undefined;
+	await runtime.hooks.each("services", (get) => {
+		services = get();
+	});
+	if (!services) throw new Error("缺少整理所需的后端服务");
+	const { harness, scan, dataDir, memory } = services;
+	const models = runtime.models;
+	// 交给模型请求的时间和后台时钟一致。
+	const now = () => runtime.now();
+	const run = await begin(runtime, due, context);
+	let profile = structuredClone((await runtime.snapshot(DreamingDoc, context))?.profile ?? []);
+	/** 和本轮状态一起保存已检查范围或写入的档案来源。 */
+	async function save(range?: Range) {
+		await runtime.commit(async (tx) => {
+			const state = await tx.doc(DreamingDoc);
+			delete state.pending;
+			state.active = structuredClone(run);
+			if (range)
+				state.positions[range.conversationId] = Math.max(state.positions[range.conversationId] ?? 0, range.through);
+			if (profile.length) state.profile = structuredClone(profile);
+			else delete state.profile;
+			return undefined;
+		}, context);
+	}
+	/** 报告只记程序自己的短原因。 */
+	function fail(reason: string, stop = false) {
+		if (stop || !run.reason) run.reason = reason;
+		if (stop) run.stopped = true;
+	}
+	await save();
+	if (run.writing) {
+		const { intent, candidates } = run.writing;
+		try {
+			await writeBatch(memory, dataDir, intent, runtime.signal);
+			profile = intent.profile;
+			applied(run, intent);
+		} catch (error) {
+			if (!(error instanceof StalePlan)) throw error;
+			run.failed.groups.push(candidates);
+			fail("文件已被更改，需重新判断");
+		}
+		removeBatch(run, candidates);
+		delete run.writing;
+		await save();
+	}
+
+	/** 处理每一批后立刻保存。取下一批的旧笔记前，上一批已写完并更新索引。 */
+	async function organize() {
+		while (run.groups.length && !run.stopped) {
+			for await (const result of planChanges(
+				{ dataDir, memory, models, model: run.model, now },
+				run.groups[0],
+				context,
+			)) {
+				countUsage(run.sum, result.usage);
+				if (result.kind === "stop") {
+					fail(result.reason, true);
+					await save();
+					break;
+				}
+				const { candidates } = result;
+				if (result.kind === "failed") {
+					run.failed.groups.push(candidates);
+					fail(result.reason);
+				} else if (result.kind === "ok") {
+					try {
+						const intent = await writeBatch(
+							memory,
+							dataDir,
+							{
+								batch: result,
+								key: `${run.id}/${candidates[0].id}`,
+								now: now(),
+								profile,
+								// 先提交编号和前后摘要，再允许第一次改名。
+								async save(intent) {
+									run.writing = { intent, candidates };
+									await save();
+								},
+							},
+							runtime.signal,
+						);
+						profile = intent.profile;
+						applied(run, intent);
+					} catch (error) {
+						if (!(error instanceof StalePlan)) throw error;
+						run.failed.groups.push(candidates);
+						fail("文件已被更改，需重新判断");
+					}
+				}
+				removeBatch(run, candidates);
+				delete run.writing;
+				await save();
+			}
+		}
+	}
+	// 先处理上轮遗留批次；重启时已经提取的新候选仍需与其余对话一起分组。
+	if (!run.sum.candidates) await organize();
+	while (run.ranges.length && !run.stopped) {
+		const range = run.ranges[0];
+		const result = await extractCandidates({ harness, scan, dataDir, models, now }, context, {
+			model: run.model,
+			ranges: [range],
+		});
+		countUsage(run.sum, result.usage);
+		run.sum.messages += result.messages;
+		run.sum.candidates += result.candidates.length;
+		if (result.completed.length && !result.candidates.length) run.done++;
+		if (result.candidates.length) {
+			run.groups[0] ??= [];
+			const group = run.groups[0];
+			for (const item of result.candidates) group.push({ ...item, id: `c${++run.serial}` });
+		}
+		for (const { reason, ...failed } of result.failures) {
+			run.failed.ranges.push(failed);
+			fail(reason);
+		}
+		if (result.stopped) fail(result.stopped, true);
+		run.ranges.shift();
+		await save(range);
+	}
+	await organize();
+	const pending = { ranges: [...run.failed.ranges, ...run.ranges], groups: [...run.failed.groups, ...run.groups] };
+	const failedBatches = pending.ranges.length + pending.groups.length;
+	const status = failedBatches
+		? run.done
+			? "partial"
+			: "failed"
+		: run.sum.messages || run.sum.modelCalls
+			? "completed"
+			: "idle";
+	await appendReport(dataDir, {
+		...run.sum,
+		runId: run.id,
+		startedAt: new Date(run.startedAt).toISOString(),
+		endedAt: new Date(now()).toISOString(),
+		conversations: run.conversations,
+		status,
+		failedBatches,
+		...(run.reason ? { reason: run.reason } : {}),
+	});
+	const next = nextWake(Math.max(now(), due));
+	await runtime.commit(async (tx) => {
+		const state = await tx.doc(DreamingDoc);
+		delete state.active;
+		if (failedBatches) state.pending = pending;
+		return { status: "sleeping", until: next, checkpoint: { phase: "wake", due: next } };
+	}, context);
+}

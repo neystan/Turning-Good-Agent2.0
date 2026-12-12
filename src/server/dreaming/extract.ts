@@ -8,7 +8,7 @@ import { readTgaMd } from "../tga-md.ts";
 import { budget, CORRECTION, chunks, INSTRUCTIONS, split } from "./input.ts";
 import { requestJson } from "./request.ts";
 import { type Original, originals, type Range, type ScanSubmissions } from "./source.ts";
-import { DreamingDoc } from "./task.ts";
+import { DreamingDoc } from "./state.ts";
 
 const Proposal = obj({
 	content: str({ minLength: 1 }),
@@ -26,6 +26,7 @@ export type Extraction = {
 	completed: Range[];
 	failures: (Range & { reason: string })[];
 	usage: Usage[];
+	messages: number;
 	stopped?: string;
 };
 
@@ -45,18 +46,21 @@ function parse(value: unknown, messages: Original[]): Proposal[] | undefined {
 export async function extractCandidates(
 	{ harness, scan, models, dataDir, now }: Inputs,
 	context: Context,
+	selection?: { model: ModelRef; ranges: Range[] },
 ): Promise<Extraction> {
-	const result: Extraction = { candidates: [], completed: [], failures: [], usage: [] };
-	const state = await harness.snapshot(DreamingDoc, context);
-	if (!state?.model) return result;
-	result.model = state.model;
-	const ranges: Range[] = [];
-	for (const { conversationId, latest } of await harness.commit(latestEntries, context)) {
-		const after = state.positions[conversationId] ?? 0;
-		if (latest > after) ranges.push({ conversationId, after, through: latest });
-	}
+	const result: Extraction = { candidates: [], completed: [], failures: [], usage: [], messages: 0 };
+	const state = selection ? undefined : await harness.snapshot(DreamingDoc, context);
+	const ref = selection?.model ?? state?.model;
+	if (!ref) return result;
+	result.model = ref;
+	const ranges = selection?.ranges ?? [];
+	if (state)
+		for (const { conversationId, latest } of await harness.commit(latestEntries, context)) {
+			const after = state.positions[conversationId] ?? 0;
+			if (latest > after) ranges.push({ conversationId, after, through: latest });
+		}
 	if (!ranges.length) return result;
-	const model = models.getModel(state.model.provider, state.model.modelId);
+	const model = models.getModel(ref.provider, ref.modelId);
 	if (!model) {
 		result.stopped = "指定的整理模型不可用";
 		result.failures = ranges.map((range) => ({ ...range, reason: "指定的整理模型不可用" }));
@@ -88,6 +92,7 @@ export async function extractCandidates(
 			continue;
 		}
 		const messages = await originals(harness, scan, range, context);
+		result.messages += messages.length;
 		if (!messages.length) {
 			result.completed.push(range);
 			continue;
