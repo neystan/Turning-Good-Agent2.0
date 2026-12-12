@@ -107,8 +107,8 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 		expect(results[3]!.text).toMatch(/^\/workspace\/1\n0\n你好，世界\n/);
 		expect(results[3]!.text).toContain("Ubuntu");
 		expect(await readFile(join(sandbox.workspace, "1", "notes", "hello.txt"), "utf8")).toBe("你好，世界");
-		// 后端自己没有在数据目录里建工作文件夹。
-		expect(existsSync(join(dataDir, "workspace"))).toBe(false);
+		// 后端自己没有在数据目录里建对话 1 的工作文件夹（workspace/ 里只有启动时写进的内置 skill）。
+		expect(existsSync(join(dataDir, "workspace", "1"))).toBe(false);
 	}, 60_000);
 
 	it("容器里读不到后端的数据目录，看不到后端的进程和环境变量", async () => {
@@ -166,11 +166,13 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 		expect(section).toBe(`<environment>\n${expected}\n</environment>`);
 	}, 60_000);
 
-	it("skill：目录里写的是容器里的路径；模型在容器里读得到 SKILL.md，跑得了它带的脚本", async () => {
-		const { faux, connect, dataDir } = await startTestServer({ sandbox: sandbox.name });
+	it("skill：启动时写进的内置 skill 在容器里看得到；目录里写的是容器里的路径；模型在容器里读得到 SKILL.md，跑得了它带的脚本", async () => {
 		// 服务器上，数据目录的 workspace/ 是容器工作文件夹的另一个入口（绑定挂载，部署说明 9.1）。测试里两个是分开的
-		// 临时目录，用链接模拟：后端看数据目录的 workspace/skills，看到的就是容器里的 /workspace/skills。
-		await symlink(sandbox.workspace, join(dataDir, "workspace"), "dir");
+		// 临时目录，启动前用链接模拟：后端写进、看到的数据目录的 workspace/skills，就是容器里的 /workspace/skills。
+		const { faux, connect } = await startTestServer({
+			sandbox: sandbox.name,
+			prepare: (dataDir) => symlink(sandbox.workspace, join(dataDir, "workspace"), "dir"),
+		});
 		const folder = join(sandbox.workspace, "skills", "hello");
 		await mkdir(join(folder, "scripts"), { recursive: true });
 		await writeFile(
@@ -185,6 +187,7 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 				return callTools(
 					["read", { path: "/workspace/skills/hello/SKILL.md" }],
 					["bash", { command: "bash /workspace/skills/hello/scripts/hello.sh 小林" }],
+					["read", { path: "/workspace/skills/tga-skill-creator/SKILL.md" }],
 				);
 			},
 			fauxAssistantMessage("打过招呼了"),
@@ -197,11 +200,14 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 		const skills = system?.role === "system" ? system.sections?.skills : undefined;
 		expect(skills).toContain("skill 是针对某类任务的操作手册。/workspace/skills/ 下每个文件夹是一个 skill");
 		expect(skills).toContain("- hello（/workspace/skills/hello/SKILL.md）\n  打招呼。");
-		const [read, bash] = toolResults(client.views.get(1));
+		expect(skills).toContain("- tga-skill-installer（/workspace/skills/tga-skill-installer/SKILL.md）");
+		const [read, bash, builtin] = toolResults(client.views.get(1));
 		expect(read).toMatchObject({ name: "read", isError: false });
 		expect(read!.text).toContain("运行 scripts/hello.sh 加上名字。");
 		expect(bash).toMatchObject({ name: "bash", isError: false });
 		expect(bash!.text).toContain("你好，小林");
+		expect(builtin).toMatchObject({ name: "read", isError: false });
+		expect(builtin!.text).toContain("name: tga-skill-creator");
 	}, 60_000);
 
 	it("每个对话用自己的浏览器：两个对话各开一个网页，取标题各是各的；都关掉以后没有留下浏览器", async () => {

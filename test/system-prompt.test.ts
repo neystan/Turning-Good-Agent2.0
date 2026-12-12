@@ -13,7 +13,7 @@ import {
 	tgaExtension,
 	timeStamp,
 } from "../src/server/extension.ts";
-import { Skills, skillsSection } from "../src/server/skills/catalog.ts";
+import { Skills } from "../src/server/skills/catalog.ts";
 import { ExaConnection } from "../src/server/web/web-search.ts";
 import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
@@ -250,17 +250,21 @@ describe("发给模型的请求", () => {
 		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(1);
 	});
 
-	it("片段 skills 一直有；放进一个 skill 以后，下一次请求的目录就有它、多一条 pi.system；只改正文不多", async () => {
+	it("片段 skills 一直有，内置的两本在里面；放进一个 skill 以后，下一次请求的目录就有它、多一条 pi.system；只改正文不多", async () => {
 		const { faux, connect, dataDir } = await startTestServer();
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses([recordTo(requests, "一"), recordTo(requests, "二"), recordTo(requests, "三")]);
 		const client = await connect();
 		await watchRoot(client);
 		const root = localSkillsRoot(process.platform, dataDir);
-		const tagged = (text: string) => `<skills>\n${text}\n</skills>`;
 
 		await ask(client, "第一个问题", 1);
-		expect(sectionOf(requests[0]!, "skills")).toBe(tagged(skillsSection({ skills: [], problems: [] }, root)));
+		const first = sectionOf(requests[0]!, "skills");
+		expect(first).toMatch(/^<skills>\nskill 是针对某类任务的操作手册。/);
+		for (const name of ["tga-skill-creator", "tga-skill-installer"]) {
+			expect(first).toContain(`\n- ${name}（${root}/${name}/SKILL.md）\n  `);
+		}
+		expect(first).not.toContain("pdf（");
 		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(1);
 
 		// 不重启后端，直接放进一本。
@@ -268,13 +272,13 @@ describe("发给模型的请求", () => {
 		await mkdir(dirname(path), { recursive: true });
 		await writeFile(path, "---\nname: pdf\ndescription: 处理 PDF。\n---\n\n# 做法\n");
 		await ask(client, "第二个问题", 2);
-		const catalog = { skills: [{ folder: "pdf", name: "pdf", description: "处理 PDF。" }], problems: [] };
-		expect(sectionOf(requests[1]!, "skills")).toBe(tagged(skillsSection(catalog, root)));
+		const second = sectionOf(requests[1]!, "skills");
+		expect(second).toContain(`\n- pdf（${root}/pdf/SKILL.md）\n  处理 PDF。\n`);
 		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(2);
 
 		await writeFile(path, "---\nname: pdf\ndescription: 处理 PDF。\n---\n\n# 新的做法\n\n先看页数。\n");
 		await ask(client, "第三个问题", 3);
-		expect(sectionOf(requests[2]!, "skills")).toBe(tagged(skillsSection(catalog, root)));
+		expect(sectionOf(requests[2]!, "skills")).toBe(second);
 		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(2);
 	});
 

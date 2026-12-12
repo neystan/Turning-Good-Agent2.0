@@ -14,6 +14,7 @@ import { prepareEmbedder } from "./memory/embedder.ts";
 import { Memory, type VectorizerLoader } from "./memory/memory.ts";
 import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
+import { writeBuiltinSkills } from "./skills/builtin.ts";
 import { Skills } from "./skills/catalog.ts";
 import { StartupError } from "./startup-error.ts";
 import { tgaMdPath } from "./tga-md.ts";
@@ -72,7 +73,7 @@ export type Server = {
 
 /**
  * 按顺序启动后端：建数据目录（只有自己能进，0700）、加单实例锁、清理上次没写完的临时文件、准备令牌、读取 models.json、
- * 建 Exa 的连接（不联网）和工具的执行环境（不启动守护进程）、打开笔记和全文索引、打开 Harness、确保根对话存在、
+ * 建 Exa 的连接（不联网）和工具的执行环境（不启动守护进程）、打开笔记和全文索引、写进内置的 skill、打开 Harness、确保根对话存在、
  * 开始监听，最后才接着做上次没做完的工作，并在后台补对话的索引、准备笔记的向量器（给了 embedder 时）。任何一步失败，
  * 都先释放已经拿到的网关、Harness、Exa 的连接、执行环境、全文索引和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
  */
@@ -98,6 +99,8 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		const modelConfig =
 			options.models === undefined ? fileModelConfig(modelsPath, models, log) : fixedModelConfig(models);
 		memory = await Memory.open(dataDir, log);
+		// 内置的 skill 在打开 Harness 之前写好，第一次请求就有；这时执行环境还没用过，容器里没有 TGA 起的命令在用它们。
+		await writeBuiltinSkills(dataDir, log);
 		// skill 的目录：这时不读文件夹，每次准备请求时才看一遍（规格 3.18）。
 		const skills = new Skills(dataDir, log);
 		harness = await openHarness(

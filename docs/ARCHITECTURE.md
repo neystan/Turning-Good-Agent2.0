@@ -26,7 +26,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
       │     note 和 recall 用；发请求前的钩子给用户消息附上笔记
       │     对话的索引：经只读提交读 tga.db 的条目，补进 index.db（启动后在后台补，搜对话前补）
       │  extension 里的任务：定时任务 server/schedule、后台命令 server/background、子 agent server/subagent 和送信 server/relay
-      │  extension 里的 skill 目录：server/skills ⇄ <数据目录>/workspace/skills/（每次准备请求时看一遍，只读每个 SKILL.md 的开头那段）
+      │  extension 里的 skill 目录：server/skills ⇄ <数据目录>/workspace/skills/（每次准备请求时看一遍，只读每个 SKILL.md 的开头那段；启动时写进内置的两个）
       ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env
       │     ⇅ 一条 pi-env 连接（守护进程的标准输入输出），所有对话共用
       │  pi-env 的守护进程 → 工作文件夹、bash（Windows 上是 Git Bash）
@@ -57,7 +57,7 @@ src/
 │            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
 │            background/command.ts  background/bash.ts
 │            subagent/child.ts  subagent/text.ts  subagent/tool.ts
-│            skills/catalog.ts
+│            skills/catalog.ts  skills/builtin.ts  skills/builtin/<名字>/SKILL.md
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/info-panel.ts  ui/usage-panel.ts  ui/tasks-panel.ts  ui/render.ts
 test/
@@ -85,7 +85,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
   - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。`ServerOptions.sandbox` 是容器名，给了就是容器模式。
   - 用 `Memory.open()` 打开笔记和全文索引（`server/memory/memory.ts`），交给 `openHarness()`。启动失败时也关掉全文索引。
-  - 建一个 `Skills`（`server/skills/catalog.ts`，这时不读文件夹），交给 `openHarness()`。
+  - 打开 Harness 之前用 `writeBuiltinSkills()`（`server/skills/builtin.ts`）写进内置的 skill，它不抛错；再建一个 `Skills`（`server/skills/catalog.ts`，这时不读文件夹），交给 `openHarness()`。
   - `ServerOptions.clock` 是只给测试用的 Harness 时钟（`Clock`：`now` 和 `setTimer`），原样交给 `openHarness()`；`tga serve` 不传。网关也拿它的 `now`（没给时是 `Date.now`），给 `tasks` 的回应用。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，停下后台补对话的索引和笔记的向量（`memory.stopBackground()`：补完正在补的那一批，中止模型文件的下载，补算完正在算的那一条，再释放向量器），关闭 Harness，断开 Exa 的连接，断开执行环境的连接，关掉全文索引，关闭所有连接，释放锁。
   - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息（最后一行写明工具在哪里执行，按 `startServer()` 实际收到、记在 `Server.sandbox` 上的容器名写，不按命令行参数写：参数没传到后端时，这一行就对不上），等 Ctrl+C 或存储出错，然后关闭。
@@ -261,7 +261,9 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `skillsDir()` 是 `<数据目录>/workspace/skills`，后端读的就是它（容器模式下也是：服务器上它就是容器里的 `/workspace/skills`）。
   - `parseSkill(folder, head, complete)` 不碰文件：`frontmatterBytes()` 按字节找开头那段（BOM、第一行 `---`、下一个只有 `---` 的行；`complete` 为假时没读完的最后一行不算），严格按 UTF-8 解码、`text-file.ts` 的 `toLf()` 统一换行，用 `yaml` 的 `parse()`（`logLevel: "error"`，警告不打印）；`YAMLParseError` 的 `linePos` 换算成 SKILL.md 里的行号。`description` 和 `name` 用 `oneLine()` 合成一行、按码点截到 `MAX_DESCRIPTION`、`MAX_NAME`；名字的问题由 `nameWarnings()` 写成警告。结果是 `FolderResult`：加载上的（带警告）或没加载上的原因，原因是固定的几种加行号，不带文件内容。
   - `Skills`：整个后端一个，`startServer()` 建。`catalog()` 先 `lstat` 一下 `skills/`，是链接就抛错，再用 `readdir` 列出它（不存在时是空的，别的错误抛出），按 `byCodePoint()` 排序，跳过 `.` 开头的和文件，链接直接算没加载上；每个文件夹 `#folder()` 先 `lstat` 它的 SKILL.md，样子（`stampOf()`：修改时间、改属性的时间、大小、inode）和缓存里的一样就用缓存，否则 `readSkill()`：带 `O_NOFOLLOW` 打开（Linux 上有这个标志；Windows 上只靠前面的 `lstat`），`fstat` 确认是普通文件，只读前 `HEAD_BYTES`（64 KiB）交给 `parseSkill()`。不在了的文件夹从缓存和日志记录里去掉。`#report()` 在某个文件夹该记的那行（`logLine()`）第一次出现或者变了时交给日志，好了就忘掉，再坏再记。
-  - `skillsSection(catalog, root)` 拼出片段 `skills` 的全文：开头的说明（`lead()`），"现在有这些 skill："每本两行或者"现在还没有 skill。"，有没加载上的时最后一段。`root` 是模型看到的 skill 文件夹的路径，由 `extension.ts` 按执行环境给。
+  - `skillsSection(catalog, root)` 拼出片段 `skills` 的全文：开头的说明（`lead()`），"现在有这些 skill："每本两行或者"现在还没有 skill。"，有没加载上的时最后一段。`root` 是模型看到的 skill 文件夹的路径，由 `extension.ts` 按执行环境给。说明里直接写着两个内置 skill 的名字，不从 `builtin.ts` 引：那边要用这里的 `skillsDir()`，两边互相引用不好（测试核对两处一致）。
+- `builtin.ts`：内置的 skill。`BUILTIN_SKILLS` 是两个名字，`BUILTIN_DIR` 是仓库里放它们的 `builtin/`（按 `import.meta.url` 算，跑的就是源码，没有构建步骤）。`writeBuiltinSkills(dataDir, log)` 对每个先看 skill 文件夹本身是不是链接（是就不写，当出错处理），再 `rm`（`recursive`、`force`：Node 用 `lstat` 判断，是链接只删链接，文件夹里的链接也不跟随），再 `cp` 一份（没有 skill 文件夹时 `cp` 建好上层目录）；出错时记一行日志，接着写下一个。
+- `builtin/<名字>/SKILL.md`：两本手册的原文，中文。改它们就是改内置 skill，下次启动生效。
 
 **网页工具（server/web/）**
 
@@ -407,7 +409,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 执行环境的连接只有一条，由 `startServer()` 建；关闭后端时在 Harness 关闭之后断开，这时已经没有工具调用在用它。断开以后守护进程结束它起的所有命令再退出。
 - 系统提示片段只在内容真的变了时才变，不能放当前时间之类每次都变的内容：片段一变，pi-durable 就写一条 `pi.system`，厂商那边的缓存也跟着失效（每次压缩以后 pi-durable 也会重写一条完整的，这和片段无关）。`environment` 只随执行环境给的系统、工作文件夹、数据目录和时区变，`tga_md` 只随 TGA.md 的内容变，`skills` 只随 skill 的目录变（不放 SKILL.md 的修改时间之类）。每条消息的时间放在 `beforeRequest` 加的标记里，标记只用于那一次请求，不进存储。
 - 片段 `tga_md` 读不了文件时要抛错，不能返回 `undefined`：抛错时 pi-durable 沿用这个对话已经显示的内容；返回 `undefined` 会让每个对话都撤掉这个片段、各写一条 `pi.system`，一次暂时的读错误就会让模型看不到 TGA.md，还打乱缓存。片段 `skills` 读不了 skill 文件夹本身时同样抛错；某个 skill 读不了只算它没加载上，列在目录末尾。
-- skill 的目录是后端直接在本机读的，不经执行环境（是"后端不替模型打开文件"的例外，只读不写）：只列 `skills/` 这一层、读每个 SKILL.md 的前 64 KiB，不跟随链接（`skills/` 本身是链接时抛错，文件夹、SKILL.md 是链接的不加载，打开时带 `O_NOFOLLOW`）。容器模式下这个文件夹模型写得了，跟着链接走就可能读到数据目录里的密钥；以后在这里多读别的文件，也要守住这一条。
+- skill 文件夹是后端直接在本机碰的，不经执行环境，是"后端不替模型打开文件"的例外，只做两件事：读目录，只列 `skills/` 这一层、读每个 SKILL.md 的前 64 KiB；启动时写内置的两个，只删、只写这两个文件夹。两件都不跟随链接：`skills/` 本身是链接时抛错，文件夹、SKILL.md 是链接的不加载，打开时带 `O_NOFOLLOW`；删内置的时候是链接只删链接，`skills/` 本身是链接时不写。容器模式下这个文件夹模型写得了，跟着链接走就可能读到数据目录里的密钥，或者删到别处去；以后在这里多碰别的文件，也要守住这一条。
 - 容器模式下，后端读的 `<数据目录>/workspace/skills` 和容器里的 `/workspace/skills` 要是同一个文件夹：服务器上靠 `workspace/` 的绑定挂载（deploy/README.md 9.1 第 3 步）保证，测试里用一个链接模拟（`sandbox.test.ts`）。换部署方式时要守住，否则目录和容器里实际有的对不上。
 - TGA.md 的工具写入都经过 `edit_tga_md`：一个后端只建一个这个工具（在 `tgaExtension()` 里），它的调用排队，改完先过 `applyTgaMdEdits()` 的上限检查，再由 `writeAtomically()` 写入。以后新增改 TGA.md 的途径（比如后台整理）时，也要走这个队和这个检查，否则同时改会丢掉别人的修改，长度也不受控。
 - 笔记文件和笔记的全文索引只经 `Memory` 改：一个后端只建一个（`startServer()` 里），它的操作排一个队，每个操作先 `#refresh()` 跟上手工改动再写。以后新增改笔记的途径（比如后台整理）也走这个队，否则同时改会丢掉别人的修改，索引也会和文件对不上。
@@ -487,7 +489,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 只用虚构数据，不读开发者的 models.json、密钥和 `~/.tgagent`。
 - 夹具（`test/fixtures/`）：
   - `faux-models.ts`：pi-ai 的假模型 `fauxProvider`，可以预设回答，设定吐字速度和上下文窗口。
-  - `test-server.ts`：在本进程里启动后端，测试结束时关闭后端、删除目录。`startTestServer()` 用假模型，可以传网页工具的测试参数（`web`）和容器名（`sandbox`，给了就是容器模式），收集后端日志（`logs`）；`startFileServer()` 先在临时数据目录里写好 models.json，厂商用虚构的地址和密钥，不请求模型。
+  - `test-server.ts`：在本进程里启动后端，测试结束时关闭后端、删除目录。`startTestServer()` 用假模型，可以传网页工具的测试参数（`web`）、容器名（`sandbox`，给了就是容器模式）和启动前准备数据目录的函数（`prepare`），收集后端日志（`logs`）；`startFileServer()` 先在临时数据目录里写好 models.json，厂商用虚构的地址和密钥，不请求模型。
   - `sandbox.ts`：建一个 Podman 容器给容器模式的测试用（见下面"容器模式"）。
   - `fake-site.ts`：本机的假网站，按路径返回各种情况（文章、只有脚本的页面、解析出来没有根元素的几种正文、很长的标题、各种字符集、Markdown、JSON、Atom、图片、PDF、404、410、403、重定向、超大、gzip 和不支持的压缩格式、很慢、很长），记下收到的每个请求；`/jina/` 开头的路径充当假 Jina，可以设成失败或晚回应。`webOptions()` 给出访问它的测试参数：地址规则只放行 127.0.0.1，DNS 解析把 `site.test` 解析到 127.0.0.1、`evil.test` 解析到 10.0.0.1。
   - `fake-exa.ts`：本机的最小 MCP 服务（streamable HTTP，回应用 JSON），处理 initialize、通知、`tools/call` 和 DELETE，记下每个请求；可以设成返回会话过期、429、协议错误、工具报错、空结果，断开连接，或者不回应；initialize 可以晚回应，也可以回一次指定的 HTTP 状态；之后的 initialized 通知可以一直不回应。
@@ -596,7 +598,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 链接：文件夹是链接的那条，Windows 上用目录联接（不用管理员权限），各平台都跑；SKILL.md 是链接的那条要能建指向文件的链接，Windows 没开开发者模式时跳过（`it.runIf`）。读不了 SKILL.md 用 `chmod 000` 造，Windows 上和以 root 跑时做不到，跳过。
     - 缓存：`vi.mock` 换掉 `node:fs/promises` 的 `open`，照常打开、只多数一次，看没变时不再打开、改了以后打开；单独一个文件，不影响其他测试。
     - `system-prompt.test.ts` 经过后端：系统消息里有片段 `skills`，放进一个 skill 以后多一条 `pi.system`，只改正文不多；本机模式运行环境的例外。`subagent.test.ts`：子对话也有这个片段，运行环境那句以主对话的工作文件夹为界、放过 skill 文件夹。
-    - 容器模式（`sandbox.test.ts`）：测试的数据目录和容器的工作文件夹本来是两个临时目录，用一个链接把数据目录的 `workspace` 指到容器的工作文件夹，模拟服务器上的绑定挂载；目录里写的是 `/workspace/skills/…`，假模型用 read 读 SKILL.md、用 bash 跑它带的脚本。
+    - 容器模式（`sandbox.test.ts`）：测试的数据目录和容器的工作文件夹本来是两个临时目录，启动前（`startTestServer()` 的 `prepare`）用一个链接把数据目录的 `workspace` 指到容器的工作文件夹，模拟服务器上的绑定挂载；启动时写进的内置 skill 在容器里看得到，目录里写的是 `/workspace/skills/…`，假模型用 read 读 SKILL.md、用 bash 跑它带的脚本。
+    - 内置的 skill（`skills-builtin.test.ts`）：仓库里正好两个文件夹、两本手册本身能加载、片段的说明提到的名字一致；`writeBuiltinSkills()` 在临时数据目录上测新建、覆盖（多出来的文件删掉，别的 skill 不动）、被换成链接（Windows 上用目录联接）和文件；写不进用一个占着 skill 文件夹位置的文件造，经过后端测照常启动、照常回答。
   - 源码文本：`source-text.test.ts` 按字节检查 `src/` 和 `test/` 的 .ts 文件里没有 U+FEFF 字符本身。它在编辑器和 diff 里看不见，要写成转义；AI 工具的参数里写的转义，有时会被转成字符本身。
   - 改错检查：阶段收尾时，把这个阶段的产品代码一处一处故意改错，看测试能不能发现。改错写成精确替换放在临时脚本里，每处只跑相关的测试，跑完立即恢复原文；先在没改过的代码上跑一遍对照。在 Windows 上，脚本里的路径盘符要大写，小写时 vitest 认不出测试文件，一个测试也不跑，退出码照样是 1，看上去像是"发现了"。
 - 真实终端里的显示、中文输入法和按键，由开发者手动验证。

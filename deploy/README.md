@@ -185,17 +185,17 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
   - 后端因此多占约 230 MB 内存（部署时实测 226 MB）；记过很长的笔记以后，推理库多留一些内存，最多约 285 MB。
 - skill：在 `/home/tga/.tgagent/server/workspace/skills/` 里，每个文件夹一个，里面的 SKILL.md 开头写着名字和说明（[SPEC.md](../docs/SPEC.md) 3.18）。容器里看到的 `/workspace/skills/` 就是这个文件夹。
   - 有哪些：`sudo ls /home/tga/.tgagent/server/workspace/skills`。没加载上的，日志里有一行 `skill 文件夹 <文件夹> 没能加载：<原因>`（`sudo journalctl -u tga -o cat | grep 'skill 文件夹' | tail`）；TGA 的系统提示末尾也列着，可以直接让它修。
-  - 最省事的是让 TGA 装、写、改、删：你要求时它才做，做了会告诉你。
+  - 最省事的是让 TGA 装、写、改、删：你要求时它才做，做了会告诉你。怎么装、怎么写，它照两个内置的 skill（`tga-skill-installer`、`tga-skill-creator`）做。
+  - 内置的两个每次启动后端时按仓库里的版本重写（`src/server/skills/builtin/`），在服务器上改了、删了，下次启动都会换回去；要改就改仓库，再照第 3 节更新。
   - 自己放一个：文件要归 tga，容器里的 TGA 才改得了、删得掉（容器里的 root 就是服务器上的 tga）。文件夹和 SKILL.md 不能是符号链接，是链接的不加载。先在你的电脑上把文件夹传到服务器：
 
     ```powershell
     scp -r my-skill tga:
     ```
 
-    再在服务器上搬进去、改归属（第一条在还没有 skill 文件夹时建一个）：
+    再在服务器上搬进去、改归属：
 
     ```bash
-    sudo install -d -o tga -g tga -m 700 /home/tga/.tgagent/server/workspace/skills
     sudo cp -r ~/my-skill /home/tga/.tgagent/server/workspace/skills/
     sudo chown -R tga:tga /home/tga/.tgagent/server/workspace/skills/my-skill
     rm -r ~/my-skill

@@ -280,8 +280,8 @@ describe("后端和执行环境", () => {
 		for (const result of results.slice(0, 4)) expect(result.text).toContain(UNAVAILABLE);
 		expect(results[4]!.text).toContain(`全文没能保存：${UNAVAILABLE}`);
 		expect(await readFile(join(dataDir, "TGA.md"), "utf8")).toContain("测试用户");
-		// 没有退回到在本机执行：数据目录里没有建出工作文件夹。
-		expect(existsSync(join(dataDir, "workspace"))).toBe(false);
+		// 没有退回到在本机执行：数据目录里没有建出对话 1 的工作文件夹（workspace/ 里只有启动时写进的内置 skill）。
+		expect(existsSync(join(dataDir, "workspace", "1"))).toBe(false);
 	}, 30_000);
 
 	it("后端被强行结束后，正在执行的命令也被结束", async () => {

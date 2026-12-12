@@ -261,11 +261,14 @@ async function readSkill(folder: string, path: string, size: number): Promise<Fo
 	}
 }
 
-/** 片段 skills 开头的说明（规格 3.18）。root 是模型看到的 skill 文件夹的路径。 */
+/**
+ * 片段 skills 开头的说明（规格 3.18）。root 是模型看到的 skill 文件夹的路径。两个内置 skill 的名字直接写在这里
+ * （builtin.ts 的 BUILTIN_SKILLS，测试核对两处一致）：从那里引会和 builtin.ts 互相引用。
+ */
 function lead(root: string): string {
 	return [
 		`skill 是针对某类任务的操作手册。${root}/ 下每个文件夹是一个 skill，里面的 SKILL.md 开头写着名字和说明，下面是做法，有的还带脚本、参考资料和模板。任务和下面某个 skill 的说明对得上时，先用 read 读它的 SKILL.md，再照着做：手册里的相对路径从 SKILL.md 所在的文件夹算起，调用工具时写成绝对路径；脚本用 bash 运行，产出写到工作文件夹，不要写进 skill 的文件夹。`,
-		"只在用户要求时装、写、改、删 skill；用户没提时，不要自己建 skill，也不要提议建。装、写、改、删了 skill，都在回复里告诉用户。",
+		"只在用户要求时装、写、改、删 skill：装网上的，先读 tga-skill-installer；写新的、改或删已有的，先读 tga-skill-creator。用户没提时，不要自己建 skill，也不要提议建。装、写、改、删了 skill，都在回复里告诉用户。tga-skill-installer 和 tga-skill-creator 是内置的，每次启动都会换回原样，不要改它们。",
 	].join("\n");
 }
 
