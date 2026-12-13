@@ -1,6 +1,9 @@
 // 用真实的 pi-mcp 连接本地虚构服务，既看模型收到的内容，也看实际发到服务的调用。
-import { writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { copyFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type Conversation, createRegistry } from "@earendil-works/pi-durable";
@@ -8,11 +11,16 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { MCP_CONTENT_NOTICE } from "../src/server/extension.ts";
 import { readMcpConfig } from "../src/server/mcp/config.ts";
 import { McpServices } from "../src/server/mcp/services.ts";
+import { stdioTransport } from "../src/server/mcp/stdio.ts";
 import { fakeMcp } from "./fixtures/fake-mcp.ts";
 import { ask, entries, results, tempDataDir } from "./fixtures/memory-server.ts";
+import { createSandbox } from "./fixtures/sandbox.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 
 const SECRET = "FICTIONAL_B11_ONLY";
+const SCRIPT = fileURLToPath(new URL("./fixtures/stdio-mcp.mjs", import.meta.url));
+const SAMPLE_ARGS = ["空 格", "x=$HOME", "a&b", "", "--flag"];
+const run = promisify(execFile);
 const forecast = {
 	name: "forecast",
 	description: "Example forecast",
@@ -277,7 +285,7 @@ describe("HTTP MCP 配置和发现", () => {
 		await config({ slow: { type: "http", url: slow.url }, good: { type: "http", url: good.url } })(dir);
 		const registry = createRegistry();
 		const logs: string[] = [];
-		const mcp = new McpServices((line) => logs.push(line), 500);
+		const mcp = new McpServices((line) => logs.push(line), { timeoutMs: 500 });
 		onTestFinished(() => mcp.close());
 		await mcp.start(dir, registry);
 		expect(logs.join("\n")).toContain("超时");
@@ -290,4 +298,228 @@ describe("HTTP MCP 配置和发现", () => {
 		});
 		expect(good.calls()).toHaveLength(1);
 	});
+});
+
+/** 假服务按原样把参数带回来，凭据只带回检查结果。 */
+function readLookup(text: string) {
+	expect(text.startsWith(MCP_CONTENT_NOTICE)).toBe(true);
+	return JSON.parse(text.slice(MCP_CONTENT_NOTICE.length));
+}
+
+/** 系统里已经找不到这个测试进程，后端关闭后就应满足。 */
+function expectExited(pid: number): void {
+	expect(pid).toBeGreaterThan(0);
+	expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+}
+
+describe("stdio MCP 服务", () => {
+	it("拒绝混用两种连接、无效参数和环境变量，问题不带配置值", async () => {
+		const dir = await tempDataDir();
+		for (const bad of [
+			{ command: "node", type: "http", url: "https://example.com" },
+			{ command: "node", headers: { example: SECRET } },
+			{ command: "node", args: SECRET },
+			{ command: "node", args: [`${SECRET}\0`] },
+			{ command: "node", env: { "bad=name": SECRET } },
+			{ command: "node", env: { test: `${SECRET}\0` } },
+			{ command: "node", enabledTool: [SECRET] },
+			{ command: " " },
+			{ type: "stdio", url: "https://example.com" },
+		]) {
+			await config({ bad })(dir);
+			const checked = await readMcpConfig(dir);
+			expect(checked.ok).toBe(false);
+			expect(JSON.stringify(checked)).not.toContain(SECRET);
+		}
+	});
+
+	it("两个本机进程各自收到参数和凭据，拒绝越权调用，退出一个时只撤下它的工具", async () => {
+		vi.stubEnv("TGA_PARENT_ONLY", "host-only");
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const http = await fakeMcp(() => ({ result: { tools: [forecast] } }));
+		const { server, faux, logs } = await startTestServer({
+			prepare: config({
+				a: {
+					command: process.execPath,
+					args: [SCRIPT, "normal", ...SAMPLE_ARGS],
+					env: { TGA_EXAMPLE_A: SECRET },
+					enabledTools: ["lookup"],
+				},
+				b: {
+					type: "stdio",
+					command: "node",
+					args: [SCRIPT, "normal"],
+					env: { TGA_EXAMPLE_B: "sample\nvalue = 乙" },
+				},
+				weather: { type: "http", url: http.url },
+				broken: { command: "tga-no-such-mcp-program", args: [SECRET] },
+			}),
+		});
+		const tools = await offered(server.root, 5);
+		expect(tools.map((t) => t.name)).toEqual([
+			"mcp__a__lookup",
+			"mcp__b__lookup",
+			"mcp__b__wait",
+			"mcp__b__quit",
+			"mcp__weather__forecast",
+		]);
+		await vi.waitFor(() => expect(logs.join("\n")).toMatch(/MCP broken：.*检查本机启动命令/));
+		const messages: string[] = [];
+		faux.setResponses([
+			call("mcp__a__quit"),
+			call("mcp__a__lookup", { query: "示例" }),
+			call("mcp__b__lookup"),
+			(context) => {
+				messages.push(JSON.stringify(context.messages));
+				return call("mcp__b__quit");
+			},
+			fauxAssistantMessage("完成"),
+		]);
+		await ask(server.root, "查询");
+		const found = await results(server.root);
+		expect(found.map((r) => r.isError)).toEqual([true, false, false, true]);
+		const a = readLookup(found[1]!.text);
+		const b = readLookup(found[2]!.text);
+		expect(a).toMatchObject({
+			credential: "A",
+			args: SAMPLE_ARGS,
+			parentLeaked: false,
+			calls: ["lookup"],
+			query: "示例",
+		});
+		expect(b).toMatchObject({ credential: "B", args: [], parentLeaked: false });
+		expect(a.pid).not.toBe(b.pid);
+		const remaining = await offered(server.root, 2);
+		expect(remaining.map((t) => t.name)).toEqual(["mcp__a__lookup", "mcp__weather__forecast"]);
+		expectExited(b.pid);
+		const history = await entries(server.root);
+		await server.close();
+		expectExited(a.pid);
+		const visible = JSON.stringify([logs, messages, history]);
+		expect(visible).not.toContain(SECRET);
+		expect(visible).not.toContain("sample");
+		expect(visible).not.toContain("虚构诊断");
+	}, 15_000);
+
+	it("中止只发给对应请求，服务继续可用，关闭时结束未完成的调用", async () => {
+		const dir = await tempDataDir();
+		await config({ test: { command: process.execPath, args: [SCRIPT, "normal"] } })(dir);
+		const registry = createRegistry();
+		const mcp = new McpServices(() => {});
+		onTestFinished(() => mcp.close());
+		await mcp.start(dir, registry);
+		const [lookup, wait] = registry.snapshot().tools();
+		const controller = new AbortController();
+		const response = wait!.tool.execute(
+			{},
+			undefined as never,
+			withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
+		);
+		const first = await lookup!.tool.execute({}, undefined as never, BACKGROUND_CONTEXT);
+		expect(JSON.stringify(first.output)).toContain("wait");
+		controller.abort();
+		await expect(response).rejects.toThrow("已中止");
+		const next = await lookup!.tool.execute({}, undefined as never, BACKGROUND_CONTEXT);
+		expect(next.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining('"cancelled": 1') });
+		const pending = wait!.tool.execute({}, undefined as never, BACKGROUND_CONTEXT);
+		const rejected = expect(pending).rejects.toThrow("连接已关闭");
+		await mcp.close();
+		await rejected;
+	});
+
+	it("尚未握手的服务忽略输入关闭和终止信号，关后端仍等进程退出", async () => {
+		const { server, dataDir, logs } = await startTestServer({
+			prepare: (dir) =>
+				config({
+					silent: {
+						command: process.execPath,
+						args: [SCRIPT, "silent", join(dir, "pid")],
+						env: { TGA_EXAMPLE_A: SECRET },
+					},
+				})(dir),
+		});
+		const pid = await vi.waitFor(async () => Number(await readFile(join(dataDir, "pid"), "utf8")), { timeout: 5000 });
+		await server.close();
+		expectExited(pid);
+		expect(logs.join("\n")).not.toContain(SECRET);
+	}, 15_000);
+
+	it("握手超时和关闭相遇时，清理未完成的进程仍由后端等到退出", async () => {
+		const dir = await tempDataDir();
+		const pidFile = join(dir, "pid");
+		await config({ silent: { command: process.execPath, args: [SCRIPT, "silent", pidFile] } })(dir);
+		const registry = createRegistry();
+		const logs: string[] = [];
+		const mcp = new McpServices((line) => logs.push(line), { timeoutMs: 1500 });
+		onTestFinished(() => mcp.close());
+		const starting = mcp.start(dir, registry);
+		await vi.waitFor(() => expect(logs.join("\n")).toContain("超时"), { timeout: 6000 });
+		const pid = Number(await readFile(pidFile, "utf8"));
+		await mcp.close();
+		expectExited(pid);
+		await starting;
+		expect(registry.snapshot().tools()).toHaveLength(0);
+	}, 15_000);
+
+	it.runIf(process.platform === "linux")(
+		"程序只在指定容器里运行，关闭时清掉不肯退出的服务和子进程，容器不可用时不在宿主机启动",
+		async () => {
+			const box = await createSandbox();
+			onTestFinished(() => box.remove());
+			await copyFile(SCRIPT, join(box.workspace, "example.mjs"));
+			const local = {
+				command: "/usr/bin/node",
+				args: ["/workspace/example.mjs", "stubborn", ...SAMPLE_ARGS],
+				env: { TGA_EXAMPLE_A: SECRET, PATH: "/example/only" },
+				enabledTools: ["lookup"],
+			};
+			const transport = await stdioTransport(local, box.name);
+			expect(transport.options.command).toBe("podman");
+			expect(JSON.stringify(transport.options)).not.toContain(SECRET);
+			expect(JSON.stringify(transport.options)).not.toContain("/example/only");
+			const { server, faux, logs } = await startTestServer({ sandbox: box.name, prepare: config({ local }) });
+			await offered(server.root, 1);
+			faux.setResponses([call("mcp__local__lookup"), fauxAssistantMessage("完成")]);
+			await ask(server.root, "查询");
+			const [result] = await results(server.root);
+			const info = readLookup(result!.text);
+			expect(info).toMatchObject({ container: true, credential: "A", args: SAMPLE_ARGS, parentLeaked: false });
+			expect(info.pid).toBeGreaterThan(1);
+			expect(info.child).toBeGreaterThan(1);
+			expect(JSON.stringify([logs, await entries(server.root)])).not.toContain(SECRET);
+			const check = 'test -z "$TGA_EXAMPLE_A" && test -d /proc/$1 && test -d /proc/$2';
+			await run("podman", ["exec", box.name, "sh", "-c", check, "sh", String(info.pid), String(info.child)]);
+			await server.close();
+			await vi.waitFor(
+				async () => {
+					await run("podman", [
+						"exec",
+						box.name,
+						"sh",
+						"-c",
+						"test ! -d /proc/$1 && test ! -d /proc/$2",
+						"sh",
+						String(info.pid),
+						String(info.child),
+					]);
+				},
+				{ timeout: 4000 },
+			);
+			await box.stop();
+			const failed = await startTestServer({
+				sandbox: box.name,
+				prepare: (dir) =>
+					config({ unavailable: { command: process.execPath, args: [SCRIPT, "silent", join(dir, "pid")] } })(dir),
+			});
+			await vi.waitFor(() => expect(failed.logs.join("\n")).toMatch(/MCP unavailable：.*检查容器状态/), {
+				timeout: 5000,
+			});
+			await offered(failed.server.root, 0);
+			await failed.server.close();
+			await expect(readFile(join(failed.dataDir, "pid"))).rejects.toMatchObject({ code: "ENOENT" });
+		},
+		30_000,
+	);
 });

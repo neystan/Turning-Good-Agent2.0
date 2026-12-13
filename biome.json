@@ -24,6 +24,6 @@
 		"lineWidth": 120
 	},
 	"files": {
-		"includes": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts", "!!pi"]
+		"includes": ["src/**/*.ts", "src/**/*.mjs", "test/**/*.ts", "test/**/*.mjs", "vitest.config.ts", "!!pi"]
 	}
 }

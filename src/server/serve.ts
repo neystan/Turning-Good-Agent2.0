@@ -29,7 +29,7 @@ export type ServerOptions = {
 	/** 监听的端口；传 0 时由系统分配。 */
 	port: number;
 	/**
-	 * 容器模式：读、写、编辑、bash 在这个名字的 Podman 容器里执行（tga serve --sandbox）。
+	 * 容器模式：读、写、编辑、bash 和 stdio MCP 服务在这个名字的 Podman 容器里执行（tga serve --sandbox）。
 	 * 不传就是本机模式：在本机、以运行后端的账户执行，不隔离。
 	 */
 	sandbox?: string;
@@ -87,7 +87,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 	const releaseLock = acquireLock(dataDir);
 	const failed = Promise.withResolvers<unknown>();
 	const exa = new ExaConnection(options.web?.exa);
-	const mcp = new McpServices(log);
+	const mcp = new McpServices(log, { sandbox: options.sandbox });
 	const execution = openExecution({ dataDir, sandbox: options.sandbox, log });
 	let memory: Memory | undefined;
 	let harness: Harness | undefined;

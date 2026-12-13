@@ -210,6 +210,7 @@ describe("tga serve", () => {
 		expect(help.output.stdout).toContain("用法：tga serve");
 		expect(help.output.stdout).toContain("--data <目录>");
 		expect(help.output.stdout).toContain("--sandbox <容器名>");
+		expect(help.output.stdout).toContain("stdio MCP 服务");
 	}, 30_000);
 
 	it("启动信息写明工具在哪里执行：不带 --sandbox 是本机、不隔离", async () => {

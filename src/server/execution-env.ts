@@ -46,6 +46,11 @@ const SANDBOX_DAEMON = "/opt/pi-env/pi-env";
 /** 容器里放各个对话工作文件夹的目录：创建容器时挂进去的。skill 在它下面的 skills/（片段 skills 用）。 */
 export const SANDBOX_WORKSPACE = "/workspace";
 
+/** 在已有的 agent 容器内启动程序。pi-env 和 stdio MCP 都需要原样转发标准输入输出，不能分配终端。 */
+export function sandboxExec(sandbox: string, ...command: string[]): [string, ...string[]] {
+	return ["podman", "exec", "--interactive", sandbox, ...command];
+}
+
 /**
  * agent-browser 认的会话名变量（B-4）。执行命令时带上这个对话的会话名，同一个对话的命令用同一个浏览器，
  * 不同对话的互不干扰。由执行环境加，不靠模型每次写 --session：每条 bash 是新的 shell，模型设的变量留不到下一条。
@@ -245,7 +250,7 @@ export function openExecution(options: ExecutionOptions): Execution {
 	}
 	// podman exec 不把后端的环境变量带进容器；--interactive 让标准输入通到容器里，pi-env 的协议就走在标准输入输出上。
 	const connection = new EnvConnection({
-		command: ["podman", "exec", "--interactive", sandbox, SANDBOX_DAEMON],
+		command: sandboxExec(sandbox, SANDBOX_DAEMON),
 		onLog,
 	});
 	return {

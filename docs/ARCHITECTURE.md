@@ -21,7 +21,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
       │  装着 pi 的 CodingTools（读、写、编辑、bash）
       │  和 server/extension（系统提示片段、时间标记、改装写编辑 bash、外部内容提示）
       │  extension 里的网页工具 server/web：web_search → Exa 公开 MCP；web_fetch → 网站、Jina Reader
-      │  独立扩展 tga-mcp 里的工具 server/mcp → mcp.json 配置的 HTTP 服务
+      │  独立扩展 tga-mcp 里的工具 server/mcp → mcp.json 配置的 HTTP 服务和本机或容器内的 stdio 服务
       │  extension 里的 TGA.md：server/tga-md ⇄ <数据目录>/TGA.md（每次请求前读，edit_tga_md 改）
       │  extension 里的笔记：server/memory ⇄ <数据目录>/memory/（笔记文件、全文索引和笔记的向量 index.db、附上记录）、<数据目录>/models/（向量模型）
       │     note 和 recall 用；发请求前的钩子给用户消息附上笔记
@@ -54,7 +54,7 @@ src/
 ├─ protocol/messages.ts
 ├─ shared/   atomic-write.ts  time-parts.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  config-json.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
-│            mcp/config.ts  mcp/connect.ts  mcp/services.ts  mcp/tools.ts
+│            mcp/config.ts  mcp/connect.ts  mcp/services.ts  mcp/stdio.ts  mcp/sandbox-stdio.mjs  mcp/tools.ts
 │            gateway.ts  handlers.ts  conversations.ts  tasks.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts  relay.ts
 │            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts  memory/scoring.ts
 │            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
@@ -88,7 +88,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `startServer()` 按顺序启动后端，返回端口、Harness、`Memory`（测试用它等后台的向量工作）、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。数据目录用 0o700 建；拿到单实例锁以后先清理 models.json 和 TGA.md 残留的临时文件（`removeLeftoverTemps()`）。网关开始监听以后才在后台启动 `McpServices.start()` 发现工具，随即调 `harness.resume()`，然后用 `memory.startBackfill()` 在后台补对话的索引（读条目用 `harness.commit()` 的只读提交，不等它补完），给了 `embedder` 时再用 `memory.startVectors()` 在后台准备向量器（`tga serve` 给 `prepareEmbedder()`；测试给假的，或者不给，不给就不用向量）；启动失败时按 `closer()` 的顺序释放已经拿到的网关、Harness、Exa 和 MCP 服务的连接、执行环境、全文索引和锁。
   - 模型配置：读 models.json 启动时用 `fileModelConfig()`；测试直接传入假模型时用 `fixedModelConfig()`，不读也不写文件。建好的配置交给 Harness（取当前的 Models）和网关（请求处理）。
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
-  - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。`ServerOptions.sandbox` 是容器名，给了就是容器模式。
+  - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。执行环境和 `McpServices` 使用同一个 `ServerOptions.sandbox`。指定容器名就进入容器模式。
   - 用 `Memory.open()` 打开笔记和全文索引（`server/memory/memory.ts`），交给 `openHarness()`。启动失败时也关掉全文索引。
   - 打开 Harness 之前用 `writeBuiltinSkills()`（`server/skills/builtin.ts`）写进内置的 skill，它不抛错；再建一个 `Skills`（`server/skills/catalog.ts`，这时不读文件夹），交给 `openHarness()`。
   - `ServerOptions.clock` 是只给测试用的 Harness 时钟（`now` 和 `setTimer`），原样交给 `openHarness()`。`tga serve` 不传。网关也拿它的 `now`（没给时是 `Date.now`），用于 `tasks` 回应和计算记忆整理首次唤醒的时间。
@@ -118,7 +118,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
   - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
 - `execution-env.ts`：工具的执行环境。
-  - `openExecution({ dataDir, sandbox, log })` 建后端的执行环境 `Execution`，`startServer()` 调用一次。两种模式只在这里有分别：
+  - `openExecution({ dataDir, sandbox, log })` 建后端的执行环境 `Execution`，`startServer()` 调用一次。`sandboxExec()` 给 pi-env 和 stdio MCP 生成相同的 `podman exec --interactive` 命令前缀。
 
     | | 本机模式（不给 `sandbox`） | 容器模式（`sandbox` 是容器名） |
     |---|---|---|
@@ -286,9 +286,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 **配置的 MCP 工具（server/mcp/）**
 
-- `config.ts` 的 `readMcpConfig()` 读取可选的 mcp.json，用 pi-schema 校验整份配置，再检查服务名、HTTP 地址和请求头。配置有误时不启动任何服务。
+- `config.ts` 的 `readMcpConfig()` 读取可选的 mcp.json，用 pi-schema 校验整份配置，再检查服务名、HTTP 地址、请求头以及 stdio 的命令、参数和环境变量。配置有误时不启动任何服务。
 - `connect.ts` 的 `connectWithin()` 为各 MCP 连接和内置 Exa 搜索共用。超时覆盖初始化请求和紧接着的通知。
-- `services.ts` 的 `McpServices` 由整个后端共用。每个服务独立建立 `McpClient` 和 `StreamableHttpTransport`，禁止跳转。握手、跨页的 `listTools()`、单次调用及底层 HTTP 请求分别限时。每个服务发现完成后，按配置顺序合并已就绪的工具，检查名称冲突，再用注册表的 `install()` 整体替换 `tga-mcp`。关闭时中断连接，不再接收晚到的清单。
+- `stdio.ts` 的 `stdioTransport()` 复用 pi-mcp 的 `StdioTransport`，关闭环境变量继承并单独接收标准错误。本机只带基础环境和该服务的 `env`。容器模式下，宿主机只启动 podman，保留它需要的 `XDG_RUNTIME_DIR`。`SandboxTransport.start()` 先往容器的标准输入写一行启动消息，再由 pi-mcp 发起握手。服务的命令、参数和环境变量都不拼进 podman 的命令行。
+- `sandbox-stdio.mjs` 由后端读取，用容器镜像自带的 Node 在容器内执行，不需要额外挂载。它读走第一行，在新进程组里启动服务，后续输入按字节转发，标准输出和标准错误各走自己的管道。只结束宿主机上的 podman 会留下忽略输入关闭的服务，所以容器内也要清理。标准输入关闭后等 200 毫秒发 SIGTERM，到 400 毫秒仍未退出就发 SIGKILL。进程自行退出时也清理同组的子进程。
+- `services.ts` 的 `McpServices` 由整个后端共用。每个服务独立建立一个 `McpClient`。HTTP 用禁止跳转的 `StreamableHttpTransport`，stdio 由 `stdio.ts` 建立连接。握手、跨页的 `listTools()`、单次调用及底层 HTTP 请求分别限时。每个服务发现完成后，按配置顺序合并已就绪的工具，检查名称冲突，再用注册表的 `install()` 整体替换 `tga-mcp`。连接关闭时撤下该服务的工具。关后端时不再接收晚到的清单。`ServiceClient.close()` 让握手失败、超时和关停共用同一个清理过程，均等进程退出。
 - `tools.ts` 的 `mcpTools()` 按原名和 `enabledTools` 筛选工具。模型名称需要转换时附上服务和工具原名的摘要。每个工具保留自己的客户端和原名，调用时不拆模型名称。由 pi-durable 校验参数，同轮按顺序执行，沿用默认的不可重放策略。`callTool()` 接收中止信号，`toLlmContent()` 转换结果，另存一行 `details.mcpPreview` 供 CLI 显示。`mcpFailure()` 仅返回错误类别、HTTP 状态或协议错误码。
 
 **网页工具（server/web/）**
@@ -427,11 +429,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 每个请求恰好回一条 `result`，处理函数里的异常都转成错误码。
 - 列出对话只读不写：在一次 `harness.commit()` 里只读数据，不写任何东西，提交照常成功。
 - 日志和错误信息不带令牌、密钥和对话内容。配置文件的报错只说位置和原因，不带值；JSON 语法错误只给行号和列号。
-- 模型密钥通过 `addProvider` 请求写入 models.json。CLI 不把它放进状态、提示和输入框的历史，后端不把它写进日志、回应和报错。MCP 的鉴权头只从 mcp.json 交给相应服务的传输层，工具定义里不带配置。
+- 模型密钥通过 `addProvider` 请求写入 models.json。CLI 不把它放进状态、提示和输入框的历史，后端不把它写进日志、回应和报错。MCP 的鉴权头或环境变量只交给相应服务，工具定义里不带配置，错误说明不转发程序的标准错误。
 - 模型配置只在 `model-config.ts` 里换。重新读取和添加厂商排队进行，不能交错：添加要先读出文件再写回，中间插进别的读写会丢掉别人的改动，或者换上旧的那份。添加写好后直接换上写之前检查过的那份，不再重新读文件。
 - Harness 拿到的是取当前配置的函数，不要改成传一份固定的 `Models`：换了配置要对之后的请求马上生效。
 - 有副作用的工具（写文件、执行命令、改 TGA.md、改笔记、建和取消定时任务、调用配置的 MCP 工具，以及以后发消息之类的工具）要在定义里声明 `executionMode: "sequential"`；只读的工具保持默认（`recall` 显式写了 `parallel`）。这样同一次回答里有先后关系的调用按模型给出的顺序执行，只有读的一轮才同时执行。网页工具保持默认：web_search 只读；web_fetch 虽然写全文文件，但文件名每次调用都不同，模型事先也不知道，不存在先后问题。
-- 执行环境只由 `Execution.env()` 建，命令只经 `WorkspaceEnv.exec()` 执行：守护进程带着后端的全部环境变量，工具起的进程拿到的必须是过滤后的副本。
+- 对话的执行环境只由 `Execution.env()` 建，模型给出的 bash 命令只经 `WorkspaceEnv.exec()` 执行。本机守护进程带着后端的全部环境变量，命令拿到过滤后的副本。stdio MCP 程序由开发者指定，按服务启动，执行位置跟随同一个 `--sandbox`。
 - `Execution.env()` 不能做读写、不能抛错：pi-durable 每次调用工具、每次准备请求前都调用它，它一抛错这次调用就出错，连用不到执行环境的 web_search 和 `edit_tga_md` 也一样。连不上守护进程，是之后某一次操作自己的出错。
 - 后端自己不替模型打开文件、不起命令：四个工具和 web_fetch 存全文都经执行环境，交给守护进程。以后新增要碰模型的文件的工具也这样做，换成容器以后它们才一起被隔离。
 - 执行环境的连接只有一条，由 `startServer()` 建；关闭后端时在 Harness 关闭之后断开，这时已经没有工具调用在用它。断开以后守护进程结束它起的所有命令再退出。
@@ -474,7 +476,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 | `@earendil-works/chord` | 1.5.0 | `BACKGROUND_CONTEXT`、`applyImmutable` |
 | `@earendil-works/pi-schema` | 1.5.0 | 协议消息的定义和校验 |
 | `@earendil-works/pi-tui` | 1.5.0 | CLI 界面 |
-| `@earendil-works/pi-mcp` | 1.5.0 | MCP 客户端，连接开发者配置的 HTTP 服务和内置 web_search 使用的 Exa |
+| `@earendil-works/pi-mcp` | 1.5.0 | MCP 客户端，连接开发者配置的 HTTP、stdio 服务和内置 web_search 使用的 Exa |
 | `@earendil-works/pi-env` | 1.5.0 | 执行环境：各平台的守护进程（Rust 写的可执行文件，随包带着）和连它的 `RemoteExecutionEnv`、`Connection` |
 | `@mozilla/readability` | 0.6.0 | 找出网页的正文 |
 | `linkedom` | 0.18.15 | 解析 HTML，给 Readability 用 |
@@ -493,7 +495,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 开发用：`typescript` 7.0.2、`vitest` 4.1.12、`@biomejs/biome` 2.3.5、`@types/node` 24.19.4、`@types/ws` 8.18.2、`@types/turndown` 5.0.6。所有依赖都写精确版本，`.npmrc` 设了 `save-exact=true`。
 - `package.json` 的 `overrides`：
   - `"ws": "$ws"`，让整棵依赖树统一用 ws 8.23.1（见 DECISIONS 2026-12-05）；
-  - `"cross-spawn": "7.1.2"`：pi-mcp 1.5.0 固定依赖的 7.0.6 有三个只影响 Windows 的漏洞，7.1.2 都已修复。TGA 现在只用 pi-mcp 的 HTTP 连接，用不到 cross-spawn；接本机的 MCP 服务时才会用到（见 DECISIONS 2026-12-08）。
+  - `"cross-spawn": "7.1.2"`：pi-mcp 1.5.0 固定依赖的 7.0.6 有三个只影响 Windows 的漏洞，7.1.2 都已修复。pi-mcp 的 `StdioTransport` 通过 cross-spawn 启动本机服务或 podman（见 DECISIONS 2026-12-08）。
 - 笔记的全文索引用 Node 自带的 `node:sqlite`，不另加依赖：Node 24 带的 SQLite（本机 Windows 的 Node 24.13 是 3.50.4，WSL2 的 Node 24.23 是 3.54.1）都编译了 FTS5。英文切词用 Node 的 ICU（`Intl.Segmenter`），ICU 的版本记在索引里，变了就重建（B-5 第 1 步核实过两边切出来一样）。
 - 用 Node 24 直接运行 `.ts` 源码（擦除类型后执行），没有构建步骤。tsc 只做类型检查，打开了 `erasableSyntaxOnly`，导入时写 `.ts` 后缀。
 - Windows 上 bash 工具要用 Git Bash（Git for Windows）：pi-env 的守护进程照 pi-durable 的办法找（pi-env 的 README），先找 `Program Files\Git\bin\bash.exe`，再找 PATH 里的 bash。测试里的工具调用也用它。Git 不在 Program Files 时，装了 WSL 的电脑上 PATH 里先找到的可能是 `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`（WSL 的应用执行别名），命令就跑进了 WSL：`tools.test.ts` 里两个环境变量的用例会失败。在 Windows 设置的"应用执行别名"里关掉它。Linux 上用 `/bin/bash`。
@@ -502,7 +504,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 本机用 WSL2 的 Ubuntu 24.04（和服务器同一个版本）排查 Linux 上才出现的问题：把工作区同步进去再跑，不在 `/mnt` 下直接跑；装依赖时也设 `ONNXRUNTIME_NODE_INSTALL=skip`。容器模式的测试要先装好 Podman（`apt install podman slirp4netns uidmap`），并以跑测试的账户构建一次镜像：`podman build -t tga-sandbox deploy/sandbox`；改了 Containerfile 要重新构建。
 - 脚本：
   - `npm run check`：tsc；
-  - `npm run lint`：biome check；
+  - `npm run lint` 用 Biome 检查源码和测试中的 `.ts`、`.mjs` 以及 `vitest.config.ts`。
   - `npm test`：vitest run。
 
   三者只检查 `src/`、`test/` 和 `vitest.config.ts`。
@@ -520,7 +522,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `test-server.ts`：在本进程里启动后端，测试结束时关闭后端、删除目录。`startTestServer()` 用假模型，可以传网页工具的测试参数（`web`）、容器名（`sandbox`，给了就是容器模式）和启动前准备数据目录的函数（`prepare`），收集后端日志（`logs`）；`startFileServer()` 先在临时数据目录里写好 models.json，厂商用虚构的地址和密钥，不请求模型。
   - `sandbox.ts`：建一个 Podman 容器给容器模式的测试用（见下面"容器模式"）。
   - `fake-site.ts`：本机的假网站，按路径返回各种情况（文章、只有脚本的页面、解析出来没有根元素的几种正文、很长的标题、各种字符集、Markdown、JSON、Atom、图片、PDF、404、410、403、重定向、超大、gzip 和不支持的压缩格式、很慢、很长），记下收到的每个请求；`/jina/` 开头的路径充当假 Jina，可以设成失败或晚回应。`webOptions()` 给出访问它的测试参数：地址规则只放行 127.0.0.1，DNS 解析把 `site.test` 解析到 127.0.0.1、`evil.test` 解析到 10.0.0.1。
-  - `fake-mcp.ts` 用回环地址上的 Streamable HTTP 服务记录请求头、分页、实际调用和中止。`mcp.test.ts` 用它配合假模型验证白名单、工具调用、结果、异常和关闭。CLI 预览在 `render.test.ts` 里测。
+  - `fake-mcp.ts` 用回环地址上的 Streamable HTTP 服务记录请求头、分页、实际调用和中止。`mcp.test.ts` 用它配合假模型验证白名单、工具调用、结果、异常和关闭。`stdio-mcp.mjs` 是本机和测试容器共用的假服务，能模拟无回应、意外退出和不响应终止信号。CLI 预览在 `render.test.ts` 里测。
   - `fake-exa.ts`：本机的最小 MCP 服务（streamable HTTP，回应用 JSON），处理 initialize、通知、`tools/call` 和 DELETE，记下每个请求；可以设成返回会话过期、429、协议错误、工具报错、空结果，断开连接，或者不回应；initialize 可以晚回应，也可以回一次指定的 HTTP 状态；之后的 initialized 通知可以一直不回应。
   - `test-client.ts`：协议测试用的 WebSocket 客户端，按请求编号配对回应，用 `applyImmutable` 维护本地视图。
   - `child-server.ts`、`start-server.ts`：在子进程里启动后端，给需要强行结束进程的用例（单实例、崩溃重启、强行结束时正在执行的命令）用。可以预设假模型的回答，也可以让它先用 bash 执行一条命令。

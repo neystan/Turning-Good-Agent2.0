@@ -9,7 +9,7 @@ const SERVE_HELP = `用法：tga serve [选项]
 选项：
   --data <目录>       数据目录，默认 ~/.tgagent/server
   --port <端口>       监听的端口，默认 ${DEFAULT_PORT}（只监听 127.0.0.1）
-  --sandbox <容器名>  读、写、编辑、bash 在这个 Podman 容器里执行（只支持 Linux）；
+  --sandbox <容器名>  读、写、编辑、bash 和 stdio MCP 服务在这个 Podman 容器里执行（只支持 Linux）
                       不带时在本机执行，不隔离
   -h, --help          显示这段帮助
 `;
