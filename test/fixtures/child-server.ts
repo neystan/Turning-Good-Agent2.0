@@ -12,6 +12,8 @@ export type ChildServerOptions = {
 	bash?: string;
 	/** bash 那一次设 run_in_background（B-7 的后台命令，只在 Linux 上有）。 */
 	bashBackground?: boolean;
+	/** 在测试进程被强行结束之前，让假模型调用一次指定的 MCP 工具。 */
+	mcpTool?: string;
 	/** 依次预设给假模型的回答。 */
 	answers?: string[];
 	/** 假模型的吐字速度（每秒多少 token）；不设时一次吐完。 */

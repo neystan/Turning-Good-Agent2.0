@@ -526,10 +526,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `test-server.ts`：在本进程里启动后端，测试结束时关闭后端、删除目录。`startTestServer()` 用假模型，可以传网页工具的测试参数（`web`）、容器名（`sandbox`，给了就是容器模式）和启动前准备数据目录的函数（`prepare`），收集后端日志（`logs`）；`startFileServer()` 先在临时数据目录里写好 models.json，厂商用虚构的地址和密钥，不请求模型。
   - `sandbox.ts`：建一个 Podman 容器给容器模式的测试用（见下面"容器模式"）。
   - `fake-site.ts`：本机的假网站，按路径返回各种情况（文章、只有脚本的页面、解析出来没有根元素的几种正文、很长的标题、各种字符集、Markdown、JSON、Atom、图片、PDF、404、410、403、重定向、超大、gzip 和不支持的压缩格式、很慢、很长），记下收到的每个请求；`/jina/` 开头的路径充当假 Jina，可以设成失败或晚回应。`webOptions()` 给出访问它的测试参数：地址规则只放行 127.0.0.1，DNS 解析把 `site.test` 解析到 127.0.0.1、`evil.test` 解析到 10.0.0.1。
-  - `fake-mcp.ts` 用回环地址上的 Streamable HTTP 服务记录请求头、分页、实际调用和中止。`mcp.test.ts` 用它配合假模型验证白名单、工具调用、结果、异常和关闭。`stdio-mcp.mjs` 是本机和测试容器共用的假服务，能模拟无回应、意外退出和不响应终止信号。`mcp.test.ts` 还会暂停工具调用、模型回答和清单发现，核对重载的顺序、实际调用次数与连接释放。`render.test.ts` 测 CLI 预览，`mcp-panel.test.ts` 和 `app.test.ts` 测重载面板和按键。
+  - `fake-mcp.ts` 用回环地址上的 Streamable HTTP 服务记录请求头、分页、实际调用和中止，也提供经网关重载的 `reload()`。`mcp.test.ts` 用它配合假模型验证白名单、工具调用、结果、异常和关闭。`stdio-mcp.mjs` 是本机和测试容器共用的假服务，能模拟无回应、意外退出和不响应终止信号。`mcp.test.ts` 还会暂停工具调用、模型回答和清单发现，核对重载的顺序、实际调用次数与连接释放。`render.test.ts` 测 CLI 预览，`mcp-panel.test.ts` 和 `app.test.ts` 测重载面板和按键。
+  - `mcp-lifecycle.test.ts` 用同一个子对话和同一个周期任务核对权限变动，检查换凭据、进程退出后重连和关停时的连接释放。另在子进程里发起工具调用，服务收到以后强行结束后端，从原数据目录重启，核对服务收到的次数和模型看到的中断结果。
   - `fake-exa.ts`：本机的最小 MCP 服务（streamable HTTP，回应用 JSON），处理 initialize、通知、`tools/call` 和 DELETE，记下每个请求；可以设成返回会话过期、429、协议错误、工具报错、空结果，断开连接，或者不回应；initialize 可以晚回应，也可以回一次指定的 HTTP 状态；之后的 initialized 通知可以一直不回应。
   - `test-client.ts`：协议测试用的 WebSocket 客户端，按请求编号配对回应，用 `applyImmutable` 维护本地视图。
-  - `child-server.ts`、`start-server.ts`：在子进程里启动后端，给需要强行结束进程的用例（单实例、崩溃重启、强行结束时正在执行的命令）用。可以预设假模型的回答，也可以让它先用 bash 执行一条命令。
+  - `child-server.ts`、`start-server.ts`：在子进程里启动后端，给需要强行结束进程的用例（单实例、崩溃重启、强行结束时正在执行的命令）用。可以预设假模型的回答，也可以让它先用 bash 执行一条命令或调用指定的 MCP 工具。
   - `tcp-proxy.ts`：CLI 和后端之间的 TCP 代理。可以切断连接、拒绝新连接、丢掉一个方向的数据，或者暂停读取后端发来的数据（模拟客户端不读数据）。
   - `emit-sigint.ts`：在 Windows 上，Node 给子进程发 SIGINT 等于强行结束它。所以子进程用 `node --import` 预先加载这个文件：标准输入每收到一行 `SIGINT`，就触发一次 SIGINT 事件。
   - `trace-imports.ts`：子进程用 `node --import` 预先加载，之后每加载一个模块就往标准错误写一行，用来检查 `tga serve --help` 不加载后端。

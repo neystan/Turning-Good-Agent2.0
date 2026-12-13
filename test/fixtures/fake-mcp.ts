@@ -3,6 +3,15 @@ import { createServer, type IncomingHttpHeaders, type ServerResponse } from "nod
 import type { AddressInfo } from "node:net";
 import { text } from "node:stream/consumers";
 import { onTestFinished } from "vitest";
+import type { ResultValue } from "../../src/protocol/messages.ts";
+import type { TestClient } from "./test-client.ts";
+
+/** 通过真实网关触发一次重载，后端只返回当前服务的公开状态。 */
+export async function reload(client: TestClient): Promise<ResultValue["mcp"]> {
+	const reply = await client.request({ type: "mcp" });
+	if (!reply.ok) throw new Error(reply.error.message);
+	return reply.value as ResultValue["mcp"];
+}
 
 type Request = {
 	method: string;

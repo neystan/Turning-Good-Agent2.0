@@ -8,15 +8,13 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/conte
 import { fauxAssistantMessage, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import { type Conversation, createRegistry } from "@earendil-works/pi-durable";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { ResultValue } from "../src/protocol/messages.ts";
 import { MCP_CONTENT_NOTICE } from "../src/server/extension.ts";
 import { readMcpConfig } from "../src/server/mcp/config.ts";
 import { McpServices } from "../src/server/mcp/services.ts";
 import { stdioTransport } from "../src/server/mcp/stdio.ts";
-import { fakeMcp } from "./fixtures/fake-mcp.ts";
+import { fakeMcp, reload } from "./fixtures/fake-mcp.ts";
 import { ask, entries, newConversation, results, tempDataDir } from "./fixtures/memory-server.ts";
 import { createSandbox } from "./fixtures/sandbox.ts";
-import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 
 const SECRET = "FICTIONAL_B11_ONLY";
@@ -61,6 +59,8 @@ describe("HTTP MCP 配置和发现", () => {
 		for (const raw of [
 			`{"mcpServers": "${SECRET}" xx}`,
 			JSON.stringify({ mcpServers: { bad: { type: "http", url: SECRET } } }),
+			JSON.stringify({ mcpServers: { bad: { type: "http", url: `https://example:${SECRET}@example.com/mcp` } } }),
+			JSON.stringify({ mcpServers: { "bad\nname": { type: "http", url: "https://example.com" } } }),
 			JSON.stringify({
 				mcpServers: { bad: { type: "http", url: "https://example.com", headers: { key: `${SECRET}\nextra` } } },
 			}),
@@ -186,6 +186,27 @@ describe("HTTP MCP 配置和发现", () => {
 		expect(JSON.stringify([logs, await entries(server.root)])).not.toContain(SECRET);
 	});
 
+	it("改名和截短后若与另一个原名冲突，撤下整个服务的工具，其他服务不变", async () => {
+		const offeredNames = ["a.b"];
+		const site = await fakeMcp(() => ({ result: { tools: offeredNames.map((name) => ({ ...subscribe, name })) } }));
+		const good = await fakeMcp(() => ({ result: { tools: [forecast] } }));
+		const { server, connect } = await startTestServer({
+			prepare: config({
+				catalog: { type: "http", url: site.url },
+				weather: { type: "http", url: good.url },
+			}),
+		});
+		const client = await connect();
+		const [original] = await offered(server.root, 2);
+		// 从实际清单取适配后的名字，不依赖摘要算法或截短长度。
+		offeredNames.push(original!.name.slice("mcp__catalog__".length));
+		const reloaded = await reload(client);
+		expect(reloaded.items[0]).toMatchObject({ connected: true, tools: 0, problems: ["工具名冲突，未启用该服务"] });
+		expect((await offered(server.root, 1))[0]!.name).toBe("mcp__weather__forecast");
+		await expect(original!.execute({}, undefined as never, BACKGROUND_CONTEXT)).rejects.toThrow("连接已关闭");
+		expect(site.calls()).toHaveLength(0);
+	});
+
 	it("工具名重复时不发布该服务，损坏的参数表和结果不会污染其他调用", async () => {
 		const duplicate = await fakeMcp(() => ({ result: { tools: [forecast, forecast] } }));
 		const site = await fakeMcp(({ method, params }) => {
@@ -270,6 +291,9 @@ describe("HTTP MCP 配置和发现", () => {
 		controller.abort();
 		await expect(response).rejects.toThrow("已中止");
 		await vi.waitFor(() => expect(site.requests.some((r) => r.method === "notifications/cancelled")).toBe(true));
+		// 已经中止的上下文不能再发请求。只检查最终报错会把延迟发生的超时误当作主动中止。
+		await expect(lookup!.tool.execute({ city: "示例城" }, undefined as never, context)).rejects.toThrow("已中止");
+		expect(site.calls()).toHaveLength(1);
 		await expect(
 			lookup!.tool.execute({ city: "示例城" }, undefined as never, BACKGROUND_CONTEXT),
 		).resolves.toMatchObject({ details: { mcpPreview: "明天晴" } });
@@ -301,13 +325,6 @@ describe("HTTP MCP 配置和发现", () => {
 		expect(good.calls()).toHaveLength(1);
 	});
 });
-
-/** 通过真实网关触发一次重载，后端只返回当前服务的公开状态。 */
-async function reload(client: TestClient): Promise<ResultValue["mcp"]> {
-	const reply = await client.request({ type: "mcp" });
-	if (!reply.ok) throw new Error(reply.error.message);
-	return reply.value as ResultValue["mcp"];
-}
 
 describe("所有对话共用的 MCP 重载", () => {
 	it("复用正常连接时仍刷新清单，坏配置不动旧权限，重连失败不恢复已经撤下的工具", async () => {
