@@ -152,6 +152,7 @@ const CALL_ARGUMENTS: ReadonlyMap<string, readonly string[] | null> = new Map([
  * subagent 见 subagentArgument()（要用结果的 details 补上编号）。没有时为 undefined。
  */
 function callArgument(name: string, args: CallArgs | undefined, details: unknown): string | undefined {
+	if (name.startsWith("mcp__")) return undefined;
 	if (name === "schedule") return scheduleArgument(args);
 	if (name === "subagent") return subagentArgument(args, details);
 	const keys = CALL_ARGUMENTS.get(name);
@@ -414,7 +415,7 @@ function doneLines(name: string, details: unknown, conversationId: number): stri
 /**
  * 已完成的调用（pi.tool-result 条目）：调用行，下面是结果。bash 显示输出的最后几行，没有输出时写"（没有输出）"；
  * 在后台跑的 bash 成功时只写"后台命令 b5300 开始跑了"（B-7 的 6.9），它的输出在日志里，跑完另有一条消息；
- * 其他工具成功时按 doneLines()。出错时再加一行红色的原因：第一条 error 级别的诊断，没有时取输出的最后一行。
+ * MCP 服务返回的结果显示一行预览。其他工具成功时按 doneLines()。出错时再加一行红色的原因：第一条 error 级别的诊断，没有时取输出的最后一行。
  * 有诊断时，内容的最后一项是给模型看的 <harness> 诊断块，不显示。
  */
 function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: ArgsLookup): Component {
@@ -430,7 +431,12 @@ function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: Args
 	} else if (message.toolName === "bash") {
 		lines.push(...(output.length > 0 ? output : ["（没有输出）"]).map((line) => resultLine(gray(line))));
 	}
-	if (message.isError) {
+	// MCP 的预览取自服务返回的内容，不把给模型的外部内容提示当成结果或报错显示。
+	const preview = fieldsOf(message.details).mcpPreview;
+	if (message.toolName.startsWith("mcp__") && typeof preview === "string") {
+		const summary = oneLine(preview);
+		lines.push(resultLine(message.isError ? red(`出错：${summary}`) : gray(summary)));
+	} else if (message.isError) {
 		const reason = diagnostics.find((diagnostic) => diagnostic.severity === "error")?.message;
 		const text = reason === undefined ? output.at(-1) : safeLines(reason.trim())[0];
 		lines.push(resultLine(red(`出错：${text ?? "原因不明"}`)));

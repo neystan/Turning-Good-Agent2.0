@@ -11,6 +11,7 @@ import { type Execution, openExecution } from "./execution-env.ts";
 import { tgaExtension } from "./extension.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
 import { type Clock, ensureRootConversation, openHarness } from "./harness.ts";
+import { McpServices } from "./mcp/services.ts";
 import { prepareEmbedder } from "./memory/embedder.ts";
 import { Memory, type VectorizerLoader } from "./memory/memory.ts";
 import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
@@ -75,8 +76,8 @@ export type Server = {
 /**
  * 按顺序启动后端：建数据目录（只有自己能进，0700）、加单实例锁、清理上次没写完的临时文件、准备令牌、读取 models.json、
  * 建 Exa 的连接（不联网）和工具的执行环境（不启动守护进程）、打开笔记和全文索引、写进内置的 skill、打开 Harness、确保根对话存在、
- * 开始监听，最后才接着做上次没做完的工作，并在后台补对话的索引、准备笔记的向量器（给了 embedder 时）。任何一步失败，
- * 都先释放已经拿到的网关、Harness、Exa 的连接、执行环境、全文索引和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
+ * 开始监听，最后才接着做上次没做完的工作，并在后台发现 MCP 工具、补对话的索引、准备笔记的向量器（给了 embedder 时）。任何一步失败，
+ * 都先释放已经拿到的网关、Harness、Exa 和 MCP 服务的连接、执行环境、全文索引和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
  */
 export async function startServer(options: ServerOptions): Promise<Server> {
 	const { dataDir } = options;
@@ -86,6 +87,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 	const releaseLock = acquireLock(dataDir);
 	const failed = Promise.withResolvers<unknown>();
 	const exa = new ExaConnection(options.web?.exa);
+	const mcp = new McpServices(log);
 	const execution = openExecution({ dataDir, sandbox: options.sandbox, log });
 	let memory: Memory | undefined;
 	let harness: Harness | undefined;
@@ -128,13 +130,15 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		// 处理函数用的时钟和 Harness 的一样：测试传了假时钟时用它，tga serve 用 pi-durable 的默认值 Date.now。
 		const now = options.clock?.now ?? Date.now;
 		gateway = await startGateway({ harness, models: modelConfig, memory, token, port: options.port, log, now });
+		// 在监听成功后才联系外部服务。配置、网络异常不影响普通对话，也不记录可能带密钥的异常原文。
+		void mcp.start(dataDir, backend.registry).catch(() => log("加载 MCP 服务失败"));
 		// 开始监听以后才接着做上次没做完的工作：端口被占用等启动失败时，上次的模型请求、网页请求不会先重新发出去。
 		// 监听之后、这里之前收到的请求照常处理：只读的请求不启动 pi-durable 的调度，submit、abort 会顺带启动它（规范 2.2）。
 		harness.resume();
 		const opened = harness;
 		memory.startBackfill((read) => opened.commit(read, BACKGROUND_CONTEXT));
 		if (options.embedder !== undefined) memory.startVectors(options.embedder);
-		const close = closer(harness, exa, execution, memory, gateway, releaseLock);
+		const close = closer(harness, exa, mcp, execution, memory, gateway, releaseLock);
 		return {
 			port: gateway.port,
 			harness,
@@ -150,7 +154,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		gateway?.stopAccepting();
 		await memory?.stopBackground();
 		await harness?.close(BACKGROUND_CONTEXT).catch(() => {});
-		await exa.close();
+		await Promise.all([exa.close(), mcp.close()]);
 		execution.close();
 		memory?.close();
 		await gateway?.closeConnections();
@@ -163,13 +167,14 @@ export async function startServer(options: ServerOptions): Promise<Server> {
  * 生成后端的关闭函数，重复调用时返回同一个结果。顺序：停止接受新连接；停下后台补对话的索引（补完正在补的那一批）
  * 和笔记的向量（中止模型文件的下载，补算完正在算的那一条），释放向量模型；
  * 关闭 Harness（所有 watch 以 ended 结束，正在进行的模型请求被停下，下次启动时重新发送；正在执行的工具被中止）；
- * 断开 Exa 的连接（没连过时什么都不做）；
+ * 断开 Exa 和配置的 MCP 服务的连接；
  * 断开执行环境的连接（守护进程结束它起的所有命令再退出，这时已经没有工具调用在用它）；关掉全文索引；
  * 等 watch.end 推送完，用 1001 关闭所有连接（最多等 5 秒，到时强行断开剩下的连接）；释放锁。
  */
 function closer(
 	harness: Harness,
 	exa: ExaConnection,
+	mcp: McpServices,
 	execution: Execution,
 	memory: Memory,
 	gateway: Gateway,
@@ -182,7 +187,7 @@ function closer(
 		try {
 			await harness.close(BACKGROUND_CONTEXT);
 		} finally {
-			await exa.close();
+			await Promise.all([exa.close(), mcp.close()]);
 			execution.close();
 			memory.close();
 			await gateway.closeConnections();

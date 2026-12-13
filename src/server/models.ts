@@ -1,6 +1,5 @@
 // models.json 的格式：读取并校验，构建 pi-ai 的 Models，算出默认模型；按接口地址认厂商，算出添加厂商以后的内容。
 // 密钥只来自 models.json，不读环境变量；报错时只说字段位置和原因，永远不带字段的值，避免泄露密钥。
-import { readFile } from "node:fs/promises";
 import {
 	createModels,
 	createProvider,
@@ -27,6 +26,7 @@ import {
 	unknown,
 	type ValidationError,
 } from "@earendil-works/pi-schema";
+import { type Checked, readJson } from "./config-json.ts";
 import { StartupError } from "./startup-error.ts";
 
 /** 启动后端要用的模型：pi-ai 的 Models，以及第一次创建根对话时用的默认模型。 */
@@ -100,9 +100,6 @@ export type ModelsJson = { providers: Record<string, { apiKey: string } | Custom
  * 每条问题是"字段位置：原因"，不带字段的值。
  */
 export type ModelsRead = { ok: true; models: Models; json: ModelsJson } | { ok: false; problems: string[] };
-
-/** 中间步骤的结果：成功时带着值，失败时带着问题列表。 */
-type Checked<T> = { ok: true; value: T } | { ok: false; problems: string[] };
 
 /** 启动时读取 models.json：建好 Models，算出默认模型。文件有问题时抛出 StartupError。 */
 export async function loadModels(path: string): Promise<ModelSetup> {
@@ -216,46 +213,6 @@ async function buildModels(checked: readonly CheckedProvider[]): Promise<Models>
 		models.setProvider(provider);
 	}
 	return models;
-}
-
-/**
- * 严格的 UTF-8 解码器：遇到不合法的字节就抛错，不换成 U+FFFD。宽松解码的话，文件照样能读，
- * /model add 整份写回时，那些字节（比如用 GBK 写的 name）就被永久换成了乱码。
- * 开头的 BOM（Windows 上有些编辑器保存 UTF-8 文件时会加，JSON.parse 不接受）解码时直接去掉。
- */
-const utf8 = new TextDecoder("utf-8", { fatal: true });
-
-/**
- * 读取文件，严格按 UTF-8 解码，再解析 JSON。读不了时只说原因的代号（比如 EACCES）；不是合法的 UTF-8 时要求存成 UTF-8。
- * 不把 JSON.parse 的报错原文写进问题：原文可能带着出错位置附近的文字，也就可能带着密钥。
- */
-async function readJson(path: string): Promise<Checked<unknown>> {
-	let bytes: Uint8Array;
-	try {
-		bytes = await readFile(path);
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		return {
-			ok: false,
-			problems: [code === "ENOENT" ? "找不到这个文件" : `读不了这个文件（${code ?? "原因不明"}）`],
-		};
-	}
-	let text: string;
-	try {
-		text = utf8.decode(bytes);
-	} catch {
-		return { ok: false, problems: ["不是 UTF-8 编码，要存成 UTF-8"] };
-	}
-	try {
-		return { ok: true, value: JSON.parse(text) };
-	} catch (error) {
-		// 只取报错里的行号和列号。
-		const position = /\(line (\d+) column (\d+)\)/.exec((error as Error).message);
-		return {
-			ok: false,
-			problems: [position ? `不是合法的 JSON（第 ${position[1]} 行第 ${position[2]} 列附近）` : "不是合法的 JSON"],
-		};
-	}
 }
 
 /** 按文件顺序校验每个厂商；有问题时一次报出全部问题。 */

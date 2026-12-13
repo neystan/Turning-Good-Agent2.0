@@ -8,6 +8,7 @@ import {
 	type Extension,
 	Harness,
 	type ModelRef,
+	type Registry,
 	type Report,
 	type SetTimer,
 	type Storage,
@@ -30,7 +31,7 @@ export type Clock = { readonly now: () => number; readonly setTimer: SetTimer };
  * 再接着做（startServer()），免得启动失败时已经把模型请求和网页请求重新发出去了。
  * 注册表依次装上 pi 的 CodingTools（读、写、编辑、bash）和 TGA 扩展（系统提示片段（包括 skill 的目录）、时间标记、
  * 改装其中三个工具、网页工具和外部内容提示、TGA.md 和笔记的工具、定时任务和它的工具、后台命令、子 agent）。对话不另外选择扩展，
- * 所以所有对话都用这两个，包括装上之前建的。
+ * 所以所有对话都用这两个，包括装上之前建的。启动方在服务就绪时经同一注册表装入获准的 MCP 工具。
  * 工具的执行环境由 env 按对话建（execution-env.ts 的 Execution.env），经 subagentEnv() 交给 Harness：子对话的工作文件夹
  * 在主对话的文件夹里。clock 只给测试用；其余设置用 pi-durable 的默认值。
  * models 是函数：Harness 每次用到模型时调用它取当前的 Models，换了模型配置不用重新打开 Harness。
@@ -44,7 +45,7 @@ export async function openHarness(
 	extension: (abortTask: AbortTask) => Extension<ToolRegistration>,
 	env: Execution["env"],
 	clock?: Clock,
-): Promise<{ harness: Harness; scanSubmissions: Storage["scanSubmissions"] }> {
+): Promise<{ harness: Harness; registry: Registry; scanSubmissions: Storage["scanSubmissions"] }> {
 	const registry = createRegistry();
 	registry.install(CodingTools);
 	// 取消定时任务要用 Harness.abortTask()，工具接口里没有。扩展要在 Harness 打开之前装好，所以先给它这个函数，打开以后才接上。
@@ -69,7 +70,7 @@ export async function openHarness(
 	}
 	opened = harness;
 	// Harness 不能分页查历史提交，只交出查询函数，存储仍由 Harness 管理。
-	return { harness, scanSubmissions: storage.scanSubmissions.bind(storage) };
+	return { harness, registry, scanSubmissions: storage.scanSubmissions.bind(storage) };
 }
 
 /**

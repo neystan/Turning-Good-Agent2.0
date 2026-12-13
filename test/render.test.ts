@@ -153,6 +153,18 @@ function argsAre(args: CallArgs): () => CallArgs {
 }
 
 describe("工具调用的显示", () => {
+	it("MCP 只展示带服务名的调用和一行预览，过滤终端控制序列，报错用红色", () => {
+		const name = "mcp__weather__forecast";
+		const args = argsAre({ path: "不显示参数" });
+		const output = ["[外部内容] 给模型的提示", "明天晴"];
+		const view = entryView(resultEntry({ name, output, details: { mcpPreview: "\x1b[2J明天晴" } }), args);
+		expect(textOf(view)).toEqual([`▸ ${name}`, "  明天晴"]);
+		expect(view.render(80)[1]).not.toContain("\x1b[2J");
+		const error = entryView(resultEntry({ name, isError: true, output, details: { mcpPreview: "没有资料" } }), args);
+		expect(textOf(error)).toEqual([`▸ ${name}`, "  出错：没有资料"]);
+		expect(error.render(80)[1]).toContain("\x1b[38;5;1m");
+	});
+
 	it("bash：调用行是命令的第一行，多行时加…；下面缩进两格是输出的最后 5 行，灰色", () => {
 		const view = entryView(
 			resultEntry({ name: "bash", output: ["1\n2\n3\n4\n5\n6\n7\n"] }),
