@@ -94,6 +94,42 @@ describe("定时整理和恢复", () => {
 		expect(await server.memory.searchNotes("不应写入", ["global"], 10)).toEqual([]);
 	});
 
+	it("候选已失败两轮，第三次回答时关闭整理不计为失败或放弃", async () => {
+		const { server, clock, client, dir, faux, user } = await setup();
+		faux.setResponses([
+			json({ candidates: [{ entryIds: [user], content: "演示要求" }] }),
+			json({}),
+			json({}),
+			json({}),
+			json({}),
+		]);
+		for (const n of [13, 14]) {
+			await clock.advanceTo(day(n));
+			await asleep(server, day(n + 1));
+		}
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending?.groups[0][0].attempts).toBe(2);
+		faux.setResponses([
+			async () => {
+				await client.request({ type: "setDreamModel", model: null });
+				return json({ ...empty, notes: [{ action: "add", scope: "global", from: ["c1"], content: "不应写入" }] });
+			},
+		]);
+		await clock.advanceTo(day(15));
+		await asleep(server, day(16));
+		const state = await server.harness.snapshot(DreamingDoc, ctx);
+		expect(state?.model).toBeUndefined();
+		expect(state?.pending).toBeUndefined();
+		expect(state?.active).toBeUndefined();
+		expect((await reports(dir)).at(-1)).toMatchObject({
+			reason: "已关闭记忆整理",
+			failedBatches: 0,
+			droppedBatches: 0,
+			modelCalls: 1,
+			notes: { added: 0 },
+		});
+		expect(await server.memory.searchNotes("不应写入", ["global"], 10)).toEqual([]);
+	});
+
 	it("关闭时只补齐已经保存的跨文件清单，不再请求下一批", async () => {
 		const { server, client, dir, clock, faux, user } = await setup();
 		const candidates = Array.from({ length: 4 }, (_, i) => ({ entryIds: [user], content: `示例${i}` }));

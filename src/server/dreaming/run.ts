@@ -16,6 +16,9 @@ export type Checkpoint = { phase: "wait"; due: number } | { phase: "wake"; due: 
 const MAX_ATTEMPTS = 3;
 type Runtime = TaskRuntime<{ firstDue: number }, Checkpoint, null, Hooks>;
 
+/** 关闭整理拦下了还没保存清单的方案。移出当前批次，不算文件冲突或单项失败。 */
+class DreamingDisabled extends Error {}
+
 /** 一轮只给候选分配一次编号。上轮未完成的批次先编号，保留它们的分组。 */
 async function begin(runtime: Runtime, due: number, context: Context): Promise<Run | undefined> {
 	const state = await runtime.snapshot(DreamingDoc, context);
@@ -107,7 +110,7 @@ export async function runDreaming(
 			if ((state.epoch ?? 0) !== run.epoch) {
 				fail("已关闭记忆整理", true);
 				if (!state.active?.writing) {
-					if (run.writing) throw new StalePlan();
+					if (run.writing) throw new DreamingDisabled();
 					return undefined;
 				}
 			}
@@ -195,7 +198,7 @@ export async function runDreaming(
 					} catch (error) {
 						runtime.signal.throwIfAborted();
 						if (error instanceof StalePlan) failedGroup(candidates, "文件已被更改，需重新判断");
-						else {
+						else if (!(error instanceof DreamingDisabled)) {
 							// 已开始写入时必须沿用清单恢复，不能丢下半批文件重新请求模型。
 							if (run.writing) throw error;
 							runtime.report(new Error(`记忆整理准备写入失败（${errorCode(error)}）`));
