@@ -100,6 +100,7 @@ function fakeConnection(state: ConnectionState) {
 		),
 		usage: vi.fn(async (): Promise<ResultValue["usage"] | undefined> => ({ models: {}, tools: {} })),
 		tasks: vi.fn(async (): Promise<ResultValue["tasks"] | undefined> => ({ now: 0, groups: [] })),
+		mcp: vi.fn(async (): Promise<ResultValue["mcp"] | undefined> => ({ items: [] })),
 		close: vi.fn(async () => {}),
 	} satisfies Connection;
 }
@@ -1375,6 +1376,42 @@ describe("用量（/usage）", () => {
 		await vi.waitFor(() => expect(screen(terminal)).toContain("用法：/usage（不带参数）"));
 		expect(connection.usage).not.toHaveBeenCalled();
 		expect(connection.send).not.toHaveBeenCalled();
+	});
+});
+
+describe("重载 MCP 服务（/mcp）", () => {
+	it("只向后端发一次请求，状态和未生效的警告一起显示，关闭面板不影响回答", async () => {
+		const { terminal, connection } = open(FULL);
+		connection.mcp.mockResolvedValue({
+			items: [{ name: "weather", type: "http", connected: true, tools: 1, problems: ["未找到工具 typo"] }],
+			problems: ["配置格式不对"],
+		});
+		terminal.type("/mcp");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("原有权限仍在"));
+		expect(screen(terminal)).toMatch(/weather +HTTP +已连接 +1/);
+		expect(screen(terminal)).toContain("未找到工具 typo");
+		expect(connection.mcp).toHaveBeenCalledTimes(1);
+		expect(connection.send).not.toHaveBeenCalled();
+		terminal.type(KEY.esc);
+		expect(connection.abort).not.toHaveBeenCalled();
+	});
+
+	it("等待期间能关掉面板继续聊天，旧请求的结果不会重新打开面板", async () => {
+		const { terminal, connection } = open(EMPTY);
+		const pending = Promise.withResolvers<ResultValue["mcp"]>();
+		connection.mcp.mockReturnValueOnce(pending.promise);
+		terminal.type("/mcp");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal)).toContain("关闭面板不会中止后端重载"));
+		terminal.type(KEY.esc);
+		terminal.type("第一条");
+		terminal.type(KEY.enter);
+		pending.resolve({ items: [] });
+		await pending.promise;
+		terminal.type("第二条");
+		terminal.type(KEY.enter);
+		expect(connection.send.mock.calls).toEqual([["第一条"], ["第二条"]]);
 	});
 });
 

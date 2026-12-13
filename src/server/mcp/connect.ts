@@ -1,5 +1,18 @@
-// 内置 Exa 搜索和开发者配置的 MCP 服务共用的握手超时。
-import { type McpClient, McpTimeoutError, type McpTransport } from "@earendil-works/pi-mcp";
+// 内置 Exa 搜索和开发者配置的 MCP 服务共用的握手超时与断线判断。
+import {
+	type McpClient,
+	McpConnectionClosedError,
+	McpSessionExpiredError,
+	McpTimeoutError,
+	type McpTransport,
+} from "@earendil-works/pi-mcp";
+
+/** 连接被关闭、会话过期或网络错误（Node 的 fetch 报成 TypeError）后需要新连接。是否重发由调用方决定。 */
+export function isConnectionFailure(error: unknown): boolean {
+	return (
+		error instanceof McpConnectionClosedError || error instanceof McpSessionExpiredError || error instanceof TypeError
+	);
+}
 
 /**
  * 连接 client，整个过程（initialize 和之后的 notifications/initialized）最多等 timeoutMs。pi-mcp 只给 initialize

@@ -5,16 +5,18 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import { type Conversation, createRegistry } from "@earendil-works/pi-durable";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { ResultValue } from "../src/protocol/messages.ts";
 import { MCP_CONTENT_NOTICE } from "../src/server/extension.ts";
 import { readMcpConfig } from "../src/server/mcp/config.ts";
 import { McpServices } from "../src/server/mcp/services.ts";
 import { stdioTransport } from "../src/server/mcp/stdio.ts";
 import { fakeMcp } from "./fixtures/fake-mcp.ts";
-import { ask, entries, results, tempDataDir } from "./fixtures/memory-server.ts";
+import { ask, entries, newConversation, results, tempDataDir } from "./fixtures/memory-server.ts";
 import { createSandbox } from "./fixtures/sandbox.ts";
+import type { TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 
 const SECRET = "FICTIONAL_B11_ONLY";
@@ -257,9 +259,9 @@ describe("HTTP MCP 配置和发现", () => {
 		const dir = await tempDataDir();
 		await config({ weather: { type: "http", url: site.url } })(dir);
 		const registry = createRegistry();
-		const mcp = new McpServices(() => {});
+		const mcp = new McpServices(dir, registry, () => {});
 		onTestFinished(() => mcp.close());
-		await mcp.start(dir, registry);
+		await mcp.reload();
 		const [lookup, pending] = registry.snapshot().tools();
 		const controller = new AbortController();
 		const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
@@ -285,9 +287,9 @@ describe("HTTP MCP 配置和发现", () => {
 		await config({ slow: { type: "http", url: slow.url }, good: { type: "http", url: good.url } })(dir);
 		const registry = createRegistry();
 		const logs: string[] = [];
-		const mcp = new McpServices((line) => logs.push(line), { timeoutMs: 500 });
+		const mcp = new McpServices(dir, registry, (line) => logs.push(line), { timeoutMs: 500 });
 		onTestFinished(() => mcp.close());
-		await mcp.start(dir, registry);
+		await mcp.reload();
 		expect(logs.join("\n")).toContain("超时");
 		const offered = registry.snapshot().tools();
 		expect(offered.map((t) => t.tool.name)).toEqual(["mcp__good__subscribe"]);
@@ -297,6 +299,232 @@ describe("HTTP MCP 配置和发现", () => {
 			expect(good.requests.some((request) => request.method === "notifications/cancelled")).toBe(true);
 		});
 		expect(good.calls()).toHaveLength(1);
+	});
+});
+
+/** 通过真实网关触发一次重载，后端只返回当前服务的公开状态。 */
+async function reload(client: TestClient): Promise<ResultValue["mcp"]> {
+	const reply = await client.request({ type: "mcp" });
+	if (!reply.ok) throw new Error(reply.error.message);
+	return reply.value as ResultValue["mcp"];
+}
+
+describe("所有对话共用的 MCP 重载", () => {
+	it("复用正常连接时仍刷新清单，坏配置不动旧权限，重连失败不恢复已经撤下的工具", async () => {
+		let tools: (typeof subscribe)[] = [forecast];
+		const site = await fakeMcp(() => ({ result: { tools } }));
+		let unavailable = true;
+		const replacement = await fakeMcp(() =>
+			unavailable ? { status: 403, error: { code: 403, message: SECRET } } : { result: { tools: [subscribe] } },
+		);
+		const weather = { type: "http", url: site.url, headers: { Authorization: SECRET } };
+		const { server, logs, dataDir, connect } = await startTestServer({ prepare: config({ weather }) });
+		const client = await connect();
+		const [before] = await offered(server.root, 1);
+		const status = { name: "weather", type: "http", connected: true, tools: 1, problems: [] };
+		tools = [subscribe];
+		await config({ weather: { headers: weather.headers, url: site.url, type: "http" } })(dataDir);
+		expect(await reload(client)).toEqual({ items: [status] });
+		expect((await offered(server.root, 1))[0]!.name).toBe("mcp__weather__subscribe");
+		await expect(before!.execute({ city: "示例城" }, undefined as never, BACKGROUND_CONTEXT)).rejects.toThrow(
+			"连接已关闭",
+		);
+		expect(site.calls()).toHaveLength(0);
+		expect(site.requests.filter((r) => r.method === "initialize")).toHaveLength(1);
+		expect(site.requests.filter((r) => r.method === "tools/list")).toHaveLength(2);
+
+		await writeFile(join(dataDir, "mcp.json"), `{"mcpServers":"${SECRET}"`);
+		const invalid = await reload(client);
+		expect(invalid.items).toEqual([status]);
+		expect(invalid.problems?.length).toBeGreaterThan(0);
+		await config({ weather: { ...weather, enabledTool: [] } })(dataDir);
+		const typo = await reload(client);
+		expect(typo.items).toEqual([status]);
+		expect(typo.problems?.length).toBeGreaterThan(0);
+		expect(site.requests.filter((r) => r.method === "tools/list")).toHaveLength(2);
+		expect((await offered(server.root, 1))[0]!.name).toBe("mcp__weather__subscribe");
+
+		await config({ weather: { ...weather, url: replacement.url, enabledTools: ["subscribe", "typo"] } })(dataDir);
+		const failed = await reload(client);
+		expect(failed).toEqual({
+			items: [{ ...status, connected: false, tools: 0, problems: ["MCP 服务返回 HTTP 403"] }],
+		});
+		expect(site.requests.at(-1)?.method).toBe("DELETE");
+		await offered(server.root, 0);
+		unavailable = false;
+		expect(await reload(client)).toEqual({ items: [{ ...status, problems: ["未找到工具 typo"] }] });
+		expect(replacement.requests.filter((r) => r.method === "initialize")).toHaveLength(2);
+		await offered(server.root, 1);
+		expect(JSON.stringify([invalid, typo, failed, logs, client.messages])).not.toContain(SECRET);
+		expect(JSON.stringify(client.messages)).not.toContain(site.url);
+		expect(await entries(server.root)).toEqual([]);
+	});
+
+	it("甲已发出的调用正常返回，乙拿旧清单调用和已取出的旧工具都不能在撤权后再发请求", async () => {
+		const finish = Promise.withResolvers<void>();
+		const modelReady = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const site = await fakeMcp(async ({ method }) => {
+			if (method === "tools/list") return { result: { tools: [subscribe] } };
+			await finish.promise;
+			return { result: { content: [{ type: "text", text: "甲已订阅" }] } };
+		});
+		const weather = { type: "http", url: site.url };
+		const { server, faux, dataDir, connect } = await startTestServer({ prepare: config({ weather }) });
+		const client = await connect();
+		const other = await newConversation(server);
+		const [previous] = await offered(server.root, 1);
+		const name = previous!.name;
+		const seen: boolean[] = [];
+		faux.setResponses([
+			call(name),
+			async (context) => {
+				seen.push(getCurrentTools(context.messages).some((tool) => tool.name === name));
+				modelReady.resolve();
+				await resume.promise;
+				return call(name);
+			},
+			(context) => {
+				seen.push(getCurrentTools(context.messages).some((tool) => tool.name === name));
+				return fauxAssistantMessage("乙已结束");
+			},
+			fauxAssistantMessage("甲已结束"),
+		]);
+		const first = ask(server.root, "甲订阅");
+		await vi.waitFor(() => expect(site.calls()).toHaveLength(1));
+		const second = ask(other, "乙订阅");
+		await modelReady.promise;
+		try {
+			await config({ weather: { ...weather, enabledTools: [] } })(dataDir);
+			expect(await reload(client)).toEqual({
+				items: [{ name: "weather", type: "http", connected: true, tools: 0, problems: [] }],
+			});
+			await offered(server.root, 0);
+			await offered(other, 0);
+			await expect(previous!.execute({}, undefined as never, BACKGROUND_CONTEXT)).rejects.toThrow("连接已关闭");
+			resume.resolve();
+			await second;
+			expect(seen).toEqual([true, false]);
+			expect((await results(other))[0]?.isError).toBe(true);
+			expect(site.calls()).toHaveLength(1);
+			expect(site.requests.some((r) => r.method === "DELETE")).toBe(false);
+		} finally {
+			resume.resolve();
+			finish.resolve();
+			await Promise.all([first, second]);
+		}
+		await vi.waitFor(() => expect(site.requests.filter((r) => r.method === "DELETE")).toHaveLength(1));
+		expect((await results(server.root))[0]?.text).toBe(`${MCP_CONTENT_NOTICE}甲已订阅`);
+		const history = await entries(server.root);
+		await config({})(dataDir);
+		expect(await reload(client)).toEqual({ items: [] });
+		expect(site.requests.filter((r) => r.method === "DELETE")).toHaveLength(2);
+		expect(await entries(server.root)).toEqual(history);
+		expect(site.calls()).toHaveLength(1);
+	}, 15000);
+
+	it("新连接还在发现时就已撤权，旧连接等最后一个调用结束后才释放", async () => {
+		const finish = Promise.withResolvers<void>();
+		const old = await fakeMcp(async ({ method, params }) => {
+			if (method === "tools/list") return { result: { tools: [forecast, subscribe] } };
+			if (params?.name === "subscribe") return undefined;
+			await finish.promise;
+			return { result: { content: [{ type: "text", text: "晴" }] } };
+		});
+		const ready = Promise.withResolvers<void>();
+		const next = await fakeMcp(async () => {
+			await ready.promise;
+			return { result: { tools: [forecast] } };
+		});
+		const dir = await tempDataDir();
+		const registry = createRegistry();
+		const mcp = new McpServices(dir, registry, () => {});
+		onTestFinished(() => mcp.close());
+		await config({ weather: { type: "http", url: old.url } })(dir);
+		await mcp.reload();
+		const [lookup, pending] = registry.snapshot().tools();
+		const controller = new AbortController();
+		const answer = lookup!.tool.execute({ city: "示例城" }, undefined as never, BACKGROUND_CONTEXT);
+		const cancelled = pending!.tool.execute(
+			{},
+			undefined as never,
+			withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
+		);
+		await vi.waitFor(() => expect(old.calls()).toHaveLength(2));
+		await config({ weather: { type: "http", url: next.url } })(dir);
+		const loading = mcp.reload();
+		await vi.waitFor(() => expect(next.requests.some((r) => r.method === "tools/list")).toBe(true));
+		expect(registry.snapshot().tools()).toHaveLength(0);
+		await expect(pending!.tool.execute({}, undefined as never, BACKGROUND_CONTEXT)).rejects.toThrow("连接已关闭");
+		controller.abort();
+		await expect(cancelled).rejects.toThrow("已中止");
+		ready.resolve();
+		expect((await loading).items[0]).toMatchObject({ connected: true, tools: 1 });
+		expect(old.requests.some((r) => r.method === "DELETE")).toBe(false);
+		finish.resolve();
+		await expect(answer).resolves.toMatchObject({ details: { mcpPreview: "晴" } });
+		await vi.waitFor(() => expect(old.requests.filter((r) => r.method === "DELETE")).toHaveLength(1));
+		expect(old.calls()).toHaveLength(2);
+		expect(
+			registry
+				.snapshot()
+				.tools()
+				.map((item) => item.tool.name),
+		).toEqual(["mcp__weather__forecast"]);
+		expect(next.calls()).toHaveLength(0);
+	});
+
+	it("会话失效时不重发原调用，撤下工具后可以用同一份配置重连", async () => {
+		const site = await fakeMcp(({ method }) =>
+			method === "tools/list"
+				? { result: { tools: [subscribe] } }
+				: { status: 404, error: { code: 404, message: SECRET } },
+		);
+		const { server, connect, faux, logs } = await startTestServer({
+			prepare: config({ weather: { type: "http", url: site.url } }),
+		});
+		const client = await connect();
+		await offered(server.root, 1);
+		faux.setResponses([call("mcp__weather__subscribe"), fauxAssistantMessage("完成")]);
+		await ask(server.root, "订阅");
+		expect((await results(server.root))[0]?.isError).toBe(true);
+		await offered(server.root, 0);
+		expect((await reload(client)).items[0]).toMatchObject({ connected: true, tools: 1 });
+		await offered(server.root, 1);
+		expect(site.requests.filter((r) => r.method === "initialize")).toHaveLength(2);
+		expect(site.calls()).toHaveLength(1);
+		expect(JSON.stringify([logs, client.messages, await entries(server.root)])).not.toContain(SECRET);
+	});
+
+	it("两个客户端同时重载时依次读取，慢服务不阻塞聊天，较早的清单不会覆盖新的", async () => {
+		const waiting = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const slow = await fakeMcp(async () => {
+			waiting.resolve();
+			await finish.promise;
+			return { result: { tools: [forecast] } };
+		});
+		const { server, connect, dataDir, faux } = await startTestServer();
+		const a = await connect();
+		const b = await connect();
+		expect(await reload(a)).toEqual({ items: [] });
+		await config({ slow: { type: "http", url: slow.url } })(dataDir);
+		const first = reload(a);
+		await waiting.promise;
+		await config({})(dataDir);
+		const second = reload(b);
+		try {
+			faux.setResponses([fauxAssistantMessage("你好")]);
+			await ask(server.root, "你好");
+			expect(b.messages.some((message) => message.type === "result")).toBe(false);
+			await offered(server.root, 0);
+		} finally {
+			finish.resolve();
+		}
+		expect((await first).items[0]).toMatchObject({ name: "slow", connected: true, tools: 1 });
+		expect(await second).toEqual({ items: [] });
+		await offered(server.root, 0);
+		expect(slow.requests.at(-1)?.method).toBe("DELETE");
 	});
 });
 
@@ -313,6 +541,35 @@ function expectExited(pid: number): void {
 }
 
 describe("stdio MCP 服务", () => {
+	it("配置不变时复用同一个进程，清空后进程退出，面板不带命令、参数和环境变量", async () => {
+		const catalog = {
+			command: process.execPath,
+			args: [SCRIPT, "normal", "示例参数"],
+			env: { TGA_EXAMPLE_A: SECRET },
+			enabledTools: ["lookup"],
+		};
+		const { server, connect, dataDir, faux } = await startTestServer({ prepare: config({ catalog }) });
+		const client = await connect();
+		await offered(server.root, 1);
+		faux.setResponses([
+			call("mcp__catalog__lookup"),
+			fauxAssistantMessage("第一次"),
+			call("mcp__catalog__lookup"),
+			fauxAssistantMessage("第二次"),
+		]);
+		await ask(server.root, "先查");
+		expect(await reload(client)).toEqual({
+			items: [{ name: "catalog", type: "stdio", connected: true, tools: 1, problems: [] }],
+		});
+		await ask(server.root, "再查");
+		const [first, second] = (await results(server.root)).map((r) => readLookup(r.text));
+		expect(second).toMatchObject({ pid: first.pid, calls: ["lookup", "lookup"] });
+		await config({})(dataDir);
+		expect(await reload(client)).toEqual({ items: [] });
+		await offered(server.root, 0);
+		expectExited(first.pid);
+	}, 15000);
+
 	it("拒绝混用两种连接、无效参数和环境变量，问题不带配置值", async () => {
 		const dir = await tempDataDir();
 		for (const bad of [
@@ -407,9 +664,9 @@ describe("stdio MCP 服务", () => {
 		const dir = await tempDataDir();
 		await config({ test: { command: process.execPath, args: [SCRIPT, "normal"] } })(dir);
 		const registry = createRegistry();
-		const mcp = new McpServices(() => {});
+		const mcp = new McpServices(dir, registry, () => {});
 		onTestFinished(() => mcp.close());
-		await mcp.start(dir, registry);
+		await mcp.reload();
 		const [lookup, wait] = registry.snapshot().tools();
 		const controller = new AbortController();
 		const response = wait!.tool.execute(
@@ -452,9 +709,9 @@ describe("stdio MCP 服务", () => {
 		await config({ silent: { command: process.execPath, args: [SCRIPT, "silent", pidFile] } })(dir);
 		const registry = createRegistry();
 		const logs: string[] = [];
-		const mcp = new McpServices((line) => logs.push(line), { timeoutMs: 1500 });
+		const mcp = new McpServices(dir, registry, (line) => logs.push(line), { timeoutMs: 1500 });
 		onTestFinished(() => mcp.close());
-		const starting = mcp.start(dir, registry);
+		const starting = mcp.reload();
 		await vi.waitFor(() => expect(logs.join("\n")).toContain("超时"), { timeout: 6000 });
 		const pid = Number(await readFile(pidFile, "utf8"));
 		await mcp.close();

@@ -10,13 +10,12 @@ import {
 	McpConnectionClosedError,
 	McpError,
 	McpHttpError,
-	McpSessionExpiredError,
 	McpTimeoutError,
 	StreamableHttpTransport,
 	toLlmContent,
 } from "@earendil-works/pi-mcp";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
-import { connectWithin } from "../mcp/connect.ts";
+import { connectWithin, isConnectionFailure } from "../mcp/connect.ts";
 import { clip } from "./clip.ts";
 import { errorReason } from "./error-reason.ts";
 
@@ -127,13 +126,6 @@ export class ExaConnection {
 		if (this.#session === session) this.#session = undefined;
 		session.client.close().catch(() => {});
 	}
-}
-
-/** 连接层面的失败：连接被关闭、会话过期，或者网络错误（Node 的 fetch 报成 TypeError，pi-mcp 判断能否重试时也这样认）。 */
-function isConnectionFailure(error: unknown): boolean {
-	return (
-		error instanceof McpConnectionClosedError || error instanceof McpSessionExpiredError || error instanceof TypeError
-	);
 }
 
 /** 调用 Exa 失败时的中文说明（阶段文档 A-5 的 5.2）。中止由调用方判断，不经过这里。导出给测试用。 */

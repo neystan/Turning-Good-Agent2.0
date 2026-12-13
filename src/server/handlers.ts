@@ -13,6 +13,7 @@ import {
 import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
 import { listConversations } from "./conversations.ts";
 import { DreamingDoc, setDreamModel } from "./dreaming/task.ts";
+import type { McpServices } from "./mcp/services.ts";
 import type { Memory } from "./memory/memory.ts";
 import type { ModelConfig } from "./model-config.ts";
 import { providerForUrl, type ResolvedProvider } from "./models.ts";
@@ -25,6 +26,8 @@ export type HandlerContext = {
 	readonly now: () => number;
 	/** 模型配置：列出模型、换模型时先重新读取 models.json。 */
 	readonly models: ModelConfig;
+	/** MCP 服务由整个后端共用，客户端只能请求重载并查看状态。 */
+	readonly mcp: Pick<McpServices, "reload">;
 	/** 笔记：取附上记录。 */
 	readonly memory: Memory;
 	/** 后端是否正在关闭：关闭期间出的错一律回 unavailable。 */
@@ -113,6 +116,8 @@ function respond(context: HandlerContext, peer: Peer, request: Exclude<Request, 
 			return usage(harness);
 		case "tasks":
 			return listTasks(harness, context.now());
+		case "mcp":
+			return context.mcp.reload();
 	}
 }
 

@@ -1,6 +1,6 @@
 // tga cli 的界面：pi-tui 的主屏模式，保留终端原有的滚动记录。
 // 从上到下依次是对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、输入框
-// （/list 时换成对话列表，/model 时换成模型列表，/model add 时换成添加框，/usage、/tasks 时换成只读面板）。
+// （/list 时换成对话列表，/model 时换成模型列表，/model add 时换成添加框，/usage、/tasks、/mcp 时换成只读面板）。
 // 只通过 Connection 拿数据、发请求。
 import type { EntryRecord, TranscriptItem, TranscriptView } from "@earendil-works/pi-durable";
 import {
@@ -22,6 +22,7 @@ import { commandAutocomplete, parseCommand } from "../commands.ts";
 import type { Connection, ConnectionState, NewProvider } from "../connection.ts";
 import { AddProviderBox } from "./add-provider.ts";
 import { InfoPanel } from "./info-panel.ts";
+import { mcpLines } from "./mcp-panel.ts";
 import {
 	AnswerView,
 	type ArgsLookup,
@@ -126,7 +127,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	const status = new Text("", 0, 0);
 	const editor = new Editor(tui, EDITOR_THEME);
 	editor.setAutocompleteProvider(commandAutocomplete());
-	/** 最下面一块：平时是输入框，/list、/model 时换成列表，/model add 时换成添加框，/usage、/tasks 时换成只读面板。 */
+	/** 最下面一块平时是输入框，执行命令时可以换成列表、添加框或只读面板。 */
 	const bottom = new Container();
 	bottom.addChild(editor);
 	for (const component of [
@@ -334,6 +335,18 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 		showPanel(new InfoPanel(tasksLines(result), { close: closePanel }));
 	}
 
+	/** 重载可能要等外部服务。用户关掉等待面板后，迟到的结果不能再抢走输入焦点。 */
+	async function openMcp(): Promise<void> {
+		const waiting = new InfoPanel(["正在重载所有对话共用的 MCP 服务…", "关闭面板不会中止后端重载。"], {
+			close: closePanel,
+		});
+		showPanel(waiting);
+		const result = await connection.mcp();
+		if (panel !== waiting) return;
+		if (result === undefined) closePanel();
+		else showPanel(new InfoPanel(mcpLines(result), { close: closePanel }));
+	}
+
 	/** 发出添加请求：成功时用灰色提示添加或更新了哪个厂商；失败时原因由连接显示在状态栏。不自动换模型。 */
 	async function addProvider(entry: NewProvider): Promise<void> {
 		const result = await connection.addProvider(entry);
@@ -454,6 +467,10 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 			case "tasks":
 				editor.addToHistory(text);
 				void openTasks();
+				break;
+			case "mcp":
+				editor.addToHistory(text);
+				void openMcp();
 				break;
 		}
 		if (hint !== previousHint) update(connection.state);

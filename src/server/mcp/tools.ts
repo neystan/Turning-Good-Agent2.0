@@ -54,7 +54,7 @@ function preview(output: LlmContent[], failed: boolean): string {
 }
 
 /** 由 pi-durable 按原始参数结构校验，调用不自动重发，重启时沿用默认的不可重放策略。 */
-function mcpTool(server: string, tool: Tool, client: McpClient): ToolRegistration {
+function mcpTool(server: string, tool: Tool, invoke: McpClient["callTool"]): ToolRegistration {
 	const parameters = { properties: {}, ...tool.inputSchema, type: "object" };
 	compile(parameters);
 	return defineTool({
@@ -66,7 +66,7 @@ function mcpTool(server: string, tool: Tool, client: McpClient): ToolRegistratio
 		/** 只向所属服务发出一次调用，逐块检查转换结果，避免损坏的内容随对话传给模型。 */
 		async execute(args, _api, context) {
 			try {
-				const result = await client.callTool(tool.name, args as Record<string, unknown>, {
+				const result = await invoke(tool.name, args as Record<string, unknown>, {
 					signal: context.abortSignal,
 				});
 				if (result.isError !== undefined && typeof result.isError !== "boolean") {
@@ -91,22 +91,22 @@ function mcpTool(server: string, tool: Tool, client: McpClient): ToolRegistratio
 	});
 }
 
-/** 先筛选，后生成模型工具。不认识的名字只报错，不扩大权限。 */
+/** 先筛选，后生成模型工具。保留以原名为键的清单，实际发出调用前还要用它核对权限。 */
 export function mcpTools(
 	server: string,
 	config: McpConfig,
-	client: McpClient,
+	invoke: McpClient["callTool"],
 	tools: Tool[],
-	log: (line: string) => void,
-): ToolRegistration[] {
+	problems: string[],
+): Map<string, ToolRegistration> {
 	const allowed = config.enabledTools && new Set(config.enabledTools);
 	const found = new Set<string>();
-	const registered: ToolRegistration[] = [];
+	const registered = new Map<string, ToolRegistration>();
 	for (const tool of tools) {
 		if (allowed && !allowed.has(tool.name)) continue;
 		if (found.has(tool.name)) {
-			log(`MCP ${server}：工具原名重复，未启用该服务`);
-			return [];
+			problems.push("工具原名重复，未启用该服务");
+			return new Map();
 		}
 		found.add(tool.name);
 		try {
@@ -117,13 +117,13 @@ export function mcpTools(
 			) {
 				throw new Error("工具格式不对");
 			}
-			registered.push(mcpTool(server, tool, client));
+			registered.set(tool.name, mcpTool(server, tool, invoke));
 		} catch {
-			log(`MCP ${server}：工具说明或参数结构无效，已跳过该工具`);
+			problems.push("工具说明或参数结构无效，已跳过该工具");
 		}
 	}
 	for (const name of allowed ?? []) {
-		if (!found.has(name)) log(`MCP ${server}：未找到工具 ${name.replace(/[\p{Cc}\p{Cf}]/gu, "")}`);
+		if (!found.has(name)) problems.push(`未找到工具 ${name.replace(/[\p{Cc}\p{Cf}]/gu, "")}`);
 	}
 	return registered;
 }

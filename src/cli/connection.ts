@@ -151,6 +151,8 @@ export type Connection = {
 	usage(): Promise<ResultValue["usage"] | undefined>;
 	/** 所有对话里还没做完的后台的活，按对话分组。没连上或失败时设置 error，返回 undefined。 */
 	tasks(): Promise<ResultValue["tasks"] | undefined>;
+	/** 重新加载所有对话共用的 MCP 服务，返回状态和诊断。断线后不自动重发。 */
+	mcp(): Promise<ResultValue["mcp"] | undefined>;
 	/** 断开并停止重连，丢弃待发列表。连接关闭后完成。 */
 	close(): Promise<void>;
 };
@@ -488,10 +490,10 @@ export function openConnection(options: ConnectionOptions): Connection {
 	}
 
 	/**
-	 * 发一个只读的请求（列出对话或模型、读取用量或任务）：没连上、断线或后端回错时设置 error，返回 undefined；成功时清除 error。
+	 * 发一个不带参数的请求。没连上、断线或后端回错时设置 error，返回 undefined。成功时清除 error。
 	 * what 是提示里的动作，比如"读取对话列表"。
 	 */
-	async function read<T extends "list" | "models" | "usage" | "tasks">(
+	async function read<T extends "list" | "models" | "usage" | "tasks" | "mcp">(
 		type: T,
 		what: string,
 	): Promise<ResultValue[T] | undefined> {
@@ -503,7 +505,7 @@ export function openConnection(options: ConnectionOptions): Connection {
 		try {
 			result = await request({ type });
 		} catch {
-			update({ error: `${what}失败：连接断开` });
+			update({ error: type === "mcp" ? "连接断开，未能确认 MCP 重载是否生效" : `${what}失败：连接断开` });
 			return undefined;
 		}
 		if (!result.ok) {
@@ -732,6 +734,10 @@ export function openConnection(options: ConnectionOptions): Connection {
 		},
 		async tasks() {
 			return read("tasks", "读取任务");
+		},
+		/** 触发一次后端重载并取得本次结果。 */
+		async mcp() {
+			return read("mcp", "重载 MCP 服务");
 		},
 		close() {
 			if (!closing) {

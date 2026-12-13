@@ -87,7 +87,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 	const releaseLock = acquireLock(dataDir);
 	const failed = Promise.withResolvers<unknown>();
 	const exa = new ExaConnection(options.web?.exa);
-	const mcp = new McpServices(log, { sandbox: options.sandbox });
+	let mcp: McpServices | undefined;
 	const execution = openExecution({ dataDir, sandbox: options.sandbox, log });
 	let memory: Memory | undefined;
 	let harness: Harness | undefined;
@@ -129,9 +129,10 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		const root = await ensureRootConversation(harness, defaultModel);
 		// 处理函数用的时钟和 Harness 的一样：测试传了假时钟时用它，tga serve 用 pi-durable 的默认值 Date.now。
 		const now = options.clock?.now ?? Date.now;
-		gateway = await startGateway({ harness, models: modelConfig, memory, token, port: options.port, log, now });
+		mcp = new McpServices(dataDir, backend.registry, log, { sandbox: options.sandbox });
+		gateway = await startGateway({ harness, models: modelConfig, mcp, memory, token, port: options.port, log, now });
 		// 在监听成功后才联系外部服务。配置、网络异常不影响普通对话，也不记录可能带密钥的异常原文。
-		void mcp.start(dataDir, backend.registry).catch(() => log("加载 MCP 服务失败"));
+		void mcp.reload().catch(() => log("加载 MCP 服务失败"));
 		// 开始监听以后才接着做上次没做完的工作：端口被占用等启动失败时，上次的模型请求、网页请求不会先重新发出去。
 		// 监听之后、这里之前收到的请求照常处理：只读的请求不启动 pi-durable 的调度，submit、abort 会顺带启动它（规范 2.2）。
 		harness.resume();
@@ -154,7 +155,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		gateway?.stopAccepting();
 		await memory?.stopBackground();
 		await harness?.close(BACKGROUND_CONTEXT).catch(() => {});
-		await Promise.all([exa.close(), mcp.close()]);
+		await Promise.all([exa.close(), mcp?.close()]);
 		execution.close();
 		memory?.close();
 		await gateway?.closeConnections();

@@ -1124,6 +1124,10 @@ describe("读取用量和任务（B-8）", () => {
 		await probe.connection.setModel({ provider: "faux", modelId: "nope" });
 		expect(await probe.connection.tasks()).toEqual({ now: expect.any(Number), groups: [] });
 		expect(probe.connection.state.error).toBeUndefined();
+
+		await probe.connection.setModel({ provider: "faux", modelId: "nope" });
+		expect(await probe.connection.mcp()).toEqual({ items: [] });
+		expect(probe.connection.state.error).toBeUndefined();
 	});
 
 	it("没连上时不能读取用量和任务，并提示原因", async () => {
@@ -1132,6 +1136,8 @@ describe("读取用量和任务（B-8）", () => {
 		expect(probe.connection.state.error).toBe("没有连上后端，无法读取用量");
 		expect(await probe.connection.tasks()).toBeUndefined();
 		expect(probe.connection.state.error).toBe("没有连上后端，无法读取任务");
+		expect(await probe.connection.mcp()).toBeUndefined();
+		expect(probe.connection.state.error).toBe("没有连上后端，无法重载 MCP 服务");
 	});
 });
 

@@ -59,9 +59,11 @@ describe("tga cli", () => {
 		}
 		expect(stdout).toContain("/model dream off 关闭所有对话的记忆整理，保留已有记忆");
 		expect(stdout).toContain("/model dream     选择所有对话共用的记忆整理模型，不改变聊天模型");
-		// Esc 那一行里也写着 /usage、/tasks，所以命令要按行查。
+		// 命令要按行查，确保每个命令都有独立的说明。
 		expect(stdout).toMatch(/^ {2}\/usage +看用量/mu);
 		expect(stdout).toMatch(/^ {2}\/tasks +看后台在干什么/mu);
+		expect(stdout).toMatch(/^ {2}\/mcp +重载后端 mcp.json/mu);
+		expect(stdout).toContain("配置格式有误时原有权限仍在");
 		expect(stdout).toContain("--config <文件>");
 		expect(stderr).toBe("");
 	}, 30_000);

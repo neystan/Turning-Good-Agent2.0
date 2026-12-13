@@ -83,6 +83,8 @@ const AttachedNotesRequest = obj({
 const UsageRequest = obj({ type: lit("usage"), id: NonEmpty });
 /** 所有对话里还没做完的后台的活（阶段文档 B-8 的 6.3）。 */
 const TasksRequest = obj({ type: lit("tasks"), id: NonEmpty });
+/** 重读整个后端共用的 mcp.json，配置只从后端磁盘取得。 */
+const McpRequest = obj({ type: lit("mcp"), id: NonEmpty });
 
 const RequestSchema = union([
 	WatchRequest,
@@ -100,6 +102,7 @@ const RequestSchema = union([
 	AttachedNotesRequest,
 	UsageRequest,
 	TasksRequest,
+	McpRequest,
 ]);
 const requestValidator = compile(RequestSchema);
 
@@ -144,6 +147,17 @@ export type ResultValue = {
 	 * now 是后端（Harness）的时钟，"跑了多久""做了多久"按它算，不用 CLI 自己的时钟。
 	 */
 	tasks: { now: number; groups: TaskGroup[] };
+	/** 有 problems 表示整份配置未生效，items 仍列出当前有效的服务。 */
+	mcp: { items: McpStatus[]; problems?: string[] };
+};
+
+/** 一个服务可公开的状态。只返回工具数和安全的诊断，不传启动参数、服务地址和密钥。 */
+export type McpStatus = {
+	name: string;
+	type: "http" | "stdio";
+	connected: boolean;
+	tools: number;
+	problems: string[];
 };
 
 /** /tasks 里的一组：为这个对话干活的任务，先定时任务（按下次的时间）、再后台命令（按编号）、再子 agent（按开始的时间）。 */

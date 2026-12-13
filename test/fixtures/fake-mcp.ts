@@ -10,7 +10,7 @@ type Request = {
 	params?: { cursor?: string; name?: string; arguments?: Record<string, unknown> };
 };
 type Response = { result?: unknown; error?: { code: number; message: string }; status?: number; redirect?: string };
-type Answer = (request: Request) => Response | undefined;
+type Answer = (request: Request) => Response | undefined | Promise<Response | undefined>;
 
 /** 发出一条 MCP 回应。没有 id 的通知和 DELETE 直接确认，只有初始化返回会话编号。 */
 function reply(res: ServerResponse, request: Request, id: number | undefined, response: Response): void {
@@ -44,7 +44,7 @@ export async function fakeMcp(answer: Answer) {
 		} else if (message.id === undefined) {
 			response = {};
 		} else {
-			response = answer(request);
+			response = await answer(request);
 		}
 		if (response) reply(res, request, message.id, response);
 	});
