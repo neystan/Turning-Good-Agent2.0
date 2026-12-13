@@ -143,25 +143,43 @@ function relocate(text: string, profile: Profile): Span[] {
 	return retained;
 }
 
-/** 去掉为定位插入或多行替换而重复的原文，单行改写仍沿用这段原有的依据。 */
-function trimAnchor(start: number, old: string, text: string) {
-	if (text.endsWith(old)) return { start, end: start, text: text.slice(0, text.length - old.length) };
-	if (text.startsWith(old))
-		return { start: start + old.length, end: start + old.length, text: text.slice(old.length) };
-	if (old.includes("\n") || text.includes("\n")) {
-		let left = 0,
-			right = 0;
-		while (left < old.length && old[left] === text[left]) left++;
-		while (right < Math.min(old.length, text.length) - left && old.at(-right - 1) === text.at(-right - 1)) right++;
-		// 相邻两条可能都以相同的列表符号开头。改写时只剥去整行，避免拆开字符或把列表符号留给旧行。
-		if (left + right < Math.min(old.length, text.length)) {
-			left = old.slice(0, left).lastIndexOf("\n") + 1;
-			const tail = old.slice(old.length - right);
-			right = tail.includes("\n") ? tail.length - tail.indexOf("\n") : 0;
-		}
-		return { start: start + left, end: start + old.length - right, text: text.slice(left, text.length - right) };
+/** 只调整来源区间。单行改写保留这段的依据，多行增删优先从行首切开。 */
+function trimAnchor(original: string, { start, end, text }: Change, limit: number) {
+	const old = original.slice(start, end);
+	if (!old.includes("\n") && !text.includes("\n")) {
+		if (text.endsWith(old)) return { start, end: start, text: text.slice(0, text.length - old.length) };
+		if (text.startsWith(old)) return { start: end, end, text: text.slice(old.length) };
+		return { start, end, text };
 	}
-	return { start, end: start + old.length, text };
+	// 只带上一行定位时，行尾换行符在替换区间之外。可以借它平移切点，不能借用相邻修改的原文。
+	const tail = end < limit && original[end] === "\n" ? "\n" : "";
+	const before = old + tail,
+		after = text + tail;
+	// 独立计算相同的前后缀，允许重叠。按码点比较，位置仍是字符串下标。
+	let left = 0,
+		right = 0;
+	for (const point of before) {
+		if (!after.startsWith(point, left)) break;
+		left += point.length;
+	}
+	for (const point of [...before].reverse()) {
+		if (!after.endsWith(point, after.length - right)) break;
+		right += point.length;
+	}
+	const shorter = Math.min(before.length, after.length);
+	const lineStart = before.slice(0, left).lastIndexOf("\n") + 1;
+	if (left + right >= shorter) {
+		// 纯插入或删除在 [shorter - right, left] 内的切法等价。优先让列表符号和正文归到同一行。
+		if (lineStart >= shorter - right && (lineStart > 0 || start === 0 || original[start - 1] === "\n"))
+			left = lineStart;
+		right = shorter - left;
+	} else {
+		// 多行改写只剥去两端没变的整行。
+		left = lineStart;
+		const newline = before.indexOf("\n", before.length - right);
+		right = newline < 0 ? 0 : before.length - newline;
+	}
+	return { start: start + left, end: start + before.length - right, text: after.slice(left, after.length - right) };
 }
 
 /** 档案写入仍按精确替换核准的范围执行。插入的新字不继承相邻文字的来源。 */
@@ -179,8 +197,9 @@ function profileChanges(batch: Batch, saved: Profile, time: string, intent: Inte
 			};
 		})
 		.sort((a, b) => a.start - b.start);
-	for (const change of changes.toReversed()) {
-		const { start, end, text } = trimAnchor(change.start, tgaMd.slice(change.start, change.end), change.text);
+	for (let i = changes.length - 1; i >= 0; i--) {
+		const change = changes[i];
+		const { start, end, text } = trimAnchor(tgaMd, change, changes[i + 1]?.start ?? tgaMd.length);
 		if (start === end && !text) continue;
 		const delta = text.length - (end - start);
 		const retained: Span[] = [];

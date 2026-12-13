@@ -629,7 +629,7 @@ describe("定时整理和恢复", () => {
 		]);
 	});
 
-	it.each(["前", "后"])("在旧行%s插入偏好，白天再改档案，下次整理仍能分别追溯两行", async (direction) => {
+	it.each(["前", "后", "之间"])("在旧行%s插入偏好，白天再改档案，下次整理仍能分别追溯整行", async (direction) => {
 		const { dir, clock, server, faux, user } = await setup();
 		const path = join(dir, "TGA.md");
 		/** 按当天的新原话提交一次精确替换。 */
@@ -641,16 +641,16 @@ describe("定时整理和恢复", () => {
 			await clock.advanceTo(day(n));
 			await asleep(server, day(n + 1));
 		}
-		/** 按实际落盘位置核对整条偏好的来源。 */
+		/** 连行首的列表符号和行尾的换行符一起核对。 */
 		async function check(line: string, id: number) {
 			const text = await readFile(path, "utf8");
-			const start = text.indexOf(line);
+			const start = text.indexOf(`${line}\n`);
 			expect(start).toBeGreaterThan(0);
 			const spans = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;
-			const hits = spans.filter((s) => s.start < start + line.length && s.end > start);
+			const hits = spans.filter((s) => s.start < start + line.length + 1 && s.end > start);
 			expect(hits).toHaveLength(1);
 			expect(hits[0].start).toBeLessThanOrEqual(start);
-			expect(hits[0].end).toBeGreaterThanOrEqual(start + line.length);
+			expect(hits[0].end).toBeGreaterThanOrEqual(start + line.length + 1);
 			expect(hits[0].sources).toMatchObject([{ entryId: id }]);
 		}
 		const a = "- 偏好中文",
@@ -659,7 +659,9 @@ describe("定时整理和恢复", () => {
 		faux.setResponses([fauxAssistantMessage("好的")]);
 		await ask(server.root, "今后先给结论");
 		const [, second] = await userEntryIds(server.root);
-		await change(14, second, a, direction === "前" ? `${b}\n${a}` : `${a}\n${b}`);
+		const tail = direction === "之间" ? "\n- 喜欢简短" : "";
+		await change(14, second, a + tail, direction === "前" ? `${b}\n${a}` : `${a}\n${b}${tail}`);
+		await check("- 喜欢简短", user);
 		await check(a, user);
 		await check(b, second);
 		faux.setResponses([
@@ -682,6 +684,57 @@ describe("定时整理和恢复", () => {
 		const spans = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;
 		const text = await readFile(path, "utf8");
 		expect(spans.some((s) => text.slice(s.start, s.end).includes(a))).toBe(false);
+	});
+
+	it("带下一行定位删除整行，单行改写保留本行依据，来源边界不拆开表情", async () => {
+		const { dir, clock, server, faux, user } = await setup();
+		/** 每晚用当日的条目作为本次精确替换的依据。 */
+		async function change(n: number, entry: number, edits: { oldText: string; newText: string }[]) {
+			faux.setResponses([
+				json({ candidates: [{ content: "回答偏好", entryIds: [entry] }] }),
+				json({ ...empty, tgaMdEdits: edits.map((edit) => ({ ...edit, from: ["c1"] })) }),
+			]);
+			await clock.advanceTo(day(n));
+			await asleep(server, day(n + 1));
+		}
+		await change(13, user, [{ oldText: "", newText: "## 用户\n- 喜欢简短\n- 😀中文" }]);
+		faux.setResponses([fauxAssistantMessage("记下了")]);
+		await ask(server.root, "临时偏好");
+		const [, temporary] = await userEntryIds(server.root);
+		const old = "- 是\n- 喜欢简短";
+		await change(14, temporary, [{ oldText: "- 喜欢简短", newText: old }]);
+		faux.setResponses([fauxAssistantMessage("已修改")]);
+		await ask(server.root, "撤销临时偏好并修改用语");
+		const [, , updated] = await userEntryIds(server.root);
+		await change(15, updated, [
+			{ oldText: old, newText: "- 喜欢简短" },
+			{ oldText: "- 😀中文", newText: "- 😃英文" },
+		]);
+		const text = await readFile(join(dir, "TGA.md"), "utf8");
+		expect(text).toBe("## 用户\n- 喜欢简短\n- 😃英文\n");
+		const spans = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;
+		const parts = spans
+			.toSorted((a, b) => a.start - b.start)
+			.map((span) => [
+				text.slice(span.start, span.end),
+				span.sources.map((source) => (source.kind === "手写" ? 0 : source.entryId)),
+			]);
+		expect(parts).toEqual([
+			["## 用户\n", [user]],
+			["- 喜欢简短\n", [user]],
+			["- 😃英文", [user, updated]],
+			["\n", [user]],
+		]);
+
+		// 两个表情的第一个 UTF-16 码元相同。带着换行定位时也必须在两个完整码点之间切开。
+		faux.setResponses([fauxAssistantMessage("已更新")]);
+		await ask(server.root, "再加一个表情");
+		const extra = (await userEntryIds(server.root)).at(-1)!;
+		await change(16, extra, [{ oldText: "- 😃英文\n", newText: "- 😀😃英文\n" }]);
+		const after = await readFile(join(dir, "TGA.md"), "utf8");
+		const next = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;
+		const added = next.find((span) => span.sources.some((s) => s.kind !== "手写" && s.entryId === extra))!;
+		expect(after.slice(added.start, added.end)).toBe("😀");
 	});
 
 	it("档案不是合法 UTF-8 时本轮记失败，次日修好后补提取，原文不丢", async () => {
