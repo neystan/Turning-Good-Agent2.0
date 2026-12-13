@@ -3,7 +3,7 @@
 把 TGA 的后端部署到一台 Ubuntu 24.04 服务器上：
 
 - 后端由 systemd 以专门的 tga 账户常驻，只监听 127.0.0.1；开发者电脑上的 CLI 经 SSH 隧道连过去；
-- 读、写、编辑、bash 四个工具在一个 Podman 容器里执行，容器读不到后端的数据和密钥（第 9 节）；
+- 读、写、编辑、bash 和配置的 stdio MCP 服务在同一个 Podman 容器里执行。HTTP MCP 服务由后端直接连接（第 5、9 节）。
 - 每周把数据加密备份到 GitHub 私有仓库（第 7、8 节）。
 
 为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）"和"执行环境隔离（B-2）"。
@@ -154,7 +154,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 
    第一次同样会建好文件、提示没有 token。`server` 保持默认的 `ws://127.0.0.1:7420`，`token` 填本机 `~/.tgagent/server/token` 的内容。两份配置各自记着当前对话，可以同时开两个 CLI。本机的后端不带 `--sandbox`，工具直接在你的电脑上执行，不隔离。
 
-## 5. 查看和修改 TGA.md、笔记、skill、models.json
+## 5. 查看和修改 TGA.md、笔记、skill、models.json 和 MCP 服务
 
 - 可以直接问 TGA：让它把 TGA.md 的内容告诉你，或者让它改（`edit_tga_md`）；笔记也一样，让它搜（`recall`），记、改、删（`note`）。
 - 也可以在服务器上改。`sudoedit` 先把文件复制一份给你编辑，保存时以 tga 的身份写回去，归属和权限不变：
@@ -213,6 +213,46 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 - 在服务器上执行 `sudo -u tga tail -n 5 /home/tga/.tgagent/server/dreaming.jsonl` 查看最近五轮。用自定义 `--data` 时换成对应目录。首次运行结束前可能没有文件。简报和数据目录一起备份，不进入对话。
 - 每行一轮，时间用 UTC。看 `status` 区分 `idle`（无新增原话）、`completed`（完成）、`partial`（部分完成）和 `failed`（失败）。有失败时看 `failedBatches` 和 `reason`。`droppedBatches` 是其中累计失败 3 轮后放弃的段或批数。这些内容不会再自动重做，原始对话仍可查。认证或额度有问题时先检查所选模型。费用为 `null` 表示未知，`incompleteUsage` 为真说明用量可能不全。
 
+### 5.1 配置 MCP 服务
+
+后端和 CLI 都要先更新到支持 MCP 的版本（第 3 节）。不使用 MCP 时可以省略配置文件。要启用时，在服务器上编辑后端数据目录里的 `mcp.json`。用自定义 `--data` 时换成对应目录。
+
+```bash
+sudoedit -u tga /home/tga/.tgagent/server/mcp.json
+sudo chmod 600 /home/tga/.tgagent/server/mcp.json
+```
+
+以下地址、程序和凭据均为虚构。使用时只保留需要的服务，换成实际的地址、启动命令和工具原名。
+
+```json
+{
+  "mcpServers": {
+    "weather": {
+      "type": "http",
+      "url": "https://weather.example.com/mcp",
+      "headers": { "Authorization": "Bearer EXAMPLE_ONLY" },
+      "enabledTools": ["forecast"]
+    },
+    "catalog": {
+      "command": "/usr/bin/node",
+      "args": ["/opt/example-catalog/server.mjs"],
+      "env": { "CATALOG_KEY": "EXAMPLE_ONLY" },
+      "enabledTools": ["lookup"]
+    }
+  }
+}
+```
+
+- **HTTP** 由后端带上 `headers` 直连服务。携带凭据时请使用可信的 HTTPS 地址。容器无需拿到请求头。
+- **stdio** 的程序和依赖要先装在 agent 容器里。示例中的路径是容器内的路径，默认工作目录是 `/workspace`。重建容器后，镜像里没有的软件要重新安装。容器或程序不可用时，该服务连接失败。
+- 凭据放在后端的配置文件中，不要写进 `args`、工作文件夹或仓库。后端只把该服务的 `env` 交给对应程序。同一容器内的其他进程仍可能读到这些变量。请使用权限受限的凭据，服务返回的内容也会交给模型。
+- **授权** 对所有主对话、子 agent 和定时任务生效。调用前没有逐次审批。建议用 `enabledTools` 逐项列出服务返回的工具原名，例如 `lookup`。省略这个字段会开放全部工具，也包括下次发现的新增工具。
+
+**保存后在 CLI 执行 `/mcp`**，查看每个服务的连接状态和可用工具数。配置改动无需重启后端。已有对话的下一次模型请求使用新清单。未改动的正常连接会重新获取工具清单。
+
+- 要收回某个服务的全部工具权限，设 `"enabledTools": []`，重载后确认显示已连接、可用工具数为 0。此时服务仍会启动和连接。要停用服务，删除对应条目。要停用全部服务，保存 `{"mcpServers":{}}` 后重载。已经发出的调用可以收尾。
+- 如果面板提示 **mcp.json 未生效**，后端会继续使用上次有效配置，旧权限仍在。修好文件后再次执行 `/mcp`，核对服务和工具数。若配置有效但个别服务连接失败，该服务的旧权限已撤下。检查地址、容器状态或程序路径，修复后再执行 `/mcp`。
+
 ## 6. 常用检查
 
 | 检查 | 命令 | 应该看到 |
@@ -240,7 +280,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 每周一服务器时间 0 点，服务器把数据目录加密后上传到你的 GitHub 私有仓库，每次一个 Release，旧的不删；服务器关机错过了，开机后补跑。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）""备份改为每周一次，旧备份不删"和"备份分成两个包，工作文件夹单独打、有上限"。
 
 - 一次备份是一个 Release，标签是 `backup-<UTC 时间>`，里面两个加密的包：
-  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、TGA.md、笔记（`memory/` 里的文件）和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，全文索引 `memory/index.db`（派生的，后端启动时重建），向量模型 `models/`（后端启动时重新下载），以及没写完的临时文件。
+  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、可选的 mcp.json（含服务凭据）、TGA.md、笔记（`memory/` 里的文件）和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，全文索引 `memory/index.db`（派生的，后端启动时重建），向量模型 `models/`（后端启动时重新下载），以及没写完的临时文件。
   - `tga-workspace-<UTC 时间>.tar.age`：workspace/，各对话的工作文件夹和 skill。
 - 分成两个包、先传第一个，是为了工作文件夹的包传不成时不连累 tga.db。工作文件夹的包加密后超过 2000 MiB 就不传（GitHub 要求每个附件小于 2 GiB）：这一次的 Release 里只有第一个包，备份的服务显示失败，日志里写着原因。这时让 agent 清理工作文件夹，或者自己清理（9.4）；不清理的话，工作文件夹就一直不进备份。
 - 不备份容器本身：agent 在容器里装的软件、`/workspace` 以外的文件都不在备份里，重建容器以后要重新装。
@@ -321,7 +361,7 @@ tar -xf tga-backup.tar
 tar -xf tga-workspace.tar
 ```
 
-得到一个 `server/` 目录：TGA.md、models.json、`memory/` 里的笔记和 workspace/ 里的文件可以直接看；tga.db 用 sqlite3 或 DB Browser for SQLite 打开。备份里没有全文索引 `memory/index.db`，还原以后后端启动时重建。
+解压后的 `server/` 目录可能含有带凭据的 `models.json` 和 `mcp.json`，请妥善保管。TGA.md、`memory/` 里的笔记和 workspace/ 里的文件可以直接看。tga.db 用 sqlite3 或 DB Browser for SQLite 打开。备份里没有全文索引 `memory/index.db`，还原以后后端启动时重建。
 
 只有 `tga-backup-…` 一个附件的 Release 有两种，解开就分得出来：`server/` 里有 `workspace/` 的，是早先的备份，那时只打一个包；没有的，是那一次工作文件夹没备份成（第 7 节）。
 
@@ -362,7 +402,7 @@ tar -xf tga-workspace.tar
    - 工作文件夹里的文件，归属照备份里记的还原，不统一改成 tga：容器里别的用户的文件还归那个用户。
    - 这份备份只有一个包时（8.1 末尾）：早先的备份，跳过第二条 `tar`，其余照做；工作文件夹没备份成的那种，工作文件夹只能留着现在的，跳过第二条 `tar`，第三条改成 `sudo mv /var/lib/tga-sandbox/workspace.before-restore /var/lib/tga-sandbox/workspace`。
 
-4. 重新挂上，启动容器和后端。
+4. 如有 `mcp.json`，先核对恢复出来的服务、凭据和工具白名单，避免重新启用已撤销的权限。确认后重新挂载，启动容器和后端。
 
    ```bash
    sudo mount /home/tga/.tgagent/server/workspace
@@ -371,7 +411,7 @@ tar -xf tga-workspace.tar
    sudo journalctl -u tga -n 20   # 看到"已启动"
    ```
 
-5. 重开 CLI：开着的 CLI 会继续显示恢复前的内容，新的内容显示不出来。
+5. 重开 CLI，否则仍会显示恢复前的内容，看不到新消息。配置过 MCP 时用 `/mcp` 核对服务状态和可用工具数。
 6. 确认没问题以后，删掉改名留着的两个旧目录和传上去的包：
 
    ```bash
@@ -380,9 +420,9 @@ tar -xf tga-workspace.tar
 
 ## 9. 执行环境的容器
 
-读、写、编辑、bash 四个工具不在服务器上直接执行，在一个 Podman 容器里执行。这个容器是 agent 自己的电脑：
+读、写、编辑、bash 和 stdio MCP 服务在同一个 Podman 容器里执行。
 
-- 它在里面是 root，可以装软件；看不到 models.json、tga.db、令牌和 TGA.md，也看不到后端进程。
+- agent 在容器内是 root，可以装软件。容器看不到后端的 models.json、mcp.json、tga.db、令牌、TGA.md 和后端进程。stdio 服务能收到为它配置的环境变量（5.1）。
 - 有两处和普通的电脑不一样，都只管 agent 在容器里另建的普通用户，root 不受影响：
   - 用不了 sudo（`tga.service` 的加固选项连带的）。你自己照 9.2 进去时没有这个限制。
   - 进不了 `/workspace`：它归 root、权限 0700。agent 要让这个用户用，得自己放开权限；放开以后，服务器上别的账户还是进不去（9.1 第 3 步）。
