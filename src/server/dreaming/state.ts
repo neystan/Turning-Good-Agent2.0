@@ -18,7 +18,7 @@ export type Run = Pending & {
 	reason?: string;
 	stopped?: boolean;
 	done: number;
-	writing?: { intent: Intent; candidates: Candidate[] };
+	writing?: { intent: Intent; candidates: Candidate[]; retries?: number };
 };
 type DreamingState = {
 	model?: ModelRef;

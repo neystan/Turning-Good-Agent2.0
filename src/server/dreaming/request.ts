@@ -77,7 +77,7 @@ export async function requestJson<T>(request: Request<T>, context: Context) {
 			return { kind: "split" } as const;
 		if (response.stopReason === "aborted") return { kind: "stop", reason: "记忆整理被中断" } as const;
 		if (response.stopReason === "error") {
-			if (isRetryableAssistantError(response)) return { kind: "failed", reason: "模型重试后仍失败" } as const;
+			if (isRetryableAssistantError(response)) return { kind: "stop", reason: "整理模型暂时不可用" } as const;
 			return { kind: "stop", reason: "整理模型请求失败，无法重试" } as const;
 		}
 		const value = validate(parse(response));

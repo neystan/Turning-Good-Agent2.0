@@ -12,7 +12,7 @@ import { type Intent, StalePlan, writeBatch } from "./write.ts";
 
 export type Services = { harness: Harness; scan: ScanSubmissions; dataDir: string; memory: Memory };
 export type Hooks = { services: () => Services };
-export type Checkpoint = { phase: "wait"; due: number } | { phase: "wake"; due: number; retries?: number };
+export type Checkpoint = { phase: "wait"; due: number } | { phase: "wake"; due: number };
 const MAX_ATTEMPTS = 3;
 type Runtime = TaskRuntime<{ firstDue: number }, Checkpoint, null, Hooks>;
 

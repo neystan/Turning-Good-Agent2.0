@@ -17,7 +17,7 @@ function nextWake(after: number): number {
 
 /**
  * 第一次先睡到启用时算出的时间。重启错过多天时只醒一次，时钟往回拨时也不再安排同一个时间。
- * 写入或索引中断后按分钟恢复三次。仍未成功就保留清单，等次日再恢复。
+ * 每份清单写入或更新索引中断后按分钟恢复三次。仍未成功就保留清单，等次日再恢复。
  */
 export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null, Hooks>({
 	name: "tga.dreaming",
@@ -29,18 +29,29 @@ export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null, H
 			return runtime.sleepUntil(due, { phase: "wake", due }, context);
 		},
 		wake: async (task, runtime, context) => {
-			const { due, retries = 0 } = task.state.checkpoint;
+			const { due } = task.state.checkpoint;
 			try {
 				await runDreaming(runtime, due, context, nextWake);
 			} catch (error) {
 				runtime.signal.throwIfAborted();
-				const writing = (await runtime.snapshot(DreamingDoc, context))?.active?.writing;
-				const soon = writing && retries < 3;
-				const until = soon ? runtime.now() + 60_000 : nextWake(runtime.now());
+				const now = runtime.now();
+				let soon = false;
+				// 次数随清单一起保存和移除。简报等其他故障不占用下一份清单的重试次数。
+				await runtime.commit(async (tx) => {
+					const writing = (await tx.doc(DreamingDoc)).active?.writing;
+					if (writing && (writing.retries ?? 0) < 3) {
+						writing.retries = (writing.retries ?? 0) + 1;
+						soon = true;
+					}
+					return {
+						status: "sleeping",
+						until: soon ? now + 60_000 : nextWake(now),
+						checkpoint: { phase: "wake", due },
+					};
+				}, context);
 				runtime.report(
 					new Error(`记忆整理未完成（${errorCode(error)}），${soon ? "一分钟后" : "下次唤醒时"}从断点继续`),
 				);
-				await runtime.sleepUntil(until, { phase: "wake", due, retries: retries + 1 }, context);
 			}
 		},
 	},

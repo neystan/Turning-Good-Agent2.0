@@ -3,6 +3,7 @@ import { appendFile, chmod, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { type FauxResponseFactory, fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { DEFAULT_RETRY_POLICY } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import { appendReport, countUsage, type Report, totals } from "../src/server/dreaming/report.ts";
 import { requestJson } from "../src/server/dreaming/request.ts";
@@ -164,6 +165,59 @@ describe("定时整理和恢复", () => {
 		expect((await reports(dir)).at(-1)).toMatchObject({ status: "completed", modelCalls: 2, droppedBatches: 0 });
 	});
 
+	it.each(["提取", "整理"])("%s连续三晚遇到服务繁忙，不消耗单项次数，第四晚处理两项", async (stage) => {
+		const { server, clock, faux, dir, user } = await setup();
+		// 先让两段或两批各有一次内容错误，核对整轮中止既不增加次数也不清零。
+		const extract = stage === "提取";
+		if (extract) {
+			const other = await newConversation(server);
+			faux.setResponses([fauxAssistantMessage("第二个回答")]);
+			await ask(other, "第二个问题");
+		}
+		const candidates = Array.from({ length: 4 }, (_, i) => ({ entryIds: [user], content: `演示候选${i}` }));
+		faux.setResponses([...(extract ? [] : [json({ candidates })]), json({}), json({}), json({}), json({})]);
+		await clock.advanceTo(day(13));
+		await asleep(server, day(14));
+		/** 核对两项都留在待办，且每一项的累计失败次数未变。 */
+		async function checkPending() {
+			const pending = (await server.harness.snapshot(DreamingDoc, ctx))?.pending;
+			if (extract) expect(pending?.ranges.map((r) => r.attempts)).toEqual([1, 1]);
+			else expect(pending?.groups.map((group) => group.map((c) => c.attempts))).toEqual([[1, 1, 1], [1]]);
+		}
+		await checkPending();
+		const ok = json(extract ? { candidates: [] } : empty);
+		// 保留 pi 的错误分类和重试次数，只省去重试之间的实际等待。
+		const delay = DEFAULT_RETRY_POLICY.baseDelayMs;
+		DEFAULT_RETRY_POLICY.baseDelayMs = 0;
+		try {
+			for (const n of [14, 15, 16]) {
+				const busy = fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded" });
+				faux.setResponses([busy, busy, busy, busy, ok]);
+				await clock.advanceTo(day(n));
+				await asleep(server, day(n + 1));
+				expect(faux.getPendingResponseCount()).toBe(1);
+				expect((await reports(dir)).at(-1)).toMatchObject({
+					modelCalls: 4,
+					droppedBatches: 0,
+					reason: "整理模型暂时不可用",
+				});
+				await checkPending();
+			}
+		} finally {
+			DEFAULT_RETRY_POLICY.baseDelayMs = delay;
+		}
+		faux.setResponses([ok, ok]);
+		await clock.advanceTo(day(17));
+		await asleep(server, day(18));
+		expect((await reports(dir)).at(-1)).toMatchObject({
+			status: "completed",
+			modelCalls: 2,
+			failedBatches: 0,
+			droppedBatches: 0,
+		});
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending).toBeUndefined();
+	});
+
 	it("准备写笔记失败仍处理后续批次，累计三次放弃该批，简报记用量，原话和文件不变", async () => {
 		const { server, dir, clock, faux, user, logs } = await setup();
 		const path = join(dir, "memory", "global.md");
@@ -236,6 +290,35 @@ describe("定时整理和恢复", () => {
 		await clock.advanceTo(day(14));
 		await asleep(server, day(15));
 		expect(await reports(dir)).toMatchObject([{ status: "completed", modelCalls: 2, notes: { added: 1 } }]);
+	});
+
+	it("同一轮的两份清单分别重试，第一份用两次，第二份仍有三次", async () => {
+		const { server, clock, faux, dir, user } = await setup();
+		const candidates = Array.from({ length: 4 }, (_, i) => ({ entryIds: [user], content: `演示任务${i}` }));
+		/** 两批各写一条，重试时不再生成方案。 */
+		const add: FauxResponseFactory = ({ messages }) => {
+			const [item] = JSON.parse(String(messages[1].content)).candidates;
+			return json({ ...empty, notes: [{ action: "add", scope: "global", from: [item.id], content: item.content }] });
+		};
+		faux.setResponses([json({ candidates }), add, add]);
+		const original = atomic.writeAtomically;
+		let attempts = 0;
+		const spy = vi.spyOn(atomic, "writeAtomically").mockImplementation(async (...args) => {
+			attempts++;
+			if (attempts !== 3 && attempts !== 7) throw new Error("模拟写入失败");
+			await original(...args);
+		});
+		try {
+			for (const minute of [0, 1, 2, 3, 4, 5]) {
+				await clock.advanceTo(day(13) + minute * 60_000);
+				await asleep(server, minute === 5 ? day(14) : day(13) + (minute + 1) * 60_000);
+			}
+			expect(attempts).toBe(7);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(await reports(dir)).toMatchObject([{ status: "completed", modelCalls: 3, notes: { added: 2 } }]);
+		expect(await server.memory.searchNotes("演示任务", ["global"], 10)).toHaveLength(2);
 	});
 
 	it("全局与独享同时互换，合并两个手写来源后再拆分，写后编号、来源和索引均可重读", async () => {
