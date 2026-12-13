@@ -282,6 +282,27 @@ describe("MCP 后端的启动、恢复和关闭", () => {
 		}
 	});
 
+	it("关停时，已经受理的慢重载和排队重载都不能报告成功", async () => {
+		const dir = await tempDataDir();
+		const slow = await fakeMcp(() => undefined);
+		const { server } = await start(dir);
+		const first = await connect(server.port, server.token);
+		const second = await connect(server.port, server.token);
+		// 先等启动时的读取结束，无配置时仍应正常返回空清单。
+		expect(await reload(first)).toEqual({ items: [] });
+		await configure(dir, slow.url, ["lookup"]);
+		const loading = first.request({ type: "mcp" });
+		await vi.waitFor(() => expect(slow.requests.some((r) => r.method === "tools/list")).toBe(true));
+		const queued = second.request({ type: "mcp" });
+		// 同一连接的下一条消息已经得到回应，说明前一条已进网关，无需靠延时猜测顺序。
+		expect(await second.request({ type: "list" })).toMatchObject({ ok: true });
+		await server.close();
+		const unavailable = { ok: false, error: { code: "unavailable", message: "后端正在关闭" } };
+		expect(await Promise.all([loading, queued])).toMatchObject([unavailable, unavailable]);
+		expect(slow.requests.filter((r) => r.method === "initialize")).toHaveLength(1);
+		expect(slow.requests.filter((r) => r.method === "DELETE")).toHaveLength(1);
+	});
+
 	it("关闭后端时一并中止已撤下的旧调用和新连接的发现，排队的重载不能再启动服务", async () => {
 		const pending = await fakeMcp(({ method }) => (method === "tools/list" ? { result: { tools } } : undefined));
 		const slow = await fakeMcp(() => undefined);

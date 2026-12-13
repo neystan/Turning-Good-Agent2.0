@@ -156,7 +156,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `handlers.ts`：`handleRequest()` 处理十六种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
   - `usage()` 直接回 pi-durable 的 `Harness.usage()`（所有对话的 `pi.usage` 之和），只读。
   - `tasks` 交给 `tasks.ts` 的 `listTasks()`，带上上下文里的 `now`。
-  - `mcp` 交给后端共用的 `McpServices.reload()`。请求只含种类和编号，回应只含状态和诊断。
+  - `mcp` 由 `reloadMcp()` 调用后端共用的 `McpServices.reload()`。等待结束后再次检查关停状态，关停期间回 `unavailable`，避免把已清空的连接误报为配置为空。请求只含种类和编号，正常回应只含状态和诊断。
   - `watch()` 负责推送的顺序。
   - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
   - `listModels()` 重新读取配置并附上 `DreamingDoc` 里的整理模型。`setModel()` 为两种选择请求重新读取配置、核对模型，聊天模型由 `Conversation.configure({ model })` 修改，整理模型交给 `dreaming/task.ts` 保存。 关闭时直接传 `null`，无需加载厂商配置。

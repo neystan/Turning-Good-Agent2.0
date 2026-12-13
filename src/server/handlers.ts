@@ -117,8 +117,15 @@ function respond(context: HandlerContext, peer: Peer, request: Exclude<Request, 
 		case "tasks":
 			return listTasks(harness, context.now());
 		case "mcp":
-			return context.mcp.reload();
+			return reloadMcp(context);
 	}
+}
+
+/** 关停会中止正在发现的服务、清空连接。不能把关停时的临时状态当成重载结果。 */
+async function reloadMcp(context: HandlerContext): Promise<ResultValue["mcp"]> {
+	const result = await context.mcp.reload();
+	if (context.closing()) throw new RequestError("unavailable", "后端正在关闭");
+	return result;
 }
 
 /** 把处理请求时的异常转成错误回应。不认识的异常只把详情写进日志，回应里不带。 */

@@ -129,7 +129,7 @@
 | `addProvider` | 按接口地址认厂商，认不出时回 `bad_request`；内置厂商带了 `modelIds`、或者自定义厂商没带时，也回 `bad_request`。然后把厂商写进 models.json（4.3），回 `{ provider, created }`。文件本来就有问题时回 `invalid_config`，不写入。 |
 | `usage` | 用 pi-durable 的 `Harness.usage()` 读出所有对话的用量合计，回它的 `UsageState`：每个对话的 `pi.usage` 加起来，包括子 agent 的子对话。只读，不写任何东西，也不启动 pi-durable 的调度（pi-durable 规范 2.2）。 |
 | `tasks` | 在一次只读的 `Harness.commit()` 里读出所有对话里还没做完的后台的活，按为哪个对话干活分组，回 `{ now, groups }`（下面）。不写任何东西。 |
-| `mcp` | 重新读取后端数据目录的 `mcp.json`，返回当前服务的状态、可用工具数和问题（3.20）。所有对话共用，命令不进对话。 |
+| `mcp` | 重新读取后端数据目录的 `mcp.json`，返回当前服务的状态、可用工具数和问题（3.20）。所有对话共用，命令不进对话。后端开始关闭时，仍在排队或加载中的请求回 `unavailable`。 |
 
 `list` 给每个对话读三样：
 
