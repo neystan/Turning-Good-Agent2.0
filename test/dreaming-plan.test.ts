@@ -248,6 +248,10 @@ describe("第二阶段按批生成方案", () => {
 			expect(model).toBe("faux-2");
 			expect(messages.map((m) => m.role)).toEqual(["system", "user"]);
 			expect(messages[0]).not.toHaveProperty("toolsAdded");
+			const rules = JSON.stringify(messages[0]);
+			expect(rules).toContain("同时修正正文和 scope");
+			expect(rules).toContain("优先写进 TGA.md 的 ## 用户");
+			expect(rules).toContain("分别查询的事实分开记录");
 			expect(JSON.stringify(messages)).not.toMatch(/entryIds|sources|只在第一阶段出现的回答|确认演示改期/);
 		}
 		expect(await readFile(global, "utf8")).toBe(before);

@@ -205,6 +205,13 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
   - 放进去、改了、删了，各对话的下一次请求就用新的目录，不用重启。
   - skill 的脚本要的软件，TGA 用到时自己在容器里装；重建容器以后没了，再用到时再装。常用的加进 `deploy/sandbox/Containerfile`（9.3）。
 
+**启用和检查记忆整理（Dreaming）**
+
+- 默认关闭。开发者在 CLI 用 `/model dream` 选择整理模型，所有主对话共用，聊天模型不受影响。第一次只记下当时的末尾。以后每天按服务器的系统时区在凌晨 3 点整理新增内容，停机错过几天也只补一次。重复选择或更换模型不会重置进度。
+- 模型选择、进度、待重做的范围和批次在 `tga.db`。整理只改数据目录的 `TGA.md` 用户一节和 `memory/` 下的笔记。启用后，新增的用户原话、助手回复、当前档案和检索出的相关笔记会按阶段发给选择的整理模型，费用单独计算。
+- 在服务器上执行 `sudo -u tga tail -n 5 /home/tga/.tgagent/server/dreaming.jsonl` 查看最近五轮。用自定义 `--data` 时换成对应目录。首次运行结束前可能没有文件。简报和数据目录一起备份，不进入对话。
+- 每行一轮，时间用 UTC。看 `status` 区分 `idle`（无新增原话）、`completed`（完成）、`partial`（部分完成）和 `failed`（失败）。有失败时看 `failedBatches` 和 `reason`，下一轮接着做。认证或额度有问题时先检查所选模型。费用为 `null` 表示未知，`incompleteUsage` 为真说明用量可能不全。
+
 ## 6. 常用检查
 
 | 检查 | 命令 | 应该看到 |

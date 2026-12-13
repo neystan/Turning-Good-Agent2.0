@@ -9,7 +9,7 @@ import { DreamingDoc, setDreamModel } from "../src/server/dreaming/task.ts";
 import type { Server } from "../src/server/serve.ts";
 import * as atomic from "../src/shared/atomic-write.ts";
 import { FakeClock } from "./fixtures/fake-clock.ts";
-import { ask, entries, start, tempDataDir, userEntryIds } from "./fixtures/memory-server.ts";
+import { ask, entries, newConversation, start, tempDataDir, userEntryIds } from "./fixtures/memory-server.ts";
 import { connect } from "./fixtures/test-client.ts";
 
 const dream = { provider: "faux", modelId: "faux-2" };
@@ -255,6 +255,44 @@ describe("定时整理和恢复", () => {
 			{ status: "failed", messages: 2 },
 			{ status: "completed", messages: 2, modelCalls: 2 },
 		]);
+	});
+
+	it("开发者只改笔记正文，编号、来源和归属都不变时也不能覆盖", async () => {
+		const { dir, clock, server, faux, user, writer, memory } = await setup();
+		await memory.addNote("global", "青禾演示原稿", "n13", writer);
+		const path = join(dir, "memory", "global.md");
+		const original = await readFile(path, "utf8");
+		const manual = original.replace("青禾演示原稿", "青禾演示手工定稿");
+		faux.setResponses([
+			json({ candidates: [{ entryIds: [user], content: "青禾演示改期" }] }),
+			async () => {
+				await writeFile(path, manual);
+				return json({ ...empty, notes: [{ action: "delete", id: "n13" }] });
+			},
+		]);
+		await clock.advanceTo(day(13));
+		await asleep(server, day(14));
+		expect(await readFile(path, "utf8")).toBe(manual);
+		expect(await reports(dir)).toMatchObject([{ status: "failed", failedBatches: 1 }]);
+	});
+
+	it("全局改为独享后，其他对话已附上的旧记录也清掉", async () => {
+		const { clock, server, faux, user, writer, memory } = await setup();
+		await memory.addNote("global", "青禾演示封面", "n14", writer);
+		const other = await newConversation(server);
+		faux.setResponses([fauxAssistantMessage("知道了")]);
+		await ask(other, "青禾演示封面");
+		const ids = await userEntryIds(other);
+		expect(await memory.attachedNotes(other.id, ids)).toMatchObject([{ notes: [{ id: "n14" }] }]);
+		faux.setResponses([
+			json({ candidates: [{ entryIds: [user], content: "青禾演示封面" }] }),
+			json({ candidates: [] }),
+			json({ ...empty, notes: [{ action: "edit", id: "n14", scope: "conversation", from: ["c1"] }] }),
+		]);
+		await clock.advanceTo(day(13));
+		await asleep(server, day(14));
+		expect(await memory.searchNotes("青禾演示封面", [server.root.id], 1)).toMatchObject([{ id: "n14" }]);
+		expect(await memory.attachedNotes(other.id, ids)).toEqual([]);
 	});
 
 	it("第一阶段失败单独保留，重启后没有新消息也会重读该段，认证报错不进简报", async () => {
