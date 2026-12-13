@@ -3,6 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineTask, type Harness, type ModelRef, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { latestEntries } from "../memory/history.ts";
 import { nextRun, SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
+import { errorCode } from "../text-file.ts";
 import { type Checkpoint, type Hooks, runDreaming } from "./run.ts";
 import { DreamingDoc } from "./state.ts";
 export { DreamingDoc };
@@ -16,7 +17,7 @@ function nextWake(after: number): number {
 
 /**
  * 第一次先睡到启用时算出的时间。重启错过多天时只醒一次，时钟往回拨时也不再安排同一个时间。
- * 临时文件或索引故障保留同一轮断点，一分钟后再试。
+ * 写入或索引中断后按分钟恢复三次。仍未成功就保留清单，等次日再恢复。
  */
 export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null, Hooks>({
 	name: "tga.dreaming",
@@ -28,13 +29,18 @@ export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null, H
 			return runtime.sleepUntil(due, { phase: "wake", due }, context);
 		},
 		wake: async (task, runtime, context) => {
-			const { due } = task.state.checkpoint;
+			const { due, retries = 0 } = task.state.checkpoint;
 			try {
 				await runDreaming(runtime, due, context, nextWake);
-			} catch {
+			} catch (error) {
 				runtime.signal.throwIfAborted();
-				runtime.report(new Error("记忆整理未完成，一分钟后从断点继续"));
-				await runtime.sleepUntil(runtime.now() + 60_000, { phase: "wake", due }, context);
+				const writing = (await runtime.snapshot(DreamingDoc, context))?.active?.writing;
+				const soon = writing && retries < 3;
+				const until = soon ? runtime.now() + 60_000 : nextWake(runtime.now());
+				runtime.report(
+					new Error(`记忆整理未完成（${errorCode(error)}），${soon ? "一分钟后" : "下次唤醒时"}从断点继续`),
+				);
+				await runtime.sleepUntil(until, { phase: "wake", due, retries: retries + 1 }, context);
 			}
 		},
 	},

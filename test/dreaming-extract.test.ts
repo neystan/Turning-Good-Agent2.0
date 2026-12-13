@@ -15,7 +15,22 @@ import { budget, CORRECTION, chunks, INSTRUCTIONS } from "../src/server/dreaming
 import type { Original } from "../src/server/dreaming/source.ts";
 import { DreamingDoc, setDreamModel } from "../src/server/dreaming/task.ts";
 import { anchorTask } from "../src/server/subagent/child.ts";
-import { ask, calls, entries, newConversation, start, tempDataDir, userEntryIds } from "./fixtures/memory-server.ts";
+import { extractForTest } from "./fixtures/dreaming.ts";
+import {
+	ask,
+	calls,
+	entries,
+	newConversation,
+	start as startServer,
+	tempDataDir,
+	userEntryIds,
+} from "./fixtures/memory-server.ts";
+
+/** 每次检查都重新读取主对话的截止点。 */
+async function start(dir: string, options?: Parameters<typeof startServer>[1]) {
+	const { server, faux, models } = await startServer(dir, options);
+	return { server, faux, extract: () => extractForTest(server, dir, models) };
+}
 
 const dream = { provider: "faux", modelId: "faux-2" };
 const empty = fauxAssistantMessage('{"candidates":[]}');
@@ -39,7 +54,7 @@ function proposal(entryId: number, content = "演示改到周五") {
 
 describe("记忆整理只读新增原话", () => {
 	it("先固定所有对话截止点。提取中前台可用，下一次才看到后来消息，跳过子对话和图片", async () => {
-		const { server, faux } = await start(await tempDataDir());
+		const { server, faux, extract } = await start(await tempDataDir());
 		const { harness, root } = server;
 		await setDreamModel(harness, dream, Date.now);
 		const other = await newConversation(server);
@@ -85,7 +100,7 @@ describe("记忆整理只读新增原话", () => {
 				return proposal(sent[1].messages[0].entryId);
 			},
 		]);
-		const pending = server.extractCandidates(ctx);
+		const pending = extract();
 		await started.promise;
 		try {
 			await ask(sent[0].messages[0].text === "甲问题" ? other : root, "新问题");
@@ -103,19 +118,19 @@ describe("记忆整理只读新增原话", () => {
 			]),
 		);
 		faux.setResponses([respond, respond]);
-		await server.extractCandidates(ctx);
+		await extract();
 		expect(sent.slice(2).flatMap((s) => s.messages.map((m) => m.text))).toContain("新问题");
 	});
 	it("未启用、没有增量时不调用模型。启用前的历史不发，提取不消耗正式进度", async () => {
 		const dir = await tempDataDir();
-		const { server, faux } = await start(dir);
+		const { server, faux, extract } = await start(dir);
 		const { harness, root } = server;
 		faux.setResponses([fauxAssistantMessage("旧回答")]);
 		await ask(root, "旧问题");
-		expect((await server.extractCandidates(ctx)).usage).toEqual([]);
+		expect((await extract()).usage).toEqual([]);
 		await setDreamModel(harness, dream, Date.now);
 		const state = await harness.snapshot(DreamingDoc, ctx);
-		expect((await server.extractCandidates(ctx)).usage).toEqual([]);
+		expect((await extract()).usage).toEqual([]);
 		const tgaMd = "## 用户\n用中文回答。\n";
 		await writeFile(join(dir, "TGA.md"), tgaMd);
 		const file = join(dir, "memory", "global.md");
@@ -149,7 +164,7 @@ describe("记忆整理只读新增原话", () => {
 				return proposal(source);
 			},
 		]);
-		const result = await server.extractCandidates(ctx);
+		const result = await extract();
 		expect(result.candidates).toEqual([
 			{ id: "c1", conversationId: root.id, content: "演示改到周五", entryIds: [source] },
 		]);
@@ -181,7 +196,7 @@ describe("记忆整理只读新增原话", () => {
 	});
 
 	it("新对话从头读。四种自动输入全排除，只剩模型的文字汇报也提取", async () => {
-		const { server, faux } = await start(await tempDataDir());
+		const { server, faux, extract } = await start(await tempDataDir());
 		await setDreamModel(server.harness, dream, Date.now);
 		const other = await newConversation(server);
 		const replies = ["提醒已送达", "后台工作完成", "子任务结论", "超时汇报"];
@@ -196,7 +211,7 @@ describe("记忆整理只读新增原话", () => {
 		}
 		const { sent, respond } = capture();
 		faux.setResponses([respond]);
-		const result = await server.extractCandidates(ctx);
+		const result = await extract();
 		expect(result.completed).toEqual([
 			{ conversationId: other.id, after: 0, through: (await entries(other)).at(-1)?.id },
 		]);
@@ -206,7 +221,7 @@ describe("记忆整理只读新增原话", () => {
 	});
 
 	it("压缩后仍按原编号还原所有片段，不读摘要或工具结果", async () => {
-		const { server, faux } = await start(await tempDataDir(), { contextWindow: 30_000 });
+		const { server, faux, extract } = await start(await tempDataDir(), { contextWindow: 30_000 });
 		await setDreamModel(server.harness, dream, Date.now);
 		const { root } = server;
 		const answer: FauxResponseFactory = ({ messages }) => {
@@ -228,7 +243,7 @@ describe("记忆整理只读新增原话", () => {
 		expect((await entries(root)).some((e) => e.kind === "pi.compaction")).toBe(true);
 		const { sent, respond } = capture();
 		faux.setResponses(Array(60).fill(respond));
-		const result = await server.extractCandidates(ctx);
+		const result = await extract();
 		expect(result.failures).toEqual([]);
 		expect(sent.length).toBeGreaterThan(1);
 		const all = sent.flatMap((s) => s.messages);
@@ -248,7 +263,7 @@ describe("记忆整理只读新增原话", () => {
 describe("候选的校验、分段和错误", () => {
 	it("短暂错误由 pi 重试。单条被拆开后一半失败，另一半不提交。背景已超窗时不发请求", async () => {
 		const dir = await tempDataDir();
-		const { server, faux } = await start(dir);
+		const { server, faux, extract } = await start(dir);
 		const { root, harness } = server;
 		await setDreamModel(harness, dream, Date.now);
 		faux.setResponses([fauxAssistantMessage("已汇报完成")]);
@@ -260,7 +275,7 @@ describe("候选的校验、分段和错误", () => {
 			fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 service unavailable" }),
 			proposal(id),
 		]);
-		const ok = await server.extractCandidates(ctx);
+		const ok = await extract();
 		expect(ok.usage).toHaveLength(2);
 		expect(ok.candidates).toHaveLength(1);
 		const long = fauxAssistantMessage("", {
@@ -268,28 +283,31 @@ describe("候选的校验、分段和错误", () => {
 			errorMessage: "maximum context length is 8192 tokens",
 		});
 		faux.setResponses([long, proposal(id), long]);
-		const failed = await server.extractCandidates(ctx);
+		const failed = await extract();
 		expect(failed.usage).toHaveLength(3);
 		expect(failed.candidates).toEqual([]);
 		expect(failed.completed).toEqual([]);
 		expect(failed.failures).toHaveLength(1);
 		await writeFile(join(dir, "TGA.md"), "很长的背景".repeat(30000));
-		const tooLong = await server.extractCandidates(ctx);
+		const tooLong = await extract();
 		expect(tooLong.usage).toEqual([]);
 		expect(tooLong.failures).toHaveLength(1);
 	});
 	it("格式错误只纠正一次，拒绝空白、额外字段和未发送的编号。纠正也计用量", async () => {
-		const { server, faux } = await start(await tempDataDir());
+		const { server, faux, extract } = await start(await tempDataDir());
 		await setDreamModel(server.harness, dream, Date.now);
 		faux.setResponses([fauxAssistantMessage("好")]);
 		await ask(server.root, "演示改到周五");
 		const [id] = await userEntryIds(server.root);
 		const { sent, respond } = capture();
 		faux.setResponses([fauxAssistantMessage("坏结果"), respond]);
-		expect((await server.extractCandidates(ctx)).completed).toHaveLength(1);
+		expect((await extract()).completed).toHaveLength(1);
 		expect(sent[0].prompt).toMatchObject({ content: INSTRUCTIONS + CORRECTION });
 		for (const bad of [
 			proposal(id, "  "),
+			fauxAssistantMessage('说明\n```json\n{"candidates":[]}\n```'),
+			fauxAssistantMessage('```json\n{"candidates":[]}\n```\n```\n{}\n```'),
+			fauxAssistantMessage('```json\n{"candidates":[{"content":"虚构","entryIds":[99999]}]}\n```'),
 			proposal(id + 999),
 			fauxAssistantMessage(
 				JSON.stringify({ candidates: [{ content: "多余字段", entryIds: [id], scope: "global" }] }),
@@ -297,7 +315,7 @@ describe("候选的校验、分段和错误", () => {
 			calls(["note", { action: "delete" }]),
 		]) {
 			faux.setResponses([bad, bad, proposal(id)]);
-			const result = await server.extractCandidates(ctx);
+			const result = await extract();
 			expect(result.usage).toHaveLength(2);
 			expect(result.failures).toHaveLength(1);
 			expect(result.candidates).toEqual([]);
@@ -306,7 +324,7 @@ describe("候选的校验、分段和错误", () => {
 	});
 
 	it("截断后按问答重新分段，拒绝跨段引用，保留成功段，认证失败就停止本轮", async () => {
-		const { server, faux } = await start(await tempDataDir());
+		const { server, faux, extract } = await start(await tempDataDir());
 		const { root } = server;
 		await setDreamModel(server.harness, dream, Date.now);
 		faux.setResponses([fauxAssistantMessage("好"), fauxAssistantMessage("收到")]);
@@ -318,7 +336,7 @@ describe("候选的校验、分段和错误", () => {
 			stopReason: "length",
 		});
 		faux.setResponses([truncated, proposal(b), proposal(b), proposal(b, "第二段")]);
-		const result = await server.extractCandidates(ctx);
+		const result = await extract();
 		expect(result.candidates).toEqual([{ id: "c1", conversationId: root.id, content: "第二段", entryIds: [b] }]);
 		expect(result.usage).toHaveLength(4);
 		expect(result.failures).toHaveLength(1);
@@ -331,7 +349,7 @@ describe("候选的校验、分段和错误", () => {
 			fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 unauthorized 原始报错" }),
 			empty,
 		]);
-		const stopped = await server.extractCandidates(ctx);
+		const stopped = await extract();
 		expect(stopped.usage).toHaveLength(1);
 		expect(stopped.failures).toHaveLength(2);
 		expect(stopped.stopped).toBeTruthy();

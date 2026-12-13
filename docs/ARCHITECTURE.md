@@ -215,11 +215,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 - `state.ts` 的 `DreamingDoc` 是 pi-durable 的 session 文档 `tga.dreaming`，所有对话共用。保存模型引用和按主对话编号分开的阅读进度，以及未完成范围、批次、当前断点和档案来源。列表只读快照，未启用时不建文档。
 - `setDreamModel()` 在一次 `harness.commit()` 里检查是否首次设置。首次用 `memory/history.ts` 的 `latestEntries()` 分页取各主对话的最后条目编号，再创建后台任务并保存模型。后续选择只更新模型。
-- `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。到点交给 `run.ts`，落盘、重建索引或追加简报中断时保留原轮编号，一分钟后继续。
-- `harness.ts` 只返回 Harness 和分页查询历史提交的 `scanSubmissions()`。`serve.ts` 把查询函数、Harness、数据目录和记忆服务经 `extension.ts` 交给后台任务。`run.ts` 在模型请求外分别保存进度，最后在同一次提交里结束本轮并排好下次。
-- `source.ts` 按提交记录的 `requestId` 和 `entry` 排除自动输入。分段读指定范围的条目，复用 `indexedMessage()` 取原话，按系统时区标时间。
-- `input.ts` 管提取说明、窗口估算和问答分段。`extract.ts` 用 `latestEntries()` 固定所有对话的截止点，用 pi-schema 和本段编号校验候选，返回带来源的结果、成功和失败范围及每次响应的用量。
-- `request.ts` 供两阶段共用。用 `completeSimple()` 单独请求指定模型，收集每次用量，处理临时故障、截断和一次格式纠正。只解析正常结束的 JSON 回答。厂商未能返回响应时保留一次用量缺失记录，关停中断交还给任务恢复。
+- `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。到点交给 `run.ts`，落盘、重建索引或追加简报中断时保留原轮编号。已有写入清单时每分钟重试，最多 3 次，其后等次日恢复。
+- `harness.ts` 只返回 Harness 和分页查询历史提交的 `scanSubmissions()`。`serve.ts` 把查询函数、Harness、数据目录和记忆服务经 `extension.ts` 交给后台任务。`run.ts` 先把阅读进度和待处理范围一起提交，对失败的原话段和候选批次分别计次，最后在同一次提交里结束本轮并排好下次。
+- `source.ts` 用 `latestEntries()` 固定本轮各主对话的截止点，接到上次未处理的范围之后。按提交记录的 `requestId` 和 `entry` 排除自动输入。分段读指定范围的条目，复用 `indexedMessage()` 取原话，按系统时区标时间。
+- `input.ts` 管提取说明、窗口估算和问答分段。`extract.ts` 按指定范围提取，用 pi-schema 和本段编号校验候选，返回带来源的结果、成功和失败范围及每次响应的用量。
+- `request.ts` 供两阶段共用。用 `completeSimple()` 单独请求指定模型，收集每次用量，处理临时故障、截断和一次格式纠正。只解析正常结束的 JSON 回答，允许外包单个完整代码块。厂商未能返回响应时保留一次用量缺失记录，关停中断交还给任务恢复。
 - `batches.ts` 用 `Memory.textVector()` 算临时笔记向量，在内存里用 `SearchIndex` 算关键词分，复用 `rank()` 分批。每批调用 `Memory.similarNotes()` 查全局和来源对话，保留命中关系，按旧编号去重。临时集合不进正式索引。
 - `plan.ts` 的 `planChanges()` 按批返回方案、改前材料和用量。取下一批才重读档案和笔记。模型等待期间不占笔记队列。`validate.ts` 校验整批操作、来源和范围，复用 `notes.ts` 的 `checkedContent()` 和 `tga-md.ts` 的 `applyTgaMdEdits()`，在内存里核对用户一节和其余正文的边界。
 - `write.ts` 按修改区间保留档案未改两端的来源，展开修改依据，生成要替换的片段和文件前后摘要。通过共享队列核对最新内容，先写目标再移除原件。`report.ts` 累计用量，按轮编号核对最后一行并追加简报。

@@ -1,18 +1,19 @@
 // 一次唤醒固定一个模型和各主对话的截止点。模型等待不占事务或文件队列。
 import type { Context } from "@earendil-works/chord";
 import type { Harness, TaskRuntime } from "@earendil-works/pi-durable";
-import { latestEntries } from "../memory/history.ts";
 import type { Memory } from "../memory/memory.ts";
+import { errorCode } from "../text-file.ts";
 import { type Candidate, extractCandidates } from "./extract.ts";
 import { planChanges } from "./plan.ts";
 import { appendReport, countUsage, totals } from "./report.ts";
-import type { Range, ScanSubmissions } from "./source.ts";
+import { type Range, type ScanSubmissions, selectRanges } from "./source.ts";
 import { DreamingDoc, type Run } from "./state.ts";
 import { type Intent, StalePlan, writeBatch } from "./write.ts";
 
 export type Services = { harness: Harness; scan: ScanSubmissions; dataDir: string; memory: Memory };
 export type Hooks = { services: () => Services };
-export type Checkpoint = { phase: "wait"; due: number } | { phase: "wake"; due: number };
+export type Checkpoint = { phase: "wait"; due: number } | { phase: "wake"; due: number; retries?: number };
+const MAX_ATTEMPTS = 3;
 type Runtime = TaskRuntime<{ firstDue: number }, Checkpoint, null, Hooks>;
 
 /** 一轮只给候选分配一次编号。上轮未完成的批次先编号，保留它们的分组。 */
@@ -28,15 +29,12 @@ async function begin(runtime: Runtime, due: number, context: Context): Promise<R
 		}
 		return run;
 	}
-	const ranges = structuredClone(state.pending?.ranges ?? []);
+	let ranges: Range[] = [];
 	const groups = structuredClone(state.pending?.groups ?? []);
 	let serial = 0;
 	for (const group of groups) for (const item of group) item.id = `c${++serial}`;
 	await runtime.commit(async (tx) => {
-		for (const { conversationId, latest } of await latestEntries(tx)) {
-			const after = state.positions[conversationId] ?? 0;
-			if (latest > after) ranges.push({ conversationId, after, through: latest });
-		}
+		ranges = await selectRanges(tx, state.positions, state.pending?.ranges);
 		return undefined;
 	}, context);
 	const conversations = new Set([...ranges, ...groups.flat()].map((r) => r.conversationId)).size;
@@ -88,14 +86,19 @@ export async function runDreaming(
 	const now = () => runtime.now();
 	const run = await begin(runtime, due, context);
 	let profile = structuredClone((await runtime.snapshot(DreamingDoc, context))?.profile ?? []);
-	/** 和本轮状态一起保存已检查范围或写入的档案来源。 */
-	async function save(range?: Range) {
+	/** 第一次保存时把整轮范围和阅读进度一起提交。未处理的原话只从断点或待办读取。 */
+	async function save() {
 		await runtime.commit(async (tx) => {
 			const state = await tx.doc(DreamingDoc);
-			delete state.pending;
+			if (!state.active) {
+				for (const range of run.ranges)
+					state.positions[range.conversationId] = Math.max(
+						state.positions[range.conversationId] ?? 0,
+						range.through,
+					);
+				delete state.pending;
+			}
 			state.active = structuredClone(run);
-			if (range)
-				state.positions[range.conversationId] = Math.max(state.positions[range.conversationId] ?? 0, range.through);
 			if (profile.length) state.profile = structuredClone(profile);
 			else delete state.profile;
 			return undefined;
@@ -106,6 +109,13 @@ export async function runDreaming(
 		if (stop || !run.reason) run.reason = reason;
 		if (stop) run.stopped = true;
 	}
+	/** 只给真正处理失败的批次计次。重试分批时各子批沿用原来的次数。 */
+	function failedGroup(candidates: Candidate[], reason: string) {
+		const attempts = (candidates[0].attempts ?? 0) + 1;
+		if (attempts >= MAX_ATTEMPTS) run.sum.droppedBatches++;
+		else run.failed.groups.push(candidates.map((c) => ({ ...c, attempts })));
+		fail(reason);
+	}
 	await save();
 	if (run.writing) {
 		const { intent, candidates } = run.writing;
@@ -115,8 +125,7 @@ export async function runDreaming(
 			applied(run, intent);
 		} catch (error) {
 			if (!(error instanceof StalePlan)) throw error;
-			run.failed.groups.push(candidates);
-			fail("文件已被更改，需重新判断");
+			failedGroup(candidates, "文件已被更改，需重新判断");
 		}
 		removeBatch(run, candidates);
 		delete run.writing;
@@ -139,8 +148,7 @@ export async function runDreaming(
 				}
 				const { candidates } = result;
 				if (result.kind === "failed") {
-					run.failed.groups.push(candidates);
-					fail(result.reason);
+					failedGroup(candidates, result.reason);
 				} else if (result.kind === "ok") {
 					try {
 						const intent = await writeBatch(
@@ -162,9 +170,14 @@ export async function runDreaming(
 						profile = intent.profile;
 						applied(run, intent);
 					} catch (error) {
-						if (!(error instanceof StalePlan)) throw error;
-						run.failed.groups.push(candidates);
-						fail("文件已被更改，需重新判断");
+						runtime.signal.throwIfAborted();
+						if (error instanceof StalePlan) failedGroup(candidates, "文件已被更改，需重新判断");
+						else {
+							// 已开始写入时必须沿用清单恢复，不能丢下半批文件重新请求模型。
+							if (run.writing) throw error;
+							runtime.report(new Error(`记忆整理准备写入失败（${errorCode(error)}）`));
+							failedGroup(candidates, "准备写入记忆失败");
+						}
 					}
 				}
 				removeBatch(run, candidates);
@@ -191,16 +204,18 @@ export async function runDreaming(
 			for (const item of result.candidates) group.push({ ...item, id: `c${++run.serial}` });
 		}
 		for (const { reason, ...failed } of result.failures) {
-			run.failed.ranges.push(failed);
+			if ((failed.attempts ?? 0) >= MAX_ATTEMPTS) run.sum.droppedBatches++;
+			else run.failed.ranges.push(failed);
 			fail(reason);
 		}
 		if (result.stopped) fail(result.stopped, true);
 		run.ranges.shift();
-		await save(range);
+		await save();
 	}
 	await organize();
 	const pending = { ranges: [...run.failed.ranges, ...run.ranges], groups: [...run.failed.groups, ...run.groups] };
-	const failedBatches = pending.ranges.length + pending.groups.length;
+	const remaining = pending.ranges.length + pending.groups.length;
+	const failedBatches = remaining + run.sum.droppedBatches;
 	const status = failedBatches
 		? run.done
 			? "partial"
@@ -222,7 +237,7 @@ export async function runDreaming(
 	await runtime.commit(async (tx) => {
 		const state = await tx.doc(DreamingDoc);
 		delete state.active;
-		if (failedBatches) state.pending = pending;
+		if (remaining) state.pending = pending;
 		return { status: "sleeping", until: next, checkpoint: { phase: "wake", due: next } };
 	}, context);
 }

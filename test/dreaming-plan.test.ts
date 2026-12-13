@@ -11,6 +11,7 @@ import { planChanges } from "../src/server/dreaming/plan.ts";
 import { setDreamModel } from "../src/server/dreaming/task.ts";
 import * as scoring from "../src/server/memory/scoring.ts";
 import { startServer } from "../src/server/serve.ts";
+import { extractForTest } from "./fixtures/dreaming.ts";
 import { fakeVectorizer, unit } from "./fixtures/fake-vectorizer.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
 import { ask, tempDataDir, userEntryIds } from "./fixtures/memory-server.ts";
@@ -193,7 +194,7 @@ describe("第二阶段按批生成方案", () => {
 		faux.setResponses([
 			fauxAssistantMessage(JSON.stringify({ candidates: items.map((content) => ({ content, entryIds: [id] })) })),
 		]);
-		const extracted = await server.extractCandidates(ctx);
+		const extracted = await extractForTest(server, dataDir, input.models);
 		expect(extracted.candidates).toHaveLength(4);
 		await memory.addNote(root.id, "青禾原定18日演示", "n102", writer);
 		await memory.addNote("global", "所有项目用蓝色封面", "n103", writer);

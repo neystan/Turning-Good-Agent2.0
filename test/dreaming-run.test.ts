@@ -61,6 +61,115 @@ async function setup() {
 }
 
 describe("定时整理和恢复", () => {
+	it("连续三晚在首个对话中止，未处理对话的范围合并，恢复后每条原话只发一次", async () => {
+		const { server, clock, faux, dir } = await setup();
+		const other = await newConversation(server);
+		for (const n of [13, 14, 15]) {
+			faux.setResponses([fauxAssistantMessage(`回答${n}`)]);
+			await ask(other, `问题${n}`);
+			faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 unauthorized" })]);
+			await clock.advanceTo(day(n));
+			await asleep(server, day(n + 1));
+			const state = await server.harness.snapshot(DreamingDoc, ctx);
+			expect(state?.pending?.ranges).toHaveLength(2);
+			expect(state?.positions[other.id]).toBe((await entries(other)).at(-1)?.id);
+		}
+		const seen: string[] = [];
+		/** 逐条核对真正发给模型的原文。 */
+		const capture: FauxResponseFactory = ({ messages }) => {
+			for (const message of JSON.parse(String(messages[1].content)).messages) seen.push(message.text);
+			return json({ candidates: [] });
+		};
+		faux.setResponses([capture, capture]);
+		await clock.advanceTo(day(16));
+		await asleep(server, day(17));
+		expect(seen).toEqual([
+			"青禾演示改为20日，用30条订单",
+			"订单准备好了",
+			"问题13",
+			"回答13",
+			"问题14",
+			"回答14",
+			"问题15",
+			"回答15",
+		]);
+		expect((await reports(dir)).at(-1)).toMatchObject({ status: "completed", modelCalls: 2, droppedBatches: 0 });
+	});
+
+	it("准备写笔记失败仍处理后续批次，累计三次放弃该批，简报记用量，原话和文件不变", async () => {
+		const { server, dir, clock, faux, user, logs } = await setup();
+		const path = join(dir, "memory", "global.md");
+		await writeFile(path, new Uint8Array([255]));
+		const before = await entries(server.root);
+		const candidates = Array.from({ length: 4 }, (_, i) => ({ entryIds: [user], content: `示例候选${i}` }));
+		const add = json({ ...empty, notes: [{ action: "add", scope: "global", from: ["c1"], content: "不能写入" }] });
+		faux.setResponses([json({ candidates }), add, json(empty), add, add]);
+		for (const n of [13, 14, 15, 16]) {
+			await clock.advanceTo(day(n));
+			await asleep(server, day(n + 1));
+		}
+		expect(await reports(dir)).toMatchObject([
+			{ status: "partial", modelCalls: 3, failedBatches: 1, droppedBatches: 0, reason: "准备写入记忆失败" },
+			{ status: "failed", modelCalls: 1, droppedBatches: 0 },
+			{ status: "failed", modelCalls: 1, failedBatches: 1, droppedBatches: 1 },
+			{ status: "idle", modelCalls: 0 },
+		]);
+		expect(logs.join(" ")).toContain("ERR_ENCODING_INVALID_ENCODED_DATA");
+		expect(JSON.stringify(await reports(dir))).not.toContain("ERR_ENCODING");
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending).toBeUndefined();
+		expect(await entries(server.root)).toEqual(before);
+		expect(await readFile(path)).toEqual(Buffer.from([255]));
+	});
+
+	it("原话一段连续三次校验失败只丢该段，新增消息独立处理，支持两阶段的完整 JSON 围栏", async () => {
+		const { server, dir, clock, faux } = await setup();
+		for (const n of [13, 14]) {
+			faux.setResponses([json({}), json({})]);
+			await clock.advanceTo(day(n));
+			await asleep(server, day(n + 1));
+		}
+		faux.setResponses([fauxAssistantMessage("明白")]);
+		await ask(server.root, "演示用蓝色");
+		const [, next] = await userEntryIds(server.root);
+		const proposals = { candidates: [{ entryIds: [next], content: "演示用蓝色" }] };
+		faux.setResponses([
+			json({}),
+			json({}),
+			fauxAssistantMessage(` \`\`\`JSON\r\n${JSON.stringify(proposals)}\r\n\`\`\` `),
+			fauxAssistantMessage(`\`\`\`\n${JSON.stringify(empty)}\n\`\`\``),
+		]);
+		await clock.advanceTo(day(15));
+		await asleep(server, day(16));
+		expect((await reports(dir)).at(-1)).toMatchObject({
+			status: "partial",
+			modelCalls: 4,
+			candidates: 1,
+			droppedBatches: 1,
+		});
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending).toBeUndefined();
+	});
+
+	it("已有写入清单时只快速重试三次，次日从清单恢复，不重新请求模型", async () => {
+		const { server, dir, clock, faux, user } = await setup();
+		faux.setResponses([
+			json({ candidates: [{ entryIds: [user], content: "演示" }] }),
+			json({ ...empty, notes: [{ action: "add", scope: "global", from: ["c1"], content: "演示" }] }),
+		]);
+		const spy = vi.spyOn(atomic, "writeAtomically").mockRejectedValue(new Error("模拟文件不可写"));
+		try {
+			for (const n of [0, 1, 2, 3]) {
+				await clock.advanceTo(day(13) + n * 60_000);
+				await asleep(server, n === 3 ? day(14) : day(13) + (n + 1) * 60_000);
+			}
+			expect(spy).toHaveBeenCalledTimes(4);
+		} finally {
+			spy.mockRestore();
+		}
+		await clock.advanceTo(day(14));
+		await asleep(server, day(15));
+		expect(await reports(dir)).toMatchObject([{ status: "completed", modelCalls: 2, notes: { added: 1 } }]);
+	});
+
 	it("全局与独享同时互换，合并两个手写来源后再拆分，写后编号、来源和索引均可重读", async () => {
 		const { server, dir, clock, user, answer, writer, memory, faux } = await setup();
 		const id = server.root.id;

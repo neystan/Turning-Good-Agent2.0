@@ -3,12 +3,10 @@ import type { Context } from "@earendil-works/chord";
 import type { Models, Usage } from "@earendil-works/pi-ai";
 import type { ConversationId, Harness, ModelRef } from "@earendil-works/pi-durable";
 import { arr, compile, int, obj, type Static, str } from "@earendil-works/pi-schema";
-import { latestEntries } from "../memory/history.ts";
 import { readTgaMd } from "../tga-md.ts";
 import { budget, CORRECTION, chunks, INSTRUCTIONS, split } from "./input.ts";
 import { requestJson } from "./request.ts";
 import { type Original, originals, type Range, type ScanSubmissions } from "./source.ts";
-import { DreamingDoc } from "./state.ts";
 
 const Proposal = obj({
 	content: str({ minLength: 1 }),
@@ -18,10 +16,9 @@ type Proposal = Static<typeof Proposal>;
 const validator = compile(obj({ candidates: arr(Proposal) }));
 
 /** 只有程序能补上来源对话和临时编号。 */
-export type Candidate = Proposal & { id: string; conversationId: ConversationId };
+export type Candidate = Proposal & { id: string; conversationId: ConversationId; attempts?: number };
 
 export type Extraction = {
-	model?: ModelRef;
 	candidates: Candidate[];
 	completed: Range[];
 	failures: (Range & { reason: string })[];
@@ -42,23 +39,13 @@ function parse(value: unknown, messages: Original[]): Proposal[] | undefined {
 	return value.candidates;
 }
 
-/** 先定下所有主对话的截止点，再逐个提取。返回的进度只供调用方使用，未完成的范围始终能重读。 */
+/** 按本轮固定的范围提取。返回的进度只供调用方使用，未完成的范围始终能重读。 */
 export async function extractCandidates(
 	{ harness, scan, models, dataDir, now }: Inputs,
 	context: Context,
-	selection?: { model: ModelRef; ranges: Range[] },
+	{ model: ref, ranges }: { model: ModelRef; ranges: Range[] },
 ): Promise<Extraction> {
 	const result: Extraction = { candidates: [], completed: [], failures: [], usage: [], messages: 0 };
-	const state = selection ? undefined : await harness.snapshot(DreamingDoc, context);
-	const ref = selection?.model ?? state?.model;
-	if (!ref) return result;
-	result.model = ref;
-	const ranges = selection?.ranges ?? [];
-	if (state)
-		for (const { conversationId, latest } of await harness.commit(latestEntries, context)) {
-			const after = state.positions[conversationId] ?? 0;
-			if (latest > after) ranges.push({ conversationId, after, through: latest });
-		}
 	if (!ranges.length) return result;
 	const model = models.getModel(ref.provider, ref.modelId);
 	if (!model) {
@@ -104,9 +91,11 @@ export async function extractCandidates(
 			result.completed.push(range);
 			continue;
 		}
+		// 模型或档案整体不可用时只中止本轮，分段本身处理失败才消耗次数。
+		const attempts = (range.attempts ?? 0) + 1;
 		const parts = chunks(messages, available);
 		if (!parts.length) {
-			result.failures.push({ ...range, reason: "说明、TGA.md 和最短原文也超出窗口" });
+			result.failures.push({ ...range, attempts, reason: "说明、TGA.md 和最短原文也超出窗口" });
 			continue;
 		}
 		let after = range.after;
@@ -140,7 +129,7 @@ export async function extractCandidates(
 			if (continues) continue;
 			const through = i === parts.length ? range.through : last;
 			const segment = { conversationId: range.conversationId, after, through };
-			if (failure) result.failures.push({ ...segment, reason: failure });
+			if (failure) result.failures.push({ ...segment, attempts, reason: failure });
 			else {
 				result.completed.push(segment);
 				for (const proposal of pending) {

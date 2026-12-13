@@ -1,13 +1,27 @@
 // 记忆整理只读原始历史。按提交记录识别自动输入，不改日常搜索的索引和可见范围。
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord";
-import type { ConversationId, Cursor, EntryId, Harness, Storage } from "@earendil-works/pi-durable";
+import type { ConversationId, Cursor, EntryId, Harness, Storage, Tx } from "@earendil-works/pi-durable";
 import { dateTimeText } from "../../shared/time-parts.ts";
-import { BACKFILL_BATCH, indexedMessage } from "../memory/history.ts";
+import { BACKFILL_BATCH, indexedMessage, latestEntries } from "../memory/history.ts";
 import { SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
 
 /** 一段原话的范围，左开右闭。 */
-export type Range = { conversationId: ConversationId; after: number; through: number };
+export type Range = { conversationId: ConversationId; after: number; through: number; attempts?: number };
+
+/** 在待重读的范围之后接上新增条目。只合并同一对话尚未单独失败的连续范围。 */
+export async function selectRanges(tx: Tx, positions: Record<string, number>, pending: Range[] = []) {
+	const ranges = structuredClone(pending);
+	const tails = new Map(ranges.map((r) => [r.conversationId, r]));
+	for (const { conversationId, latest } of await latestEntries(tx)) {
+		const after = positions[conversationId] ?? 0;
+		if (latest <= after) continue;
+		const tail = tails.get(conversationId);
+		if (tail && !tail.attempts && tail.through === after) tail.through = latest;
+		else ranges.push({ conversationId, after, through: latest });
+	}
+	return ranges;
+}
 
 /** 给提取模型的一条消息。 */
 export type Original = { entryId: number; time: string; role: "user" | "assistant"; text: string };

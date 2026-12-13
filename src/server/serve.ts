@@ -3,12 +3,10 @@
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { inspect } from "node:util";
-import type { Context } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, Harness, Report } from "@earendil-works/pi-durable";
 import { removeLeftoverTemps } from "../shared/atomic-write.ts";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
-import { type Extraction, extractCandidates } from "./dreaming/extract.ts";
 import { type Execution, openExecution } from "./execution-env.ts";
 import { tgaExtension } from "./extension.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
@@ -57,8 +55,6 @@ export type Server = {
 	/** 实际监听的端口。 */
 	port: number;
 	harness: Harness;
-	/** 后端内部提取候选，不通过网关暴露，不推进正式进度。 */
-	extractCandidates(context: Context): Promise<Extraction>;
 	/** 记忆：笔记、全文索引和笔记的向量。测试用它等后台的向量工作做完（vectorsIdle()）。 */
 	memory: Memory;
 	/** 根对话（编号 1）。 */
@@ -142,12 +138,6 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		return {
 			port: gateway.port,
 			harness,
-			// 提取和聊天共用存储，每轮开始时读取当前模型配置。
-			extractCandidates: (context) =>
-				extractCandidates(
-					{ harness: opened, scan: backend.scanSubmissions, models: modelConfig.current(), dataDir, now },
-					context,
-				),
 			memory,
 			root,
 			token,

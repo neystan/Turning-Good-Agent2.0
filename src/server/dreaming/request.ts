@@ -20,9 +20,14 @@ type Request<T> = {
 /** 只解析正常结束的回答。思考不算结果，工具调用和不完整的 JSON 都不能当作空方案。 */
 function parse(response: AssistantMessage): unknown {
 	if (response.stopReason !== "stop" || response.content.some((block) => block.type === "toolCall")) return;
-	const text = response.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+	const text = response.content
+		.map((block) => (block.type === "text" ? block.text : ""))
+		.join("")
+		.trim();
+	// 只接受整段包在单个围栏里的 JSON，围栏外的解释和多段结果仍按格式错误处理。
+	const fenced = /^`{3}(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n`{3}$/i.exec(text);
 	try {
-		return JSON.parse(text);
+		return JSON.parse(fenced?.[1] ?? text);
 	} catch {
 		return;
 	}

@@ -21,7 +21,12 @@ export async function tempDataDir(): Promise<string> {
 	return dir;
 }
 
-export type Started = { readonly server: Server; readonly faux: FauxProviderHandle; readonly logs: string[] };
+export type Started = {
+	readonly server: Server;
+	readonly models: ReturnType<typeof fauxModels>["models"];
+	readonly faux: FauxProviderHandle;
+	readonly logs: string[];
+};
 
 /**
  * 在 dataDir 上用假模型启动后端，测试结束时关掉（已经关过的不再关）。options 是假模型的设置（比如上下文窗口）；
@@ -44,7 +49,7 @@ export async function start(
 		...(clock === undefined ? {} : { clock }),
 	});
 	onTestFinished(() => server.close());
-	return { server, faux: setup.faux, logs };
+	return { server, models: setup.models, faux: setup.faux, logs };
 }
 
 /** 新建一个对话（假模型 faux-1）。 */

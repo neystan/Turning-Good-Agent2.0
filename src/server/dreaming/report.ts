@@ -13,6 +13,7 @@ export function totals() {
 		candidates: 0,
 		notes: { added: 0, edited: 0, deleted: 0 },
 		tgaMd: { added: 0, edited: 0, deleted: 0 },
+		droppedBatches: 0,
 		modelCalls: 0,
 		inputTokens: 0,
 		outputTokens: 0,
