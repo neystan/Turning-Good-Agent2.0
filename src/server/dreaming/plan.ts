@@ -29,7 +29,7 @@ const CORRECTION =
 	"\n上次修改未通过校验。请检查 JSON 字段、本批编号、来源对话、重复操作、正文长度及用户部分的精确替换，无法确定的操作请省略。";
 
 type Inputs = { memory: Memory; models: Models; model: ModelRef; now: () => number; dataDir: string };
-export type BatchResult = { candidates: Candidate[]; usage: Usage[] } & (
+export type BatchResult = { candidates: Candidate[]; usage: (Usage | undefined)[] } & (
 	| { kind: "ok"; plan: Plan; tgaMd: string; notes: Note[] }
 	| { kind: "failed" | "stop"; reason: string }
 );
@@ -48,13 +48,29 @@ export async function* planChanges(
 	}
 	const { available, output } = requestBudget(model.contextWindow, model.maxTokens, INSTRUCTIONS + CORRECTION);
 	const groups = await batches(memory, candidates, context.abortSignal);
-	let usage: Usage[] = [];
+	let usage: (Usage | undefined)[] = [];
 	for (let i = 0; i < groups.length; ) {
 		context.abortSignal?.throwIfAborted();
 		const group = groups[i];
 		const current = group.map((item) => item.candidate);
-		const tgaMd = await readTgaMd(dataDir);
-		const related = await relatedNotes(memory, group, context.abortSignal);
+		let tgaMd: string;
+		let related: Awaited<ReturnType<typeof relatedNotes>>;
+		try {
+			tgaMd = await readTgaMd(dataDir);
+			related = await relatedNotes(memory, group, context.abortSignal);
+		} catch {
+			context.abortSignal?.throwIfAborted();
+			yield {
+				kind: "stop",
+				reason: "读取档案或相关笔记失败",
+				candidates: groups
+					.slice(i)
+					.flat()
+					.map((item) => item.candidate),
+				usage,
+			};
+			return;
+		}
 		const notes = related.notes;
 		const content = JSON.stringify({
 			tgaMd,

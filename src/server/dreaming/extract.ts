@@ -25,7 +25,7 @@ export type Extraction = {
 	candidates: Candidate[];
 	completed: Range[];
 	failures: (Range & { reason: string })[];
-	usage: Usage[];
+	usage: (Usage | undefined)[];
 	messages: number;
 	stopped?: string;
 };
@@ -66,7 +66,14 @@ export async function extractCandidates(
 		result.failures = ranges.map((range) => ({ ...range, reason: "指定的整理模型不可用" }));
 		return result;
 	}
-	const tgaMd = await readTgaMd(dataDir);
+	let tgaMd: string;
+	try {
+		tgaMd = await readTgaMd(dataDir);
+	} catch {
+		result.stopped = "读取 TGA.md 失败";
+		result.failures = ranges.map((range) => ({ ...range, reason: "读取 TGA.md 失败" }));
+		return result;
+	}
 	const { available, output } = budget(model.contextWindow, model.maxTokens, tgaMd);
 
 	/** 原话范围和来源校验始终对应这次实际发出的片段。 */

@@ -5,10 +5,12 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { type FauxResponseFactory, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { appendReport, countUsage, type Report, totals } from "../src/server/dreaming/report.ts";
+import { requestJson } from "../src/server/dreaming/request.ts";
 import { DreamingDoc, setDreamModel } from "../src/server/dreaming/task.ts";
 import type { Server } from "../src/server/serve.ts";
 import * as atomic from "../src/shared/atomic-write.ts";
 import { FakeClock } from "./fixtures/fake-clock.ts";
+import { fauxModels } from "./fixtures/faux-models.ts";
 import { ask, entries, newConversation, start, tempDataDir, userEntryIds } from "./fixtures/memory-server.ts";
 import { connect } from "./fixtures/test-client.ts";
 
@@ -295,6 +297,97 @@ describe("定时整理和恢复", () => {
 		expect(await memory.attachedNotes(other.id, ids)).toEqual([]);
 	});
 
+	it("次晚只改档案中间一段，左右保留原话来源，重复依据只留一份", async () => {
+		const { dir, clock, server, faux, user } = await setup();
+		const path = join(dir, "TGA.md");
+		faux.setResponses([
+			json({ candidates: [{ content: "中文，简明，先给结论", entryIds: [user] }] }),
+			json({ ...empty, tgaMdEdits: [{ oldText: "", newText: "## 用户\n中文，简明，先给结论", from: ["c1"] }] }),
+		]);
+		await clock.advanceTo(day(13));
+		await asleep(server, day(14));
+		faux.setResponses([fauxAssistantMessage("好的")]);
+		await ask(server.root, "简明改成详细");
+		const [, next] = await userEntryIds(server.root);
+		faux.setResponses([
+			json({ candidates: [{ content: "详细", entryIds: [next] }] }),
+			json({
+				...empty,
+				tgaMdEdits: [
+					{ oldText: "简明", newText: "详细说明", from: ["c1"] },
+					{ oldText: "先给", newText: "先说", from: ["c1"] },
+				],
+			}),
+		]);
+		await clock.advanceTo(day(14));
+		await asleep(server, day(15));
+		const text = await readFile(path, "utf8");
+		const spans = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!;
+		const parts = spans.toSorted((a, b) => a.start - b.start);
+		expect(parts.map((p) => text.slice(p.start, p.end))).toEqual([
+			"## 用户\n中文，",
+			"详细说明",
+			"，",
+			"先说",
+			"结论\n",
+		]);
+		expect(parts.map((p) => p.sources.length)).toEqual([1, 2, 1, 2, 1]);
+		faux.setResponses([fauxAssistantMessage("明白")]);
+		await ask(server.root, "先说结论即可");
+		const [, , last] = await userEntryIds(server.root);
+		faux.setResponses([
+			json({ candidates: [{ content: "先说结论即可", entryIds: [last] }] }),
+			json({ ...empty, tgaMdEdits: [{ oldText: "详细说明，先说", newText: "先说", from: ["c1"] }] }),
+		]);
+		await clock.advanceTo(day(15));
+		await asleep(server, day(16));
+		const final = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!;
+		expect(final.find((p) => p.sources.length > 1)?.sources.map((s) => (s.kind === "手写" ? 0 : s.entryId))).toEqual([
+			user,
+			next,
+			last,
+		]);
+	});
+
+	it("档案不是合法 UTF-8 时本轮记失败，次日修好后补提取，原文不丢", async () => {
+		const { dir, clock, server, faux } = await setup();
+		const path = join(dir, "TGA.md");
+		await writeFile(path, new Uint8Array([255]));
+		await clock.advanceTo(day(13));
+		await asleep(server, day(14));
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending?.ranges).toHaveLength(1);
+		await writeFile(path, "## 用户\n");
+		faux.setResponses([json({ candidates: [] })]);
+		await clock.advanceTo(day(14));
+		await asleep(server, day(15));
+		expect(await reports(dir)).toMatchObject([
+			{ status: "failed", modelCalls: 0, failedBatches: 1 },
+			{ status: "completed", messages: 2, modelCalls: 1 },
+		]);
+	});
+
+	it("第二阶段读档案失败，次日只重做候选，无需重新提取", async () => {
+		const { dir, clock, server, faux, user } = await setup();
+		const path = join(dir, "TGA.md");
+		faux.setResponses([
+			async () => {
+				await writeFile(path, new Uint8Array([255]));
+				return json({ candidates: [{ content: "演示改期", entryIds: [user] }] });
+			},
+		]);
+		await clock.advanceTo(day(13));
+		await asleep(server, day(14));
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending?.groups).toHaveLength(1);
+		await writeFile(path, "## 用户\n");
+		faux.setResponses([json(empty)]);
+		await clock.advanceTo(day(14));
+		await asleep(server, day(15));
+		expect(await reports(dir)).toMatchObject([
+			{ status: "failed", modelCalls: 1, failedBatches: 1 },
+			{ status: "completed", messages: 0, modelCalls: 1 },
+		]);
+	});
+
 	it("第一阶段失败单独保留，重启后没有新消息也会重读该段，认证报错不进简报", async () => {
 		const { dir, clock, server, faux, client } = await setup();
 		faux.setResponses([fauxAssistantMessage("", { stopReason: "error", errorMessage: "401 unauthorized 私有报错" })]);
@@ -385,4 +478,29 @@ it("简报只追加一次，修好不完整末行。缓存计入输入，未知�
 	await appendFile(path, JSON.stringify({ ...summary, runId: "d3" }));
 	await appendReport(dir, { ...summary, runId: "d3" });
 	expect((await reports(dir)).map((r) => r.runId)).toEqual(["d1", "d2", "d3"]);
+});
+
+it("厂商直接抛异常也计一次请求，用量标为不全，原因不含原始报错", async () => {
+	const { models } = fauxModels();
+	vi.spyOn(models, "completeSimple").mockRejectedValueOnce(new Error("虚构的私密报错"));
+	const usage: Parameters<typeof countUsage>[1] = [];
+	const result = await requestJson(
+		{
+			models,
+			model: models.getModel("faux", "faux-1")!,
+			usage,
+			now: Date.now,
+			instructions: "整理",
+			content: "{}",
+			correction: "",
+			output: 50,
+			validate: String,
+		},
+		ctx,
+	);
+	expect(result.kind).toBe("stop");
+	expect(JSON.stringify(result)).not.toContain("私密");
+	const sum = totals();
+	countUsage(sum, usage);
+	expect(sum).toMatchObject({ modelCalls: 1, incompleteUsage: true, estimatedCostUsd: null });
 });

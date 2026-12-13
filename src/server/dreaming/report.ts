@@ -23,9 +23,13 @@ export function totals() {
 export type Totals = ReturnType<typeof totals>;
 
 /** 缓存读写算输入。自定义厂商未定价和异常响应缺用量时不能算作免费。 */
-export function countUsage(sum: Totals, items: Usage[]) {
+export function countUsage(sum: Totals, items: (Usage | undefined)[]) {
 	for (const item of items) {
 		sum.modelCalls++;
+		if (!item) {
+			sum.incompleteUsage = true;
+			continue;
+		}
 		const input = item.input + item.cacheRead + item.cacheWrite;
 		if (!Number.isFinite(input + item.output) || input + item.output <= 0) sum.incompleteUsage = true;
 		else {

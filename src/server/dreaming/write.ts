@@ -45,7 +45,13 @@ function apply(raw: string | undefined, changes: Change[]) {
 }
 
 /** 展开原话和笔记的依据。去重按原对话和条目，手写来源按原编号，不能只看第一条用户消息。 */
-function sourcesOf(batch: Batch, from: string[], time: string, prior?: Note): SourceItem[] {
+function sourcesOf(
+	batch: Batch,
+	from: string[],
+	time: string,
+	prior?: Note,
+	inherited: SourceItem[] = [],
+): SourceItem[] {
 	const items: SourceItem[] = [];
 	const seen = new Set<string>();
 	/** 旧笔记原有的记改顺序保留，新加的依据只标一次修改。 */
@@ -64,6 +70,7 @@ function sourcesOf(batch: Batch, from: string[], time: string, prior?: Note): So
 			});
 	}
 	for (const source of prior?.sources ?? []) include(source, true);
+	for (const source of inherited) include(source, true);
 	for (const id of from) {
 		const candidate = batch.candidates.find((c) => c.id === id);
 		if (candidate) {
@@ -100,14 +107,25 @@ function profileChanges(batch: Batch, profile: Profile, time: string, intent: In
 		for (const span of profile) {
 			if (span.end <= start) retained.push(span);
 			else if (span.start >= end) retained.push({ ...span, start: span.start + delta, end: span.end + delta });
-			else inherited.push(...span.sources);
+			else {
+				// 从后往前替换。与本处重叠的旧片段仍使用原坐标，右边未改动的部分需平移。
+				if (span.start < start) retained.push({ ...span, end: start, hash: hash(tgaMd.slice(span.start, start)) });
+				if (span.end > end)
+					retained.push({
+						start: end + delta,
+						end: span.end + delta,
+						hash: hash(tgaMd.slice(end, span.end)),
+						sources: span.sources,
+					});
+				inherited.push(...span.sources);
+			}
 		}
 		if (text)
 			retained.push({
 				start,
 				end: start + text.length,
 				hash: hash(text),
-				sources: [...inherited, ...sourcesOf(batch, from, time)],
+				sources: sourcesOf(batch, from, time, undefined, inherited),
 			});
 		profile = retained;
 	}

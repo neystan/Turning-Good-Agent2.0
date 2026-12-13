@@ -9,7 +9,7 @@ type Request<T> = {
 	models: Models;
 	model: Model<Api>;
 	now: () => number;
-	usage: Usage[];
+	usage: (Usage | undefined)[];
 	output: number;
 	instructions: string;
 	correction: string;
@@ -54,8 +54,13 @@ export async function requestJson<T>(request: Request<T>, context: Context) {
 			},
 			DEFAULT_RETRY_POLICY,
 			context.abortSignal,
-		);
+		).catch(() => undefined);
 		context.abortSignal?.throwIfAborted();
+		if (!response) {
+			// 厂商适配器也可能在返回响应前直接抛出异常。保留调用次数，不猜测用量。
+			usage.push(undefined);
+			return { kind: "stop", reason: "整理模型未返回响应" } as const;
+		}
 		if (response.stopReason === "length" || isContextOverflow(response, model.contextWindow))
 			return { kind: "split" } as const;
 		if (response.stopReason === "aborted") return { kind: "stop", reason: "记忆整理被中断" } as const;
