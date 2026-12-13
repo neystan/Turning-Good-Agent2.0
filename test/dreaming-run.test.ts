@@ -61,6 +61,74 @@ async function setup() {
 }
 
 describe("定时整理和恢复", () => {
+	it.each(["纠正", "写入"])("模型回答前关闭再开启，不继续旧轮的%s", async (kind) => {
+		const { server, client, dir, clock, faux, user } = await setup();
+		const entered = Promise.withResolvers<void>(),
+			release = Promise.withResolvers<void>();
+		faux.setResponses([
+			json({ candidates: [{ entryIds: [user], content: "演示要求" }] }),
+			async () => {
+				entered.resolve();
+				await release.promise;
+				return kind === "纠正"
+					? json({})
+					: json({ ...empty, notes: [{ action: "add", scope: "global", from: ["c1"], content: "不应写入" }] });
+			},
+			json(empty),
+		]);
+		await clock.advanceTo(day(13));
+		await entered.promise;
+		try {
+			expect(await client.request({ type: "setDreamModel", model: null })).toMatchObject({ ok: true });
+			expect(await client.request({ type: "setDreamModel", model: dream })).toMatchObject({ ok: true });
+		} finally {
+			release.resolve();
+		}
+		await asleep(server, day(14));
+		expect(faux.getPendingResponseCount()).toBe(1);
+		expect(await reports(dir)).toMatchObject([{ modelCalls: 2, notes: { added: 0 } }]);
+		const state = await server.harness.snapshot(DreamingDoc, ctx);
+		expect(state?.pending).toBeUndefined();
+		expect(state?.active).toBeUndefined();
+		expect(await server.memory.searchNotes("不应写入", ["global"], 10)).toEqual([]);
+	});
+
+	it("关闭时只补齐已经保存的跨文件清单，不再请求下一批", async () => {
+		const { server, client, dir, clock, faux, user } = await setup();
+		const candidates = Array.from({ length: 4 }, (_, i) => ({ entryIds: [user], content: `示例${i}` }));
+		faux.setResponses([
+			json({ candidates }),
+			json({
+				tgaMdEdits: [{ oldText: "", newText: "## 用户\n偏好中文", from: ["c1"] }],
+				notes: [{ action: "add", scope: "global", content: "演示记录", from: ["c1"] }],
+			}),
+			json(empty),
+		]);
+		const original = atomic.writeAtomically;
+		const spy = vi.spyOn(atomic, "writeAtomically").mockImplementationOnce(async (...args) => {
+			await original(...args);
+			throw new Error("模拟首个文件已写入");
+		});
+		try {
+			await clock.advanceTo(day(13));
+			await asleep(server, day(13) + 60000);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(await client.request({ type: "setDreamModel", model: null })).toMatchObject({ ok: true });
+		await clock.advanceTo(day(13) + 60000);
+		await asleep(server, day(14));
+		expect(await readFile(join(dir, "TGA.md"), "utf8")).toContain("偏好中文");
+		expect(await server.memory.searchNotes("演示记录", ["global"], 10)).toMatchObject([{ id: "d1" }]);
+		const state = await server.harness.snapshot(DreamingDoc, ctx);
+		expect(state?.profile?.spans).toHaveLength(1);
+		expect(state?.lastNote).toBe(1);
+		expect(state?.active).toBeUndefined();
+		expect(state?.pending).toBeUndefined();
+		expect(state?.model).toBeUndefined();
+		expect(faux.getPendingResponseCount()).toBe(1);
+	});
+
 	it("连续三晚在首个对话中止，未处理对话的范围合并，恢复后每条原话只发一次", async () => {
 		const { server, clock, faux, dir } = await setup();
 		const other = await newConversation(server);

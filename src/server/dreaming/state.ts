@@ -8,6 +8,7 @@ import type { Intent, Profile } from "./write.ts";
 export type Pending = { ranges: Range[]; groups: Candidate[][] };
 export type Run = Pending & {
 	id: string;
+	epoch: number;
 	startedAt: number;
 	model: ModelRef;
 	conversations: number;
@@ -21,6 +22,8 @@ export type Run = Pending & {
 };
 type DreamingState = {
 	model?: ModelRef;
+	/** 每关闭一次就递增，避免旧请求在重新开启后继续提交。 */
+	epoch?: number;
 	positions: Record<string, number>;
 	pending?: Pending;
 	active?: Run;

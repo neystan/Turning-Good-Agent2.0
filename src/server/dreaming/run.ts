@@ -17,10 +17,9 @@ const MAX_ATTEMPTS = 3;
 type Runtime = TaskRuntime<{ firstDue: number }, Checkpoint, null, Hooks>;
 
 /** 一轮只给候选分配一次编号。上轮未完成的批次先编号，保留它们的分组。 */
-async function begin(runtime: Runtime, due: number, context: Context): Promise<Run> {
+async function begin(runtime: Runtime, due: number, context: Context): Promise<Run | undefined> {
 	const state = await runtime.snapshot(DreamingDoc, context);
-	if (!state?.model) throw new Error("整理任务缺少模型");
-	if (state.active) {
+	if (state?.active) {
 		const run = structuredClone(state.active);
 		// 上一次可能停在厂商已接收请求、用量还没提交之间。
 		if (!run.writing && !run.stopped && (run.ranges.length || run.groups.length)) {
@@ -29,6 +28,7 @@ async function begin(runtime: Runtime, due: number, context: Context): Promise<R
 		}
 		return run;
 	}
+	if (!state?.model) return;
 	let ranges: Range[] = [];
 	const groups = structuredClone(state.pending?.groups ?? []);
 	let serial = 0;
@@ -41,6 +41,7 @@ async function begin(runtime: Runtime, due: number, context: Context): Promise<R
 	return {
 		id: `d${runtime.taskId}-${due}`,
 		model: state.model,
+		epoch: state.epoch ?? 0,
 		startedAt: runtime.now(),
 		conversations,
 		serial,
@@ -84,7 +85,18 @@ export async function runDreaming(
 	const models = runtime.models;
 	// 交给模型请求的时间和后台时钟一致。
 	const now = () => runtime.now();
-	const run = await begin(runtime, due, context);
+	const current = await begin(runtime, due, context);
+	if (!current) {
+		const next = nextWake(Math.max(now(), due));
+		await runtime.sleepUntil(next, { phase: "wake", due: next }, context);
+		return;
+	}
+	const run = current;
+	/** 在纠正或网络重试前也检查，关闭后不再发起新请求。 */
+	async function enabled() {
+		const state = await runtime.snapshot(DreamingDoc, context);
+		return !!state?.model && (state.epoch ?? 0) === run.epoch;
+	}
 	const saved = await runtime.snapshot(DreamingDoc, context);
 	let profile = structuredClone(saved?.profile ?? { lines: [], spans: [] });
 	let lastNote = saved?.lastNote ?? 0;
@@ -92,6 +104,13 @@ export async function runDreaming(
 	async function save() {
 		await runtime.commit(async (tx) => {
 			const state = await tx.doc(DreamingDoc);
+			if ((state.epoch ?? 0) !== run.epoch) {
+				fail("已关闭记忆整理", true);
+				if (!state.active?.writing) {
+					if (run.writing) throw new StalePlan();
+					return undefined;
+				}
+			}
 			if (!state.active) {
 				for (const range of run.ranges)
 					state.positions[range.conversationId] = Math.max(
@@ -139,7 +158,7 @@ export async function runDreaming(
 	async function organize() {
 		while (run.groups.length && !run.stopped) {
 			for await (const result of planChanges(
-				{ dataDir, memory, models, model: run.model, now },
+				{ dataDir, memory, models, model: run.model, now, enabled },
 				run.groups[0],
 				context,
 			)) {
@@ -187,6 +206,7 @@ export async function runDreaming(
 				removeBatch(run, candidates);
 				delete run.writing;
 				await save();
+				if (run.stopped) break;
 			}
 		}
 	}
@@ -194,7 +214,7 @@ export async function runDreaming(
 	if (!run.sum.candidates) await organize();
 	while (run.ranges.length && !run.stopped) {
 		const range = run.ranges[0];
-		const result = await extractCandidates({ harness, scan, dataDir, models, now }, context, {
+		const result = await extractCandidates({ harness, scan, dataDir, models, now, enabled }, context, {
 			model: run.model,
 			ranges: [range],
 		});
@@ -241,7 +261,7 @@ export async function runDreaming(
 	await runtime.commit(async (tx) => {
 		const state = await tx.doc(DreamingDoc);
 		delete state.active;
-		if (remaining) state.pending = pending;
+		if (remaining && (state.epoch ?? 0) === run.epoch) state.pending = pending;
 		return { status: "sleeping", until: next, checkpoint: { phase: "wake", due: next } };
 	}, context);
 }

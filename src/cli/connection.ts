@@ -136,7 +136,7 @@ export type Connection = {
 	/** 把当前对话的模型换成 model；换好后状态里的模型随后端推送更新。不能换或失败时设置 error。 */
 	setModel(model: ModelRef): Promise<void>;
 	/** 选择所有对话共用的整理模型。成功返回 true，失败时设置 error。 */
-	setDreamModel(model: ModelRef): Promise<boolean>;
+	setDreamModel(model: ModelRef | null): Promise<boolean>;
 	/**
 	 * 识别接口地址对应的厂商，不读也不写 models.json。没连上或认不出时设置 error，返回 undefined。
 	 * signal 中止以后（添加框按了 Esc），结果回来也不管：不改 error，返回 undefined。

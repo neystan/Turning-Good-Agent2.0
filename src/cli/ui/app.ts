@@ -274,9 +274,15 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	}
 
 	/** 整理模型没有对话推送，等后端确认保存后再提示。 */
-	async function selectDreamModel(model: ModelRef): Promise<void> {
+	async function selectDreamModel(model: ModelRef | null): Promise<void> {
 		if (!(await connection.setDreamModel(model)) || panel !== undefined) return;
-		hint = { text: `已设置记忆整理模型 ${modelName(model)}（所有对话共用）`, tone: "notice" };
+		hint = {
+			text:
+				model === null
+					? "已关闭所有对话的记忆整理，保留已有记忆"
+					: `已设置记忆整理模型 ${modelName(model)}（所有对话共用）`,
+			tone: "notice",
+		};
 		update(connection.state);
 	}
 
@@ -433,7 +439,8 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 				break;
 			case "dreamModel":
 				editor.addToHistory(text);
-				void openModelList("dream");
+				if (command.off) void selectDreamModel(null);
+				else void openModelList("dream");
 				break;
 			case "addProvider":
 				// 命令本身进历史；添加框里填的内容不进。

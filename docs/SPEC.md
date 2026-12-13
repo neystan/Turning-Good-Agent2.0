@@ -98,7 +98,7 @@
 - 对话创建时的模型：根对话用默认模型，`/new` 新建的对话沿用当时所在对话的模型（3.7 的 `create`）。
 - 之后可以用 `setModel`（3.7）单独换某个对话的模型，别的对话不受影响。对话正在回答时也能换：正在进行的那次请求用旧模型答完，之后的请求（包括重试）用新模型。
 - 如果之后从 models.json 删掉了某个对话的模型或它的厂商，重新读取（4.2）以后，这个对话下一次回答会失败，失败原因显示在 CLI 的状态栏，后端照常运行。
-- 记忆整理模型另外用 `/model dream` 选择，所有对话共用（3.19）。即使从根对话或子对话打开列表，也不会改变任何对话的聊天模型。
+- 记忆整理模型另外用 `/model dream` 选择，用 `/model dream off` 关闭，所有对话共用（3.19）。即使从根对话或子对话打开列表，也不会改变任何对话的聊天模型。
 
 ### 3.6 网关
 
@@ -122,7 +122,7 @@
 | `create` | 按 `modelFrom` 找对话，找不到回 `not_found`；用 `Conversation.agent()` 读出它当前的模型，用这个模型新建一个无归属的对话，回 `{ conversationId }`。不按请求去重，CLI 没收到回应时不重发（6.6）。 |
 | `list` | 在一次只读的 `Harness.commit()` 里读出所有对话的摘要，排好序，回 `{ items }`。不写任何东西。有归属的对话（子 agent 的子对话，3.17）不列。 |
 | `models` | 先重新读取 models.json（4.2），再按厂商在文件里的顺序，列出每个厂商的对话模型，回 `{ items, problems?, dreamModel? }`。内置厂商按 pi-ai 内置目录的顺序，自定义厂商按文件里 `models` 的顺序。重新读取失败时带上 `problems`，这时列的是上次读成功的配置里的模型。已选整理模型时带上 `dreamModel`，即使它已不在列表里。 |
-| `setDreamModel` | 重新读取并检查模型，找不到模型时的处理同 `setModel`。保存所有对话共用的整理模型，首次选择时启动后台调度（3.19），回 `null`。不带对话编号。 |
+| `setDreamModel` | 重新读取并检查模型，找不到模型时的处理同 `setModel`。保存所有对话共用的整理模型，首次选择时启动后台调度（3.19），回 `null`。不带对话编号。`model` 为 `null` 时关闭整理，不重新读取配置。 |
 | `setModel` | 找对话，找不到回 `not_found`；再重新读取 models.json。当前配置里没有这个模型时回 `not_found`，说明"没有模型 厂商/模型"，刚才重新读取失败时后面加上"（models.json 有问题，用 /model 看看）"。否则用 `Conversation.configure({ model })` 改这个对话的模型，回 `null`。 |
 | `resolveProvider` | 按接口地址认厂商（4.3），回 `{ provider, builtin }`；认不出时回 `bad_request`。不读也不写文件。 |
 | `addProvider` | 按接口地址认厂商，认不出时回 `bad_request`；内置厂商带了 `modelIds`、或者自定义厂商没带时，也回 `bad_request`。然后把厂商写进 models.json（4.3），回 `{ provider, created }`。文件本来就有问题时回 `invalid_config`，不写入。 |
@@ -897,6 +897,8 @@ skill 是针对某类任务的操作手册，格式是 Agent Skills 的 SKILL.md
 
 - 没有选择整理模型时不创建任务。首次用 `/model dream` 选定时，后端在同一次提交中保存模型的厂商和编号、每个主对话已有的最后一个条目编号和一份后台任务。空对话记 0，跳过子 agent 的对话。启用后新建的主对话没有旧进度，从 0 起算。
 - 设置保存在 tga.db，所有客户端和对话共用。更换整理模型、再次选择同一模型或重启后端，都保留原有的阅读起点和任务。各对话的聊天模型和 `/new` 的继承规则不变。
+- `/model dream off` 关闭所有对话的整理。保留已有笔记、档案、来源、编号和简报，清掉未处理的待办。正在请求的模型可能仍产生费用，不再发起下一次请求，未保存写入清单的结果不写入。已有写入清单的批次仍按清单完成。
+- 关闭期间后台任务只安排下次唤醒，不生成空闲简报。重复关闭没有额外效果。重新启用时复用同一任务，从当时各对话的末尾开始，跳过关闭期间的原话。
 - 后台任务按系统时区每天凌晨 3 点唤醒，第一次是启用时刻之后的下一个凌晨 3 点。后端停机错过多次，重启时只补一次，接着从当前时间算下一次。已排好的唤醒时刻和 3.15 一样保留。
 - 任务归根对话管理，不会让对话变忙，不给对话发消息，Esc 不会取消它。`schedule` 和 `/tasks` 不列出它，也不占用户定时任务的名额。
 
@@ -964,7 +966,7 @@ skill 是针对某类任务的操作手册，格式是 Agent Skills 的 SKILL.md
 
 ### 4.2 重新读取
 
-- 启动时读第一次。运行中不监视文件，收到 `models`、`setModel`、`setDreamModel` 请求时先重新读一遍，所以手工改了文件，用一次 `/model` 或 `/model dream` 才生效。
+- 启动时读第一次。运行中不监视文件，收到 `models`、`setModel`、`setDreamModel`（关闭整理除外）请求时先重新读一遍，所以手工改了文件，用一次 `/model` 或 `/model dream` 才生效。
 - 读取和校验的规则和启动时相同（4.1）。
 - 成功：用新文件整份换掉原来的配置。之后的请求用新的，正在进行的请求不受影响。
 - 失败（找不到文件、JSON 写错、字段不对）：继续用上次读成功的配置，所有对话照常回答。问题列表随 `models` 的回应带给 CLI；后端日志写一行"重新读取 models.json 失败，仍在用上次读成功的配置"，后面每个问题一行。
@@ -1034,7 +1036,7 @@ type Request =
   | { type: "list"; id: string }
   | { type: "models"; id: string }
   | { type: "setModel"; id: string; conversationId: number; model: ModelRef }
-  | { type: "setDreamModel"; id: string; model: ModelRef }
+  | { type: "setDreamModel"; id: string; model: ModelRef | null }
   | { type: "resolveProvider"; id: string; baseUrl: string }
   | { type: "addProvider"; id: string; baseUrl: string; apiKey: string; modelIds?: string[] }
   | { type: "attachedNotes"; id: string; conversationId: number; entryIds: number[] }
@@ -1229,8 +1231,8 @@ type Push =
 - 参数：
   - `/new`、`/list`、`/usage`、`/tasks` 不带参数；
   - `/switch` 不带参数时和 `/list` 一样；带一个编号时直接切换，编号写成 `41` 或 `#41` 都可以；
-  - `/model` 不带参数时打开模型列表。`/model 厂商/模型` 直接切换，在第一个 `/` 处分开，厂商名里没有 `/`，模型 ID 里可以有，比如 OpenRouter 的 `anthropic/claude-…`。`/model add` 添加厂商，`/model dream` 选择记忆整理模型（6.7）。
-  - 参数不对时（比如 `/model deepseek`、`/model add 多余的字`），状态栏提示用法（如"用法：/switch [编号]，例如 /switch 41""用法：/model [厂商/模型]，或 /model add、/model dream"），不发送，文字按"消息太长"的方式放回输入框。下次提交时提示消失。
+  - `/model` 不带参数时打开模型列表。`/model 厂商/模型` 直接切换，在第一个 `/` 处分开，厂商名里没有 `/`，模型 ID 里可以有，比如 OpenRouter 的 `anthropic/claude-…`。`/model add` 添加厂商，`/model dream` 选择记忆整理模型，`/model dream off` 关闭整理（6.7）。
+  - 参数不对时（比如 `/model deepseek`、`/model add 多余的字`），状态栏提示用法（如"用法：/switch [编号]，例如 /switch 41""用法：/model [厂商/模型]，或 /model add、/model dream [off]"），不发送，文字按"消息太长"的方式放回输入框。下次提交时提示消失。
 - 执行过的命令也进输入框的历史，可以用 ↑↓ 翻出来。
 - 命令菜单：
   - 在第一行打 `/`（前面只有空格）时弹出，列出六个命令和说明，接着打字按命令名筛选；
@@ -1274,6 +1276,7 @@ type Push =
 - **/model dream** 打开同一份列表，标题写明“记忆整理模型（所有对话共用）”，后面显示已保存的厂商和模型或“未设置”。列表按整理模型标“当前”，没有选过或原来的模型已不在列表里时选中第一项。
   - Esc 只关闭列表。回车发送 `setDreamModel` 保存选择，只要求已连接。成功时用灰字提示已设置的整理模型，状态栏第一行仍显示聊天模型。
   - 失败时显示原因。没收到回应就断线时不重发，提示重连后用 `/model dream` 核对。
+- **/model dream off** 直接发送 `setDreamModel`，把 `model` 设为 `null`。后端确认后提示“已关闭所有对话的记忆整理，保留已有记忆”。断线处理与选择整理模型相同。
 - **换聊天模型**（`/model 厂商/模型`，或在列表里选中别的模型）：发 `setModel`，对话编号填当前对话。
   - 在列表里选中的就是当前模型时，只关列表。比的是回车那一刻的当前模型，列表打开期间模型可能被别处换过。
   - 成功后，状态栏的模型名随推送更新。

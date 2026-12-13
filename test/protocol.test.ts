@@ -26,6 +26,7 @@ describe("parseRequest：合法的请求", () => {
 		{ type: "create", id: "9", modelFrom: 1 },
 		{ type: "list", id: "10" },
 		{ type: "models", id: "11" },
+		{ type: "setDreamModel", id: "off", model: null },
 		{ type: "setDreamModel", id: "dream", model: { provider: "p", modelId: "org/m" } },
 		{ type: "setModel", id: "12", conversationId: 1, model: { provider: "deepseek", modelId: "deepseek-flash" } },
 		// 模型 ID 里可以有 /，比如 OpenRouter 的模型。

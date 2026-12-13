@@ -6,6 +6,7 @@ import { isRetryableAssistantError, retryAssistantCall } from "@earendil-works/p
 import { DEFAULT_RETRY_POLICY } from "@earendil-works/pi-durable";
 
 type Request<T> = {
+	enabled?: (() => Promise<boolean>) | undefined;
 	models: Models;
 	model: Model<Api>;
 	now: () => number;
@@ -36,10 +37,15 @@ function parse(response: AssistantMessage): unknown {
 /** 网络重试交给 pi。超限或截断交回调用方拆分，格式或权限校验失败只纠正一次。每次响应分别计量。 */
 export async function requestJson<T>(request: Request<T>, context: Context) {
 	const { model, models, content, usage, output, now, instructions, correction, validate } = request;
+	let disabled = false;
 	for (const correct of [false, true]) {
 		const response = await retryAssistantCall(
 			async () => {
 				context.abortSignal?.throwIfAborted();
+				if (request.enabled && !(await request.enabled())) {
+					disabled = true;
+					throw new Error("已关闭记忆整理");
+				}
 				const reply = await models.completeSimple(
 					model,
 					{
@@ -61,6 +67,7 @@ export async function requestJson<T>(request: Request<T>, context: Context) {
 			context.abortSignal,
 		).catch(() => undefined);
 		context.abortSignal?.throwIfAborted();
+		if (disabled) return { kind: "stop", reason: "已关闭记忆整理" } as const;
 		if (!response) {
 			// 厂商适配器也可能在返回响应前直接抛出异常。保留调用次数，不猜测用量。
 			usage.push(undefined);

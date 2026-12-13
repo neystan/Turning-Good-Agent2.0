@@ -48,21 +48,32 @@ export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null, H
 		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
 });
 
-/** 首次启用时在同一次提交里记下起点、创建后台任务、保存模型。以后只换模型。 */
-export function setDreamModel(harness: Harness, model: ModelRef, now: () => number): Promise<void> {
+/** 首次启用时在同一次提交里记下起点、创建后台任务、保存模型。关闭后保留唯一任务，重新启用只重设起点。 */
+export function setDreamModel(harness: Harness, model: ModelRef | null, now: () => number): Promise<void> {
 	return harness.commit(async (tx) => {
 		const state = await tx.doc(DreamingDoc);
+		if (model === null) {
+			if (!state.model) return;
+			delete state.model;
+			delete state.pending;
+			state.positions = {};
+			state.epoch = (state.epoch ?? 0) + 1;
+			// 已经持久化的写入清单必须能继续完成。
+			if (!state.active?.writing) delete state.active;
+			return;
+		}
 		if (state.model === undefined) {
 			for (const { conversationId, latest } of await latestEntries(tx)) state.positions[conversationId] = latest;
-			await tx.createTask(
-				dreamingTask,
-				{ firstDue: nextWake(now()) },
-				{
-					conversationId: ROOT_CONVERSATION_ID,
-					ownership: { kind: "conversation" },
-					background: true,
-				},
-			);
+			if (!state.epoch)
+				await tx.createTask(
+					dreamingTask,
+					{ firstDue: nextWake(now()) },
+					{
+						conversationId: ROOT_CONVERSATION_ID,
+						ownership: { kind: "conversation" },
+						background: true,
+					},
+				);
 		}
 		state.model = model;
 	}, BACKGROUND_CONTEXT);

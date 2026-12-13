@@ -27,7 +27,14 @@ export type Extraction = {
 	stopped?: string;
 };
 
-type Inputs = { harness: Harness; scan: ScanSubmissions; models: Models; dataDir: string; now: () => number };
+type Inputs = {
+	enabled?: () => Promise<boolean>;
+	harness: Harness;
+	scan: ScanSubmissions;
+	models: Models;
+	dataDir: string;
+	now: () => number;
+};
 
 /** 整段校验。只接受本次真正发给模型的编号，不能引用同对话其他段落。 */
 function parse(value: unknown, messages: Original[]): Proposal[] | undefined {
@@ -41,7 +48,7 @@ function parse(value: unknown, messages: Original[]): Proposal[] | undefined {
 
 /** 按本轮固定的范围提取。返回的进度只供调用方使用，未完成的范围始终能重读。 */
 export async function extractCandidates(
-	{ harness, scan, models, dataDir, now }: Inputs,
+	{ harness, scan, models, dataDir, now, enabled }: Inputs,
 	context: Context,
 	{ model: ref, ranges }: { model: ModelRef; ranges: Range[] },
 ): Promise<Extraction> {
@@ -67,6 +74,7 @@ export async function extractCandidates(
 	const extractPart = (part: Original[]) =>
 		requestJson(
 			{
+				enabled,
 				models,
 				model,
 				now,

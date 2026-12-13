@@ -156,7 +156,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `tasks` 交给 `tasks.ts` 的 `listTasks()`，带上上下文里的 `now`。
   - `watch()` 负责推送的顺序。
   - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
-  - `listModels()` 重新读取配置并附上 `DreamingDoc` 里的整理模型。`setModel()` 为两种选择请求重新读取配置、核对模型，聊天模型由 `Conversation.configure({ model })` 修改，整理模型交给 `dreaming/task.ts` 保存。
+  - `listModels()` 重新读取配置并附上 `DreamingDoc` 里的整理模型。`setModel()` 为两种选择请求重新读取配置、核对模型，聊天模型由 `Conversation.configure({ model })` 修改，整理模型交给 `dreaming/task.ts` 保存。 关闭时直接传 `null`，无需加载厂商配置。
   - `resolveProvider()`、`addProvider()` 用 `providerForUrl()` 认地址；`addProvider()` 检查 `modelIds` 以后交给模型配置的 `add()`。
   - `attachedNotes()` 先确认对话存在，再从 `Memory.attachedNotes()` 取附上记录。
 - `conversations.ts`：`listConversations()` 列出对话，在一次只读的 `harness.commit()` 里完成。
@@ -214,12 +214,12 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 **记忆整理（server/dreaming/）**
 
 - `state.ts` 的 `DreamingDoc` 是 pi-durable 的 session 文档 `tga.dreaming`，所有对话共用。保存模型引用和按主对话编号分开的阅读进度，以及未完成范围、批次、当前断点、整理笔记序号和档案来源。列表只读快照，未启用时不建文档。
-- `setDreamModel()` 在一次 `harness.commit()` 里检查是否首次设置。首次用 `memory/history.ts` 的 `latestEntries()` 分页取各主对话的最后条目编号，再创建后台任务并保存模型。后续选择只更新模型。
+- `setDreamModel()` 在一次 `harness.commit()` 里检查是否首次设置。首次用 `memory/history.ts` 的 `latestEntries()` 分页取各主对话的最后条目编号，再创建后台任务并保存模型。启用期间再选择只更新模型。关闭时清除模型和未处理的待办，递增关闭次数。重新启用时复用后台任务，重新取各对话末尾。
 - `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。到点交给 `run.ts`，落盘、重建索引或追加简报中断时保留原轮编号。已有写入清单时每分钟重试，最多 3 次，其后等次日恢复。
 - `harness.ts` 只返回 Harness 和分页查询历史提交的 `scanSubmissions()`。`serve.ts` 把查询函数、Harness、数据目录和记忆服务经 `extension.ts` 交给后台任务。`run.ts` 先把阅读进度和待处理范围一起提交，对失败的原话段和候选批次分别计次，最后在同一次提交里结束本轮并排好下次。
 - `source.ts` 用 `latestEntries()` 固定本轮各主对话的截止点，接到上次未处理的范围之后。按提交记录的 `requestId` 和 `entry` 排除自动输入。分段读指定范围的条目，复用 `indexedMessage()` 取原话，按系统时区标时间。
 - `input.ts` 管提取说明、窗口估算和问答分段。`extract.ts` 按指定范围提取，用 pi-schema 和本段编号校验候选，返回带来源的结果、成功和失败范围及每次响应的用量。
-- `request.ts` 供两阶段共用。用 `completeSimple()` 单独请求指定模型，收集每次用量，处理临时故障、截断和一次格式纠正。只解析正常结束的 JSON 回答，允许外包单个完整代码块。厂商未能返回响应时保留一次用量缺失记录，关停中断交还给任务恢复。
+- `request.ts` 供两阶段共用。用 `completeSimple()` 单独请求指定模型，收集每次用量，处理临时故障、截断和一次格式纠正。只解析正常结束的 JSON 回答，允许外包单个完整代码块。厂商未能返回响应时保留一次用量缺失记录，关停中断交还给任务恢复。 每次请求前核对本轮开始时的关闭次数，`run.ts` 保存写入清单时再核对一次，防止关闭后重开的旧请求写入。
 - `batches.ts` 用 `Memory.textVector()` 算临时笔记向量，在内存里用 `SearchIndex` 算关键词分，复用 `rank()` 分批。每批调用 `Memory.similarNotes()` 查全局和来源对话，保留命中关系，按旧编号去重。临时集合不进正式索引。
 - `plan.ts` 的 `planChanges()` 按批返回方案、改前材料和用量。取下一批才重读档案和笔记。模型等待期间不占笔记队列。`validate.ts` 校验整批操作、来源和范围，复用 `notes.ts` 的 `checkedContent()` 和 `tga-md.ts` 的 `applyTgaMdEdits()`，在内存里核对用户一节和其余正文的边界。
 - `write.ts` 用用户一节的行摘要重新定位来源，按修改区间分开原文和插入内容，展开修改依据，分配递增的 `d` 编号，生成要替换的片段和文件前后摘要。通过共享队列核对最新内容，先写目标再移除原件。`report.ts` 累计用量，按轮编号核对最后一行并追加简报。
@@ -341,7 +341,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 从上到下依次是：对话内容、正在生成的回答、正在运行的工具调用、排队和待发的消息、状态栏、最下面一块。最下面一块是个容器，平时放输入框；打开对话列表、模型列表时换成 pi-tui 的 `SelectList`，`/model add` 时换成添加框，`/usage`、`/tasks` 时换成只读面板 `InfoPanel`，关掉再换回来。换上去的东西记在 `panel` 里，由 `showPanel()` 换上、`closePanel()` 换下。
   - `openUsage()` 经 `Connection.usage()` 读出所有对话的合计，和当前对话的 `pi.usage`（`currentUsage()`）一起交给 `usageLines()` 写成几行，放进只读面板；`openTasks()` 经 `Connection.tasks()` 读出任务，交给 `tasksLines()`。
   - 回车时用 `parseCommand()` 分发。界面自己的提示（`hint`：命令的用法、models.json 的问题、添加成功等）显示在状态栏的失败原因那一行，盖住连接层的失败原因；下次提交或关掉列表、添加框时清除。
-  - `openModelList()` 复用同一个列表，按命令选中当前聊天模型或全局整理模型。`/model dream` 在列表上方写明全局范围，保存成功后由 `selectDreamModel()` 显示提示。
+  - `openModelList()` 复用同一个列表，按命令选中当前聊天模型或全局整理模型。`/model dream` 在列表上方写明全局范围，保存成功后由 `selectDreamModel()` 显示提示。 `/model dream off` 直接调用 `selectDreamModel(null)`。
   - `openAddBox()` 打开添加框，识别地址交给 `Connection.resolveProvider()`（带一个按 Esc 时中止的 signal），填好后先关掉添加框，再由 `addProvider()` 发出请求、显示灰色提示。
   - 条目组件按条目编号缓存，只给新条目建组件；换了对话就清空。用户消息附上了笔记时，组件是消息和 `attachedNotesView()` 叠在一起（`stacked()`）；缓存里记着当时的笔记，状态里这条的笔记换了就重建。
   - 排列条目时，`rememberCalls()` 把回答条目里工具调用的参数按调用编号记进 `calls`，换了对话就清空。结果条目的调用行和正在运行的调用都从这里找参数。回答条目排在它的结果之前，所以通常建结果的组件时参数已经记下了。

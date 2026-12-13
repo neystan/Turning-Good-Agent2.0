@@ -9,6 +9,7 @@ import {
 	int,
 	lit,
 	map,
+	nullable,
 	obj,
 	oneOf,
 	opt,
@@ -59,7 +60,7 @@ const ListRequest = obj({ type: lit("list"), id: NonEmpty });
 const ModelRefSchema = obj({ provider: NonEmpty, modelId: NonEmpty });
 const ModelsRequest = obj({ type: lit("models"), id: NonEmpty });
 const SetModelRequest = obj({ type: lit("setModel"), id: NonEmpty, conversationId: PositiveId, model: ModelRefSchema });
-const SetDreamModelRequest = obj({ type: lit("setDreamModel"), id: NonEmpty, model: ModelRefSchema });
+const SetDreamModelRequest = obj({ type: lit("setDreamModel"), id: NonEmpty, model: nullable(ModelRefSchema) });
 const ResolveProviderRequest = obj({ type: lit("resolveProvider"), id: NonEmpty, baseUrl: NonEmpty });
 /** 添加厂商：内置厂商不带 modelIds，自定义厂商至少带一个模型 ID。密钥只出现在这个请求里。 */
 const AddProviderRequest = obj({

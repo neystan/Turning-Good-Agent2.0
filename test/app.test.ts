@@ -87,7 +87,7 @@ function fakeConnection(state: ConnectionState) {
 		switchTo: vi.fn(async (_conversationId: number) => {}),
 		models: vi.fn(async (): Promise<ResultValue["models"] | undefined> => ({ items: [] })),
 		setModel: vi.fn(async (_model: ModelRef) => {}),
-		setDreamModel: vi.fn(async (_model: ModelRef) => true),
+		setDreamModel: vi.fn(async (_model: ModelRef | null) => true),
 		resolveProvider: vi.fn(
 			async (_baseUrl: string, _signal?: AbortSignal): Promise<ResultValue["resolveProvider"] | undefined> =>
 				undefined,
@@ -817,6 +817,15 @@ describe("模型列表和换模型", () => {
 		terminal.type("/model dream");
 		terminal.type(KEY.enter);
 		await vi.waitFor(() => expect(screen(terminal, mark)).toMatch(/→ faux\/faux-2 +当前/));
+		terminal.type(KEY.esc);
+		mark = terminal.output.length;
+		terminal.type("/model dream off");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("已关闭所有对话的记忆整理"));
+		mark = terminal.output.length;
+		terminal.type("/model dream");
+		terminal.type(KEY.enter);
+		await vi.waitFor(() => expect(screen(terminal, mark)).toContain("记忆整理模型（所有对话共用） · 未设置"));
 		terminal.type(KEY.esc);
 		mark = terminal.output.length;
 		terminal.type("/model");

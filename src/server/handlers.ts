@@ -283,6 +283,10 @@ async function listModels({ models: config, harness }: HandlerContext): Promise<
  * 对话正在回答时也照做：pi-durable 在准备每一次请求时才取模型，正在进行的那次请求用旧模型答完，之后的用新模型。
  */
 async function setModel(context: HandlerContext, request: SetModelRequest): Promise<null> {
+	if (request.model === null) {
+		await setDreamModel(context.harness, null, context.now);
+		return null;
+	}
 	const conversation =
 		request.type === "setModel" ? await findConversation(context.harness, request.conversationId) : undefined;
 	const { problems } = await context.models.reload();

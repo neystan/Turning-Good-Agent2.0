@@ -54,17 +54,19 @@ describe("解析斜杠命令", () => {
 	it("/model add 打开添加框；后面多写了字时给出用法；名叫 add 的厂商照常切换", () => {
 		expect(parseCommand("/model add")).toEqual({ kind: "addProvider" });
 		expect(parseCommand("  /model   add  ")).toEqual({ kind: "addProvider" });
-		const badArgs = { kind: "badArgs", hint: "用法：/model [厂商/模型]，或 /model add、/model dream" };
+		const badArgs = { kind: "badArgs", hint: "用法：/model [厂商/模型]，或 /model add、/model dream [off]" };
 		expect(parseCommand("/model add 多余的字")).toEqual(badArgs);
 		expect(parseCommand("/model ADD")).toEqual(badArgs);
 		expect(parseCommand("/model add/m1")).toEqual({ kind: "model", model: { provider: "add", modelId: "m1" } });
 	});
 
-	it("/model dream 只接受单独的 dream，名叫 dream 的厂商仍可选作聊天模型", () => {
+	it("/model dream 可带 off，名叫 dream 的厂商仍可选作聊天模型", () => {
 		expect(parseCommand("  /model   dream  ")).toEqual({ kind: "dreamModel" });
+		expect(parseCommand("/model dream   off")).toEqual({ kind: "dreamModel", off: true });
+		expect(parseCommand("/model dream off now")).toMatchObject({ kind: "badArgs" });
 		expect(parseCommand("/model dream p/m")).toEqual({
 			kind: "badArgs",
-			hint: "用法：/model [厂商/模型]，或 /model add、/model dream",
+			hint: "用法：/model [厂商/模型]，或 /model add、/model dream [off]",
 		});
 		expect(parseCommand("/model dream/m")).toEqual({ kind: "model", model: { provider: "dream", modelId: "m" } });
 	});

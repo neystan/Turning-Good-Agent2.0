@@ -57,6 +57,7 @@ describe("tga cli", () => {
 		for (const command of ["/new", "/list", "/switch [编号]", "/model ", "/model 厂商/模型", "/model add"]) {
 			expect(stdout).toContain(command);
 		}
+		expect(stdout).toContain("/model dream off 关闭所有对话的记忆整理，保留已有记忆");
 		expect(stdout).toContain("/model dream     选择所有对话共用的记忆整理模型，不改变聊天模型");
 		// Esc 那一行里也写着 /usage、/tasks，所以命令要按行查。
 		expect(stdout).toMatch(/^ {2}\/usage +看用量/mu);

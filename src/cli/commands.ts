@@ -9,7 +9,7 @@ export type Command =
 	| { readonly kind: "list" }
 	| { readonly kind: "switch"; readonly conversationId?: number }
 	| { readonly kind: "model"; readonly model?: ModelRef }
-	| { readonly kind: "dreamModel" }
+	| { readonly kind: "dreamModel"; readonly off?: true }
 	| { readonly kind: "addProvider" }
 	| { readonly kind: "usage" }
 	| { readonly kind: "tasks" }
@@ -20,7 +20,11 @@ const COMMANDS: readonly SlashCommand[] = [
 	{ name: "new", description: "新建对话" },
 	{ name: "list", description: "列出对话，选一个切换过去" },
 	{ name: "switch", argumentHint: "[编号]", description: "切换到这个编号的对话；不带编号时同 /list" },
-	{ name: "model", argumentHint: "[厂商/模型]", description: "换模型；/model add 加厂商；/model dream 选整理模型" },
+	{
+		name: "model",
+		argumentHint: "[厂商/模型]",
+		description: "换模型；/model add 加厂商；/model dream 选整理模型，off 关闭",
+	},
 	{ name: "usage", description: "看用量：本对话按模型分开的 token 和费用，所有对话的合计" },
 	{ name: "tasks", description: "看后台在干什么：定时任务、后台命令、在干活的子 agent" },
 ];
@@ -30,7 +34,7 @@ const USAGE: Readonly<Record<"new" | "list" | "switch" | "model" | "usage" | "ta
 	new: "用法：/new（不带参数）",
 	list: "用法：/list（不带参数）",
 	switch: "用法：/switch [编号]，例如 /switch 41",
-	model: "用法：/model [厂商/模型]，或 /model add、/model dream",
+	model: "用法：/model [厂商/模型]，或 /model add、/model dream [off]",
 	usage: "用法：/usage（不带参数）",
 	tasks: "用法：/tasks（不带参数）",
 };
@@ -62,6 +66,7 @@ export function parseCommand(text: string): Command {
 			if (args === "") return { kind: "model" };
 			if (args === "add") return { kind: "addProvider" };
 			if (args === "dream") return { kind: "dreamModel" };
+			if (/^dream\s+off$/.test(args)) return { kind: "dreamModel", off: true };
 			// 在第一个 / 处分开：厂商名里没有 /，模型 ID 里可以有，比如 openrouter/anthropic/claude-…。
 			const parts = /^([^\s/]+)\/(\S+)$/.exec(args);
 			if (parts === null) return { kind: "badArgs", hint: USAGE.model };

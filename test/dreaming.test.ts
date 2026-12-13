@@ -56,6 +56,54 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect(await entries(server.root)).toEqual([]);
 	});
 
+	it("重复关闭不创建任务，关闭期间重启不请求模型，重开沿用单个任务只处理新消息", async () => {
+		const dir = await tempDataDir();
+		const clock = new FakeClock(atThree(12) - 1);
+		const { server, faux } = await start(dir, {}, undefined, clock.options);
+		const client = await connect(server.port, server.token);
+		const off = { type: "setDreamModel", model: null } as const;
+		expect(await client.request(off)).toMatchObject({ ok: true });
+		expect(await schedules(server)).toEqual([]);
+		expect(await client.request(select)).toMatchObject({ ok: true });
+		const id = await sleeping(server, atThree(12));
+		faux.setResponses([fauxAssistantMessage("旧回复"), fauxAssistantMessage("{}"), fauxAssistantMessage("{}")]);
+		await ask(server.root, "未成功的旧消息");
+		await clock.advanceTo(atThree(12));
+		expect(await sleeping(server, atThree(13))).toBe(id);
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending?.ranges).toHaveLength(1);
+		for (const _ of [1, 2]) expect(await client.request(off)).toMatchObject({ ok: true });
+		expect(await client.request({ type: "models" })).toEqual({
+			type: "result",
+			id: expect.any(String),
+			ok: true,
+			value: { items: [chat, dream] },
+		});
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending).toBeUndefined();
+		faux.setResponses([fauxAssistantMessage("关闭期间回复")]);
+		await ask(server.root, "关闭期间消息");
+		await client.close();
+		await server.close();
+		clock.jumpTo(atThree(15));
+		const next = await start(dir, {}, undefined, clock.options);
+		expect(await sleeping(next.server, atThree(16))).toBe(id);
+		expect(next.faux.state.callCount).toBe(0);
+		const reopened = await connect(next.server.port, next.server.token);
+		expect(await reopened.request(select)).toMatchObject({ ok: true });
+		const seen: string[] = [];
+		next.faux.setResponses([
+			fauxAssistantMessage("新回复"),
+			({ messages }) => {
+				for (const m of JSON.parse(String(messages[1].content)).messages) seen.push(m.text);
+				return fauxAssistantMessage('{"candidates":[]}');
+			},
+		]);
+		await ask(next.server.root, "新消息");
+		await clock.advanceTo(atThree(16));
+		expect(await sleeping(next.server, atThree(17))).toBe(id);
+		expect(seen).toEqual(["新消息", "新回复"]);
+		expect((await next.server.root.agent(ctx)).model).toEqual(chat);
+	});
+
 	it("首次并发选择只建一个任务，保存各主对话末尾，跳过子对话。换模型不移动起点", async () => {
 		const clock = new FakeClock(atThree(12) - 60_000);
 		const { server, faux } = await start(await tempDataDir(), {}, undefined, clock.options);

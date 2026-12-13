@@ -28,7 +28,14 @@ tgaMdEdits 是精确替换数组，每项形如 {"from":["c1","n3"],"oldText":"�
 const CORRECTION =
 	"\n上次修改未通过校验。请检查 JSON 字段、本批编号、来源对话、重复操作、正文长度及用户部分的精确替换，无法确定的操作请省略。";
 
-type Inputs = { memory: Memory; models: Models; model: ModelRef; now: () => number; dataDir: string };
+type Inputs = {
+	enabled?: () => Promise<boolean>;
+	memory: Memory;
+	models: Models;
+	model: ModelRef;
+	now: () => number;
+	dataDir: string;
+};
 export type BatchResult = { candidates: Candidate[]; usage: (Usage | undefined)[] } & (
 	| { kind: "ok"; plan: Plan; tgaMd: string; notes: Note[] }
 	| { kind: "failed" | "stop"; reason: string }
@@ -36,7 +43,7 @@ export type BatchResult = { candidates: Candidate[]; usage: (Usage | undefined)[
 
 /** 每次只产出一批。超窗时退回末尾的候选，下一批重新组装。失败只保留候选，不转发厂商报错。 */
 export async function* planChanges(
-	{ memory, models, model: ref, now, dataDir }: Inputs,
+	{ memory, models, model: ref, now, dataDir, enabled }: Inputs,
 	candidates: readonly Candidate[],
 	context: Context,
 ): AsyncGenerator<BatchResult> {
@@ -82,6 +89,7 @@ export async function* planChanges(
 				? ({ kind: "split" } as const)
 				: await requestJson(
 						{
+							enabled,
 							models,
 							model,
 							now,
