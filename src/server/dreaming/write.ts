@@ -19,13 +19,23 @@ import { normalizeText, readRawText, restoreFormat } from "../text-file.ts";
 import { lineChanges, tgaMdPath } from "../tga-md.ts";
 import type { BatchResult } from "./plan.ts";
 import type { Counts } from "./report.ts";
+import { userSection } from "./validate.ts";
 
 type Batch = Extract<BatchResult, { kind: "ok" }>;
 type Change = { start: number; end: number; text: string };
 type Scope = NoteScope | "profile";
 type FileStep = { scope: Scope; before: string; after: string; changes: Change[] };
-export type Profile = { start: number; end: number; hash: string; sources: SourceItem[] }[];
-export type Intent = { files: FileStep[]; purge: string[]; profile: Profile; notes: Counts; tgaMd: Counts };
+type Span = { start: number; end: number; sources: SourceItem[] };
+type Line = { start: number; end: number; hash: string };
+export type Profile = { lines: Line[]; spans: Span[] };
+export type Intent = {
+	lastNote: number;
+	files: FileStep[];
+	purge: string[];
+	profile: Profile;
+	notes: Counts;
+	tgaMd: Counts;
+};
 type DraftFile = { scope: NoteScope; updates: Change[]; removals: Change[]; add: Note[]; requires: Set<NoteScope> };
 
 /** 文件已被日常工具或手工更新，需要重新检索和判断。 */
@@ -85,9 +95,79 @@ function sourcesOf(
 	return items;
 }
 
-/** 档案只保存改后片段的位置、摘要和依据。位置对不上的手工修改不冒认来源。 */
-function profileChanges(batch: Batch, profile: Profile, time: string, intent: Intent) {
+/** 只保留用户一节的行位置和摘要，不复制档案正文。 */
+function profileLines(text: string): Line[] {
+	if (!text.trim()) return [];
+	const { start, end } = userSection(text);
+	let offset = start;
+	const lines: Line[] = [];
+	for (const row of text.slice(start, end).split("\n")) {
+		const next = offset + row.length;
+		if (row.trim()) lines.push({ start: offset, end: Math.min(next + 1, end), hash: hash(row) });
+		offset = next + 1;
+	}
+	return lines;
+}
+
+/** 同一行在任一版本里重复时，无法单凭摘要判断它来自哪一处。 */
+function uniqueLines(lines: Line[]) {
+	const index = new Map<string, Line | undefined>();
+	for (const line of lines) index.set(line.hash, index.has(line.hash) ? undefined : line);
+	return index;
+}
+
+/** 日常编辑或手改后，按未改动的行平移来源。跨行片段只保留能确认的部分。 */
+function relocate(text: string, profile: Profile): Span[] {
+	const current = profileLines(text);
+	const { lines, spans } = profile;
+	if (
+		lines.length === current.length &&
+		lines.every(
+			(line, i) => line.start === current[i].start && line.end === current[i].end && line.hash === current[i].hash,
+		)
+	)
+		return spans;
+	const now = uniqueLines(current);
+	const retained: Span[] = [];
+	for (const line of uniqueLines(lines).values()) {
+		if (!line) continue;
+		const next = now.get(line.hash);
+		if (!next) continue;
+		const delta = next.start - line.start;
+		for (const span of spans) {
+			const start = Math.max(span.start, line.start) + delta;
+			const end = Math.min(span.end + delta, line.end + delta, next.end);
+			if (start < end) retained.push({ start, end, sources: span.sources });
+		}
+	}
+	return retained;
+}
+
+/** 去掉为定位插入或多行替换而重复的原文，单行改写仍沿用这段原有的依据。 */
+function trimAnchor(start: number, old: string, text: string) {
+	if (text.endsWith(old)) return { start, end: start, text: text.slice(0, text.length - old.length) };
+	if (text.startsWith(old))
+		return { start: start + old.length, end: start + old.length, text: text.slice(old.length) };
+	if (old.includes("\n") || text.includes("\n")) {
+		let left = 0,
+			right = 0;
+		while (left < old.length && old[left] === text[left]) left++;
+		while (right < Math.min(old.length, text.length) - left && old.at(-right - 1) === text.at(-right - 1)) right++;
+		// 相邻两条可能都以相同的列表符号开头。改写时只剥去整行，避免拆开字符或把列表符号留给旧行。
+		if (left + right < Math.min(old.length, text.length)) {
+			left = old.slice(0, left).lastIndexOf("\n") + 1;
+			const tail = old.slice(old.length - right);
+			right = tail.includes("\n") ? tail.length - tail.indexOf("\n") : 0;
+		}
+		return { start: start + left, end: start + old.length - right, text: text.slice(left, text.length - right) };
+	}
+	return { start, end: start + old.length, text };
+}
+
+/** 档案写入仍按精确替换核准的范围执行。插入的新字不继承相邻文字的来源。 */
+function profileChanges(batch: Batch, saved: Profile, time: string, intent: Intent) {
 	const { tgaMd, plan } = batch;
+	let profile = relocate(tgaMd, saved);
 	const changes = plan.tgaMdEdits
 		.map((edit) => {
 			const start = tgaMd.trim() ? tgaMd.indexOf(edit.oldText) : 0;
@@ -100,36 +180,35 @@ function profileChanges(batch: Batch, profile: Profile, time: string, intent: In
 		})
 		.sort((a, b) => a.start - b.start);
 	for (const change of changes.toReversed()) {
-		const { start, end, text, from } = change;
+		const { start, end, text } = trimAnchor(change.start, tgaMd.slice(change.start, change.end), change.text);
+		if (start === end && !text) continue;
 		const delta = text.length - (end - start);
-		const retained: Profile = [];
+		const retained: Span[] = [];
 		const inherited: SourceItem[] = [];
 		for (const span of profile) {
 			if (span.end <= start) retained.push(span);
 			else if (span.start >= end) retained.push({ ...span, start: span.start + delta, end: span.end + delta });
 			else {
 				// 从后往前替换。与本处重叠的旧片段仍使用原坐标，右边未改动的部分需平移。
-				if (span.start < start) retained.push({ ...span, end: start, hash: hash(tgaMd.slice(span.start, start)) });
+				if (span.start < start) retained.push({ ...span, end: start });
 				if (span.end > end)
 					retained.push({
 						start: end + delta,
 						end: span.end + delta,
-						hash: hash(tgaMd.slice(end, span.end)),
 						sources: span.sources,
 					});
-				inherited.push(...span.sources);
+				if (end > start) inherited.push(...span.sources);
 			}
 		}
 		if (text)
 			retained.push({
 				start,
 				end: start + text.length,
-				hash: hash(text),
-				sources: sourcesOf(batch, from, time, undefined, inherited),
+				sources: sourcesOf(batch, change.from, time, undefined, inherited),
 			});
 		profile = retained;
 	}
-	intent.profile = profile;
+	intent.profile = { lines: profileLines(plan.nextTgaMd), spans: profile };
 	const { added, removed } = lineChanges(tgaMd, plan.nextTgaMd);
 	const edited = Math.min(added.length, removed.length);
 	intent.tgaMd = { added: added.length - edited, deleted: removed.length - edited, edited };
@@ -153,12 +232,13 @@ async function prepare(
 	files: NoteFiles,
 	dataDir: string,
 	batch: Batch,
-	key: string,
+	lastNote: number,
 	now: number,
 	profile: Profile,
 ): Promise<Intent> {
 	const time = minuteText(now, SYSTEM_TIME_ZONE);
 	const intent: Intent = {
+		lastNote,
 		files: [],
 		purge: [],
 		profile,
@@ -184,8 +264,7 @@ async function prepare(
 		return next;
 	}
 	if (batch.tgaMd !== batch.plan.nextTgaMd) {
-		const valid = profile.filter((p) => hash(batch.tgaMd.slice(p.start, p.end)) === p.hash);
-		const next = stage("profile", raw, profileChanges(batch, valid, time, intent));
+		const next = stage("profile", raw, profileChanges(batch, profile, time, intent));
 		if (normalizeText(next) !== batch.plan.nextTgaMd) throw new StalePlan();
 	}
 	const drafts = new Map<NoteScope, DraftFile>();
@@ -198,7 +277,7 @@ async function prepare(
 		return d;
 	}
 	const deleted = new Set(batch.plan.notes.filter((n) => n.action === "delete").map((n) => n.id));
-	for (const [index, action] of batch.plan.notes.entries()) {
+	for (const action of batch.plan.notes) {
 		const old = action.action === "add" ? undefined : batch.notes.find((n) => n.id === action.id)!;
 		if (old && (action.action === "delete" || action.scope !== old.scope)) {
 			draft(old.scope).removals.push(locate(files, old, ""));
@@ -208,8 +287,11 @@ async function prepare(
 			intent.notes.deleted++;
 			continue;
 		}
-		const id = old?.id ?? `n${BigInt(`0x${hash(`${key}/${index}`).slice(0, 24)}`)}`;
-		if (!old && files.find(id)) throw new StalePlan();
+		let id = old?.id;
+		if (!id) {
+			do id = `d${++intent.lastNote}`;
+			while (files.find(id));
+		}
 		const note: Note = {
 			id,
 			scope: action.scope,
@@ -317,7 +399,9 @@ async function install(files: NoteFiles, dataDir: string, intent: Intent, signal
 export async function writeBatch(
 	memory: Memory,
 	dataDir: string,
-	work: Intent | { batch: Batch; key: string; now: number; profile: Profile; save: (intent: Intent) => Promise<void> },
+	work:
+		| Intent
+		| { batch: Batch; lastNote: number; now: number; profile: Profile; save: (intent: Intent) => Promise<void> },
 	signal?: AbortSignal,
 ) {
 	const scopes =
@@ -333,7 +417,7 @@ export async function writeBatch(
 		let intent: Intent;
 		if ("files" in work) intent = work;
 		else {
-			intent = await prepare(files, dataDir, work.batch, work.key, work.now, work.profile);
+			intent = await prepare(files, dataDir, work.batch, work.lastNote, work.now, work.profile);
 			await work.save(intent);
 		}
 		await install(files, dataDir, intent, signal);

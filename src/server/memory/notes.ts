@@ -43,8 +43,8 @@ export type NoteFile = { readonly scope: NoteScope; readonly parts: readonly Par
 
 /** 来源行：缩进、写在〔〕里。 */
 const SOURCE_LINE = /^\s*〔(.*)〕\s*$/u;
-/** 来源行开头的编号：n 加任务编号，或者 h 加 8 位十六进制。 */
-const NOTE_ID = /^(?:n\d+|h[0-9a-f]{8})$/;
+/** 来源行开头的编号：n 加任务编号、d 加整理序号，或者 h 加 8 位十六进制。 */
+const NOTE_ID = /^(?:[nd]\d+|h[0-9a-f]{8})$/;
 /** 来源的一项"记"或"改"：对话、条目（可以没有）、时间，用" · "隔开。 */
 const SOURCE_ITEM = /^(记|改|据)：对话 (\d+)(?: · 条目 (\d+))? · (\d{4}-\d{2}-\d{2} \d{2}:\d{2})$/u;
 
@@ -124,8 +124,8 @@ function parseSourceLine(line: string): { id: string; sources: SourceItem[] } | 
 		const match = SOURCE_ITEM.exec(item);
 		if (match === null) return undefined;
 		const kind = match[1] as "记" | "改" | "据";
-		// 第一项是"记"（n 开头的编号）或"手写"（h 开头的），之后可以是"改"或额外依据"据"。
-		if (index === 0 ? kind !== "记" || !id.startsWith("n") : kind === "记") return undefined;
+		// 第一项是"记"（n 或 d 开头的编号）或"手写"（h 开头的），之后可以是"改"或额外依据"据"。
+		if (index === 0 ? kind !== "记" || id.startsWith("h") : kind === "记") return undefined;
 		const [, , conversationId = "", entryId, time = ""] = match;
 		sources.push({
 			kind,

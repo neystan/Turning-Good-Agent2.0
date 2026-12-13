@@ -25,6 +25,7 @@ type DreamingState = {
 	pending?: Pending;
 	active?: Run;
 	profile?: Profile;
+	lastNote?: number;
 };
 
 /** 首次选模型时才创建，读取列表用 snapshot 不会启用整理。 */

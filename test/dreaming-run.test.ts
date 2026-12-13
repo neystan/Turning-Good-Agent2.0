@@ -11,7 +11,7 @@ import type { Server } from "../src/server/serve.ts";
 import * as atomic from "../src/shared/atomic-write.ts";
 import { FakeClock } from "./fixtures/fake-clock.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
-import { ask, entries, newConversation, start, tempDataDir, userEntryIds } from "./fixtures/memory-server.ts";
+import { ask, calls, entries, newConversation, start, tempDataDir, userEntryIds } from "./fixtures/memory-server.ts";
 import { connect } from "./fixtures/test-client.ts";
 
 const dream = { provider: "faux", modelId: "faux-2" };
@@ -245,7 +245,7 @@ describe("定时整理和恢复", () => {
 		const order = local.find((n) => n.id !== "n21")!;
 		expect(order.sources.map((s) => (s.kind === "手写" ? 0 : s.entryId))).toEqual([user, answer]);
 		const state = await server.harness.snapshot(DreamingDoc, ctx);
-		expect(state?.profile?.[0].sources).toContainEqual({ kind: "手写", id: hand.id });
+		expect(state?.profile?.spans[0].sources).toContainEqual({ kind: "手写", id: hand.id });
 		expect(state?.active).toBeUndefined();
 		expect(state?.pending).toBeUndefined();
 		expect(await reports(dir)).toMatchObject([
@@ -317,7 +317,27 @@ describe("定时整理和恢复", () => {
 		await asleep(server, day(15));
 		expect((await reports(dir))[1]).toMatchObject({ status: "completed", notes: { added: 2 } });
 		const notes = await server.memory.searchNotes("演示", ["global"], 10);
-		expect(new Set(notes.map((note) => note.id)).size).toBe(2);
+		expect(new Set(notes.map((note) => note.id))).toEqual(new Set(["d1", "d2"]));
+	});
+
+	it("日常工具能改删整理笔记，重启后不会复用删掉的短编号", async () => {
+		const { dir, clock, server, client, faux, user, writer } = await setup();
+		const add = json({ ...empty, notes: [{ action: "add", scope: "global", content: "演示要求", from: ["c1"] }] });
+		faux.setResponses([json({ candidates: [{ entryIds: [user], content: "演示要求" }] }), add]);
+		await clock.advanceTo(day(13));
+		await asleep(server, day(14));
+		await server.memory.editNote("d1", "演示要求已改", writer);
+		expect((await server.memory.deleteNote("d1")).content).toBe("演示要求已改");
+		await client.close();
+		await server.close();
+		const next = await start(dir, {}, undefined, clock.options);
+		next.faux.setResponses([fauxAssistantMessage("知道了")]);
+		await ask(next.server.root, "新的演示要求");
+		const [, entry] = await userEntryIds(next.server.root);
+		next.faux.setResponses([json({ candidates: [{ entryIds: [entry], content: "演示要求" }] }), add]);
+		await clock.advanceTo(day(14));
+		await asleep(next.server, day(15));
+		expect(await next.server.memory.searchNotes("演示要求", ["global"], 10)).toMatchObject([{ id: "d2" }]);
 	});
 
 	it("同一晚锁定模型和截止点，前台不阻塞。手工改动使整批失效，第二晚用新模型和新材料", async () => {
@@ -431,7 +451,7 @@ describe("定时整理和恢复", () => {
 		await clock.advanceTo(day(14));
 		await asleep(server, day(15));
 		const text = await readFile(path, "utf8");
-		const spans = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!;
+		const spans = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;
 		const parts = spans.toSorted((a, b) => a.start - b.start);
 		expect(parts.map((p) => text.slice(p.start, p.end))).toEqual([
 			"## 用户\n中文，",
@@ -450,12 +470,67 @@ describe("定时整理和恢复", () => {
 		]);
 		await clock.advanceTo(day(15));
 		await asleep(server, day(16));
-		const final = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!;
+		const final = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;
 		expect(final.find((p) => p.sources.length > 1)?.sources.map((s) => (s.kind === "手写" ? 0 : s.entryId))).toEqual([
 			user,
 			next,
 			last,
 		]);
+	});
+
+	it.each(["前", "后"])("在旧行%s插入偏好，白天再改档案，下次整理仍能分别追溯两行", async (direction) => {
+		const { dir, clock, server, faux, user } = await setup();
+		const path = join(dir, "TGA.md");
+		/** 按当天的新原话提交一次精确替换。 */
+		async function change(n: number, entry: number, oldText: string, newText: string) {
+			faux.setResponses([
+				json({ candidates: [{ content: "偏好", entryIds: [entry] }] }),
+				json({ ...empty, tgaMdEdits: [{ oldText, newText, from: ["c1"] }] }),
+			]);
+			await clock.advanceTo(day(n));
+			await asleep(server, day(n + 1));
+		}
+		/** 按实际落盘位置核对整条偏好的来源。 */
+		async function check(line: string, id: number) {
+			const text = await readFile(path, "utf8");
+			const start = text.indexOf(line);
+			expect(start).toBeGreaterThan(0);
+			const spans = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;
+			const hits = spans.filter((s) => s.start < start + line.length && s.end > start);
+			expect(hits).toHaveLength(1);
+			expect(hits[0].start).toBeLessThanOrEqual(start);
+			expect(hits[0].end).toBeGreaterThanOrEqual(start + line.length);
+			expect(hits[0].sources).toMatchObject([{ entryId: id }]);
+		}
+		const a = "- 偏好中文",
+			b = "- 先给结论";
+		await change(13, user, "", `## 用户\n${a}\n- 喜欢简短`);
+		faux.setResponses([fauxAssistantMessage("好的")]);
+		await ask(server.root, "今后先给结论");
+		const [, second] = await userEntryIds(server.root);
+		await change(14, second, a, direction === "前" ? `${b}\n${a}` : `${a}\n${b}`);
+		await check(a, user);
+		await check(b, second);
+		faux.setResponses([
+			calls(["edit_tga_md", { edits: [{ oldText: "## 用户", newText: "## 用户\n- 使用公制" }] }]),
+			fauxAssistantMessage("已更新"),
+		]);
+		await ask(server.root, "增加公制，移除简短要求");
+		const [, , third] = await userEntryIds(server.root);
+		expect(await readFile(path, "utf8")).toContain("使用公制");
+		await change(15, third, "- 喜欢简短\n", "");
+		await check(a, user);
+		await check(b, second);
+		expect(JSON.stringify((await server.harness.snapshot(DreamingDoc, ctx))!.profile)).not.toContain("公制");
+		// 手工复制后两处相同，不能把一处来源猜给两行。
+		await appendFile(path, `${a}\n`);
+		faux.setResponses([fauxAssistantMessage("收到")]);
+		await ask(server.root, "用米表示长度");
+		await change(16, (await userEntryIds(server.root))[3], "使用公制", "长度用米");
+		await check(b, second);
+		const spans = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;
+		const text = await readFile(path, "utf8");
+		expect(spans.some((s) => text.slice(s.start, s.end).includes(a))).toBe(false);
 	});
 
 	it("档案不是合法 UTF-8 时本轮记失败，次日修好后补提取，原文不丢", async () => {

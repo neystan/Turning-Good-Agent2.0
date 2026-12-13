@@ -27,7 +27,7 @@ type NoteChange =
 export type Plan = { tgaMdEdits: (TgaMdEdit & { from: string[] })[]; nextTgaMd: string; notes: NoteChange[] };
 
 /** 找唯一的用户二级标题。跳过围栏代码里的示例，下划线式标题也能结束这一节。 */
-function userSection(text: string) {
+export function userSection(text: string) {
 	const headings: { start: number; level: number; title: string }[] = [];
 	let fence = "";
 	let offset = 0;

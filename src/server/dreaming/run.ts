@@ -85,7 +85,9 @@ export async function runDreaming(
 	// 交给模型请求的时间和后台时钟一致。
 	const now = () => runtime.now();
 	const run = await begin(runtime, due, context);
-	let profile = structuredClone((await runtime.snapshot(DreamingDoc, context))?.profile ?? []);
+	const saved = await runtime.snapshot(DreamingDoc, context);
+	let profile = structuredClone(saved?.profile ?? { lines: [], spans: [] });
+	let lastNote = saved?.lastNote ?? 0;
 	/** 第一次保存时把整轮范围和阅读进度一起提交。未处理的原话只从断点或待办读取。 */
 	async function save() {
 		await runtime.commit(async (tx) => {
@@ -99,7 +101,8 @@ export async function runDreaming(
 				delete state.pending;
 			}
 			state.active = structuredClone(run);
-			if (profile.length) state.profile = structuredClone(profile);
+			if (lastNote) state.lastNote = lastNote;
+			if (profile.spans.length) state.profile = structuredClone(profile);
 			else delete state.profile;
 			return undefined;
 		}, context);
@@ -156,11 +159,12 @@ export async function runDreaming(
 							dataDir,
 							{
 								batch: result,
-								key: `${run.id}/${candidates[0].id}`,
+								lastNote,
 								now: now(),
 								profile,
 								// 先提交编号和前后摘要，再允许第一次改名。
 								async save(intent) {
+									lastNote = intent.lastNote;
 									run.writing = { intent, candidates };
 									await save();
 								},
