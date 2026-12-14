@@ -641,7 +641,11 @@ export class Memory {
 		}
 	}
 
-	/** 用已算好的候选向量在全局和来源对话里一起找。关键词单独检索时沿用最高分一半的门槛。 */
+	/**
+	 * 后台整理用：用已算好的候选向量在全局和来源对话里一起找。关键词单独检索时沿用最高分一半的门槛。
+	 * 这两个范围里有笔记文件读不了时抛错，不当成没有旧笔记：整理要凭旧笔记判断新增还是修改，材料不全就该停下
+	 * （全仓审阅第 5 项）。文件本来不存在不算读不了。
+	 */
 	similarNotes(
 		content: string,
 		vector: Float32Array | undefined,
@@ -652,6 +656,7 @@ export class Memory {
 		const scopes: NoteScope[] = ["global", conversationId];
 		return this.queued(async () => {
 			await this.#refresh(scopes);
+			for (const scope of scopes) this.#files.file(scope);
 			const hits =
 				vector === undefined
 					? closeToTop(this.#index.searchNotes(queryTerms(content), scopes.map(scopeKey), limit))

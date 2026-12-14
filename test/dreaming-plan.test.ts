@@ -286,6 +286,29 @@ describe("第二阶段按批生成方案", () => {
 		expect(payload(0).candidates.map((c) => c.id)).toEqual(["c1", "c2"]);
 		expect(payload(2).candidates.map((c) => c.id)).toEqual(["c3"]);
 	});
+	it("全局或来源对话的笔记文件读不了：不发方案请求，停下并留下全部候选。文件不存在时照常请求", async () => {
+		const { input, faux, memory, dataDir } = await setup();
+		const { sent, reply } = capture();
+		await memory.addNote("global", "百合花周六浇水", "n13", writer);
+		await memory.addNote(12, "银杏树每月施肥", "n14", writer);
+		const cs = [candidate(1, "百合花周六浇水"), candidate(2, "另一件事")];
+		const broken = Buffer.from([0x2d, 0x20, 0xd3, 0xc3, 0x0a]);
+		for (const name of ["global.md", join("conversations", "12.md")]) {
+			const path = join(dataDir, "memory", name);
+			const good = await readFile(path);
+			await writeFile(path, broken);
+			faux.setResponses([reply(empty)]);
+			const stopped = await collect(planChanges(input, cs, ctx));
+			expect(stopped).toEqual([{ kind: "stop", reason: "读取档案或相关笔记失败", candidates: cs, usage: [] }]);
+			expect(sent).toHaveLength(0);
+			await writeFile(path, good);
+		}
+		// 修好以后照常；候选来自没有独享笔记文件的对话 13 也照常。
+		faux.setResponses([reply(empty)]);
+		const results = await collect(planChanges(input, [...cs, candidate(3, "第三件事", 13)], ctx));
+		expect(results.map((r) => r.kind)).toEqual(["ok"]);
+		expect(sent).toHaveLength(1);
+	});
 	it("窗口不够时完整保留单条，能放下的后续候选仍可提方案。认证失败停止且留下未处理范围", async () => {
 		const { input, faux } = await setup(undefined, 8000);
 		const { reply, payload } = capture();

@@ -1,5 +1,5 @@
 // 从选模型和真实任务唤醒到第二天及重启。临时目录和假厂商，所有原话均为虚构。
-import { appendFile, chmod, readFile, stat, writeFile } from "node:fs/promises";
+import { appendFile, chmod, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { type FauxResponseFactory, fauxAssistantMessage } from "@earendil-works/pi-ai";
@@ -255,12 +255,21 @@ describe("定时整理和恢复", () => {
 	});
 
 	it("准备写笔记失败仍处理后续批次，累计三次放弃该批，简报记用量，原话和文件不变", async () => {
-		const { server, dir, clock, faux, user, logs } = await setup();
+		const { server, dir, clock, faux, user, logs, memory } = await setup();
 		const path = join(dir, "memory", "global.md");
-		await writeFile(path, new Uint8Array([255]));
 		const before = await entries(server.root);
 		const candidates = Array.from({ length: 4 }, (_, i) => ({ entryIds: [user], content: `示例候选${i}` }));
-		const add = json({ ...empty, notes: [{ action: "add", scope: "global", from: ["c1"], content: "不能写入" }] });
+		// 文件一开始就读不了时，整理在读相关笔记时就停下（见下一条）。要走到准备写入才失败，得让它在模型判断期间坏掉：
+		// 给出方案的那一刻写坏，下一次读相关笔记之前（下一批、第二天）当作已经修好。
+		const similar = memory.similarNotes.bind(memory);
+		vi.spyOn(memory, "similarNotes").mockImplementation(async (...args) => {
+			await rm(path, { force: true });
+			return similar(...args);
+		});
+		const add = async () => {
+			await writeFile(path, new Uint8Array([255]));
+			return json({ ...empty, notes: [{ action: "add", scope: "global", from: ["c1"], content: "不能写入" }] });
+		};
 		faux.setResponses([json({ candidates }), add, json(empty), add, add]);
 		for (const n of [13, 14, 15, 16]) {
 			await clock.advanceTo(day(n));
@@ -277,6 +286,40 @@ describe("定时整理和恢复", () => {
 		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending).toBeUndefined();
 		expect(await entries(server.root)).toEqual(before);
 		expect(await readFile(path)).toEqual(Buffer.from([255]));
+	});
+
+	it("相关笔记一开始就读不了：不请求方案，保留待办，不累计失败；修好以后次日补做", async () => {
+		const { server, dir, clock, faux, user, logs } = await setup();
+		const path = join(dir, "memory", "global.md");
+		await writeFile(path, new Uint8Array([255]));
+		const candidates = [{ entryIds: [user], content: "青禾演示改为20日" }];
+		faux.setResponses([json({ candidates })]);
+		// 连着四天都读不了：超过单项失败三次就放弃的次数，待办仍然留着。
+		for (const n of [13, 14, 15, 16]) {
+			await clock.advanceTo(day(n));
+			await asleep(server, day(n + 1));
+		}
+		expect(await reports(dir)).toMatchObject(
+			[1, 0, 0, 0].map((modelCalls) => ({
+				status: "failed",
+				modelCalls,
+				droppedBatches: 0,
+				reason: "读取档案或相关笔记失败",
+			})),
+		);
+		expect(logs.join(" ")).toContain("ERR_ENCODING_INVALID_ENCODED_DATA");
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending).toBeDefined();
+		expect(await readFile(path)).toEqual(Buffer.from([255]));
+
+		await rm(path);
+		faux.setResponses([
+			json({ ...empty, notes: [{ action: "add", scope: "global", from: ["c1"], content: "青禾演示改为20日" }] }),
+		]);
+		await clock.advanceTo(day(17));
+		await asleep(server, day(18));
+		expect((await reports(dir)).at(-1)).toMatchObject({ status: "completed", modelCalls: 1, droppedBatches: 0 });
+		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending).toBeUndefined();
+		expect(await server.memory.searchNotes("青禾演示", ["global"], 10)).toMatchObject([{ id: "d1" }]);
 	});
 
 	it("原话一段连续三次校验失败只丢该段，新增消息独立处理，支持两阶段的完整 JSON 围栏", async () => {
