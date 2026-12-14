@@ -348,6 +348,29 @@ describe.runIf(linux)("后台命令遇到后端重启", () => {
 		expect(readFileSync(`${dir}/${label}.log`, "utf8")).toBe("started\n");
 	}, 40_000);
 
+	it("同名的旧 .exit 还留着（数据库换回备份以后编号重用）：新命令被重启打断，送回被打断了，不借用旧的退出码", async () => {
+		// 任务编号在新的数据目录上按同样的操作顺序分配：先在一个数据目录上走一遍，知道这条命令会叫什么。
+		const rehearsal = await tempDataDir();
+		bgDir(rehearsal);
+		const dry = await begin(rehearsal, "sleep 30");
+		await dry.first.server.close();
+
+		const dataDir = await tempDataDir();
+		const dir = bgDir(dataDir);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(`${dir}/${dry.label}.exit`, "0\n");
+		const { first, id, label } = await begin(dataDir, "echo started; sleep 30; echo end");
+		expect(label).toBe(dry.label);
+		expect(existsSync(`${dir}/${label}.exit`)).toBe(false);
+		await first.server.close();
+		const second = await start(dataDir);
+		second.faux.setResponses([fauxAssistantMessage("知道了")]);
+		const conversation = (await second.server.harness.conversation(id as ConversationId, ctx))!;
+		const [report] = await waitForReports(conversation);
+		expect(report).toMatch(new RegExp(`^［后台命令 ${label} 没跑完：后端重启时被结束了，可能已经跑了一部分］`, "u"));
+		expect(readFileSync(`${dir}/${label}.log`, "utf8")).toBe("started\n");
+	}, 40_000);
+
 	it("重启前已经跑完、消息还没送出去的：重开后照常送跑完了，不写用了多久", async () => {
 		const dataDir = await tempDataDir();
 		const dir = bgDir(dataDir);

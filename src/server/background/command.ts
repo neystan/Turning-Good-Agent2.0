@@ -239,12 +239,27 @@ async function run(
 }
 
 /**
- * start：先提交"下一步是 check"，再起命令（run()），命令结束后提交结局，下一步 report。后端关闭（close）时执行命令被中止、
+ * 删掉同名的旧 .exit（全仓审阅第 4 项）：文件名只由目录和任务编号决定，tga.db 换回更早的备份以后编号会重用，
+ * 临时目录里上一条同号命令的 .exit 可能还在；新命令要是被后端重启打断，check 会把旧的退出码当成它的。
+ * 删不掉时返回"没能跑起来"的结局，不起命令；执行环境拿不到时返回 undefined，交给 run() 去报。
+ */
+async function clearStaleExit(runtime: BackgroundRuntime, context: Context): Promise<BackgroundOutcome | undefined> {
+	const env = await workspaceEnv(runtime, context);
+	if (env === undefined) return undefined;
+	const { exit } = backgroundFiles(backgroundDir(env.place), runtime.taskId);
+	const removed = await env.remove(exit, { force: true }, context);
+	return removed.ok ? undefined : { kind: "failed", reason: removed.error.message };
+}
+
+/**
+ * start：先删掉同名的旧 .exit，再提交"下一步是 check"，然后起命令（run()），命令结束后提交结局，下一步 report。
+ * 先删后提交：提交以后看到的 .exit 只能是这一次写的，刚提交就被打断也一样。后端关闭（close）时执行命令被中止、
  * 之后的提交也会被拒：这时直接抛出，不提交结局，重开以后从 check 接着做。
  */
 async function start(task: BackgroundTaskRecord<"start">, runtime: BackgroundRuntime, context: Context) {
+	const stale = await clearStaleExit(runtime, context);
 	await runtime.commit(() => ({ status: "running", checkpoint: { phase: "check" } }), context);
-	const outcome = await run(task, runtime, context);
+	const outcome = stale ?? (await run(task, runtime, context));
 	if (context.abortSignal?.aborted) throw new Error("已中止");
 	await runtime.commit(() => ({ status: "running", checkpoint: { phase: "report", outcome } }), context);
 }
