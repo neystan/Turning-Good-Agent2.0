@@ -124,6 +124,29 @@ describe("记笔记：note", () => {
 		expect((await noteFile(dataDir, "global.md"))?.match(/用户的车险 2027-03-15 到期/g)).toHaveLength(1);
 	});
 
+	it("编号已经被别的笔记占用（数据库换回更早的备份以后任务号重用）：报错、不写文件，原来那条搜得到、删得对", async () => {
+		const dataDir = await tempDataDir();
+		const { server } = await start(dataDir);
+		const { memory, root } = server;
+		const writer = { conversationId: root.id, entryId: 12, time: 1_765_600_000_000 };
+		await memory.addNote("global", "银杏采购定在周三", "n16", writer);
+		const before = await noteFile(dataDir, "global.md");
+
+		const taken = "编号 n16 已经有一条别的笔记，这次没有记；再调用一次 note 重新记";
+		await expect(memory.addNote("global", "百合交付定在周五", "n16", writer)).rejects.toThrow(taken);
+		await expect(memory.addNote(root.id, "百合交付定在周五", "n16", writer)).rejects.toThrow(taken);
+		expect(await noteFile(dataDir, "global.md")).toBe(before);
+		expect(await noteFile(dataDir, `conversations/${root.id}.md`)).toBeUndefined();
+		expect(await memory.searchNotes("百合", undefined, 5)).toEqual([]);
+
+		// 同一次调用重做（内容一样）仍按重复处理，不报错。
+		expect(await memory.addNote("global", "银杏采购定在周三", "n16", writer)).toMatchObject({ kind: "duplicate" });
+		// 换一个编号就能记；删 n16 只删原来那条。
+		await memory.addNote("global", "百合交付定在周五", "n17", writer);
+		expect((await memory.deleteNote("n16")).content).toBe("银杏采购定在周三");
+		expect(await memory.searchNotes("百合", undefined, 5)).toMatchObject([{ id: "n17" }]);
+	});
+
 	it("改一条：原地改写，来源加一项改（这次回答的那条用户消息）；结果写上改之前的；内容一样时不写文件", async () => {
 		const dataDir = await tempDataDir();
 		const { server, faux } = await start(dataDir);

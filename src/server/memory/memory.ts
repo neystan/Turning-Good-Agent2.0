@@ -388,6 +388,7 @@ export class Memory {
 
 	/**
 	 * 记一条（content 已经整理好、检查过长度）：先看同一范围里有没有内容完全相同的（空白合并以后比），有就不记；
+	 * 编号 id 已经被别的笔记占用（任何范围）时报错、不写文件；
 	 * 没有就加在文件末尾，来源是"记"，当场算它的向量，再找相似的旧笔记，最多 SIMILAR_LIMIT 条（B-5b 的 6.7）：
 	 * 有向量时在全局和写它的对话的笔记里按打分找，分数到 SIMILAR_MIN_SCORE 的才列；没有向量时照 B-5，
 	 * 只在同一范围里按 BM25 找，分数不到第一名一半的不要。
@@ -400,6 +401,11 @@ export class Memory {
 			const file = this.#files.file(scope);
 			const same = notesOf(file).find((note) => normalizeContent(note.content) === content);
 			if (same !== undefined) return { kind: "duplicate", note: same };
+			// 编号来自任务号；数据库换回更早的备份以后，任务号会重新用到，编号可能撞上后来才有的笔记（全仓审阅第 1 项）。
+			// 撞上了不写：同一个文件里两条同号的，改和删会一起动。模型再调用一次就是新的任务号。
+			if (this.#files.find(id) !== undefined) {
+				throw new Error(`编号 ${id} 已经有一条别的笔记，这次没有记；再调用一次 note 重新记`);
+			}
 			const note: Note = { id, scope, content, sources: [{ kind: "记", ...this.#source(writer) }] };
 			const stamp = await this.#files.write(withNote(file, note));
 			this.#index.putNote(scopeKey(scope), note, stamp);
