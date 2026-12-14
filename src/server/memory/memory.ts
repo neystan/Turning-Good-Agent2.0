@@ -445,7 +445,8 @@ export class Memory {
 
 	/**
 	 * 删一条：从文件里删掉它的两行（手写的是一行），从全文索引里删掉（连同它的向量），再从各对话的附上记录里清掉。
-	 * 可以删任何范围的笔记。返回删掉的那条。
+	 * 可以删任何范围的笔记。返回删掉的那条。某个对话的记录没清成（读写不了、后端中途退出）不算删除失败：
+	 * 那个对话的记录下次用到时会按现有的笔记核对（#recordsOf()），不会再把删掉的发给模型。
 	 */
 	deleteNote(id: string): Promise<Note> {
 		return this.queued(async () => {
@@ -510,7 +511,9 @@ export class Memory {
 	async #attach(conversationId: number, messages: readonly Message[], pages: EntryPages): Promise<readonly Message[]> {
 		// 先跟上手工改动：全局和本对话的笔记文件里手工删掉的，要先从附上记录里清掉，再照记录附上。
 		await this.#refresh(["global", conversationId]);
-		const records = await this.#records.load(conversationId);
+		const records = await this.#recordsOf(conversationId);
+		// 这次新写的记录：records 可能是去掉了几条笔记的副本，新写的不一定在里面。
+		const added = new Map<number, AttachRecord>();
 		const lastAnswer = messages.findLastIndex((message) => message.role === "assistant");
 		const shown = new Set<string>();
 		const fresh: number[] = [];
@@ -530,15 +533,48 @@ export class Memory {
 				const entryId = entryIds.get(time);
 				const record: AttachRecord = { time, ...(entryId === undefined ? {} : { entryId }), notes };
 				await this.#records.append(conversationId, record);
+				added.set(time, record);
 				if (notes.length > 0 && entryId !== undefined)
 					this.#emit({ conversationId, entryId, notes: viewOf(notes) });
 			}
 		}
 		return messages.map((message) => {
 			if (message.role !== "user" || isCompactionSummary(message)) return message;
-			const record = records.get(message.timestamp);
+			const record = records.get(message.timestamp) ?? added.get(message.timestamp);
 			return record === undefined ? message : withAttached(message, record.notes);
 		});
+	}
+
+	/**
+	 * 一个对话的附上记录，里面不带已经删掉的笔记。这个进程里第一次用到、或者上次没清成时，按现有的笔记核对一遍
+	 * （全仓审阅第 3 项）：上次删笔记时后端中途退出、记录文件一时读写不了，或者索引重建以后比不出手工删掉的，
+	 * 记录里都会留着删掉的笔记。按编号找不到的：
+	 * - 笔记文件都读得了，就是删了，从这个对话的记录里清掉、写回文件，以后不再核对；
+	 * - 有笔记文件读不了，它可能就在那个文件里，不能当成删了：这一次不发它，记录不动，下次再核对；
+	 * - 清的时候写不了记录文件：这一次同样不发它，下次再清。
+	 * 找得到的照记录里当时的原文附上，改过的、挪到别的文件的都不动。
+	 */
+	async #recordsOf(conversationId: number): Promise<ReadonlyMap<number, AttachRecord>> {
+		const records = await this.#records.load(conversationId);
+		if (this.#records.checked(conversationId)) return records;
+		// 按编号在所有笔记文件里找，先让它们都跟上磁盘
+		await this.#refresh("all");
+		const gone = new Set<string>();
+		for (const { notes } of records.values()) {
+			for (const { id } of notes) if (this.#files.find(id) === undefined) gone.add(id);
+		}
+		const left = () => [...records.values()].some(({ notes }) => notes.some(({ id }) => gone.has(id)));
+		if (gone.size > 0 && !this.#files.anyUnreadable()) await this.#purge(gone, conversationId);
+		if (!left()) {
+			this.#records.markChecked(conversationId);
+			return records;
+		}
+		return new Map(
+			[...records].map(([time, record]) => [
+				time,
+				{ ...record, notes: record.notes.filter(({ id }) => !gone.has(id)) },
+			]),
+		);
 	}
 
 	/**
@@ -722,7 +758,7 @@ export class Memory {
 		return this.queued(async () => {
 			const wanted = new Set(entryIds);
 			const items: { entryId: number; notes: AttachedNoteView[] }[] = [];
-			for (const record of (await this.#records.load(conversationId)).values()) {
+			for (const record of (await this.#recordsOf(conversationId)).values()) {
 				if (record.entryId !== undefined && wanted.has(record.entryId) && record.notes.length > 0) {
 					items.push({ entryId: record.entryId, notes: viewOf(record.notes) });
 				}
@@ -791,9 +827,9 @@ export class Memory {
 		}
 	}
 
-	/** 从各对话的附上记录里清掉这些笔记，变了的记录通知 CLI。 */
-	async #purge(ids: ReadonlySet<string>): Promise<void> {
-		const changes: AttachChange[] = await this.#records.purge(ids);
+	/** 从各对话（only 给了就只是这一个对话）的附上记录里清掉这些笔记，变了的记录通知 CLI。 */
+	async #purge(ids: ReadonlySet<string>, only?: number): Promise<void> {
+		const changes: AttachChange[] = await this.#records.purge(ids, only);
 		for (const { conversationId, record } of changes) {
 			if (record.entryId !== undefined) {
 				this.#emit({ conversationId, entryId: record.entryId, notes: viewOf(record.notes) });

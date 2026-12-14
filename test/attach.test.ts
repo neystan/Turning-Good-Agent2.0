@@ -1,6 +1,6 @@
 // 自动附上笔记（阶段文档 B-5 的 6.4、6.7）：假模型记下每次请求的消息，看用户消息后面附了什么；
 // 另外看附上记录、原始对话、协议的请求和推送。
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type AssistantMessage, fauxAssistantMessage, type Message, type UserMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
@@ -374,6 +374,80 @@ describe("自动附上", () => {
 			`文字\n\n${ATTACH_HEADER}\n- 用户的猫叫豆豆（n1，全局，手写）`,
 		);
 		expect(withAttached(message, [])).toBe(message);
+	});
+});
+
+describe("删掉的笔记不再随附上记录发出（阶段 B 全仓审阅第 3 项）", () => {
+	/** 启动后端，让“猫叫什么”附上全局笔记“用户的猫叫豆豆”，再关掉。返回对话编号、那条消息的条目编号、笔记编号和记录文件。 */
+	async function attachedThenClosed(dataDir: string) {
+		const { server, faux } = await start(dataDir);
+		await writeGlobal(dataDir, ["用户的猫叫豆豆", "用户的高铁票习惯买靠窗"]);
+		faux.setResponses([fauxAssistantMessage("好的")]);
+		await ask(server.root, "猫叫什么");
+		const rootId = server.root.id;
+		const [cat] = await userEntryIds(server.root);
+		const [attached] = await server.memory.attachedNotes(rootId, [cat ?? 0]);
+		expect(attached?.notes).toMatchObject([{ content: "用户的猫叫豆豆" }]);
+		await server.close();
+		const records = join(dataDir, "memory", "attached", `${rootId}.jsonl`);
+		expect(await readFile(records, "utf8")).toContain("豆豆");
+		return { rootId, cat: cat ?? 0, noteId: attached?.notes[0]?.id ?? "", records };
+	}
+
+	/** 另问一句，返回这次请求里第一条用户消息（“猫叫什么”那条）的文字。 */
+	async function firstMessageOnNextAsk(started: Awaited<ReturnType<typeof start>>, text: string): Promise<string> {
+		const requests: (readonly Message[])[] = [];
+		started.faux.setResponses([recorded(requests, fauxAssistantMessage("好的"))]);
+		await ask(started.server.root, text);
+		return userTexts(requests[0] ?? [])[0] ?? "";
+	}
+
+	it("后端停着时手工删掉笔记、索引又重建了：重启以后旧消息不再带它，记录里清掉", async () => {
+		const dataDir = await tempDataDir();
+		const { rootId, cat, records } = await attachedThenClosed(dataDir);
+		await writeGlobal(dataDir, ["用户的高铁票习惯买靠窗"]);
+		await rm(join(dataDir, "memory", "index.db"));
+
+		const second = await start(dataDir);
+		expect(await firstMessageOnNextAsk(second, "今天星期几")).toBe("猫叫什么");
+		expect(await readFile(records, "utf8")).not.toContain("豆豆");
+		expect(await second.server.memory.attachedNotes(rootId, [cat])).toEqual([]);
+	});
+
+	it("删笔记时某个对话的记录读不了：删除照常完成，记录能读以后第一次用到就清掉", async () => {
+		const dataDir = await tempDataDir();
+		const { rootId, cat, noteId, records } = await attachedThenClosed(dataDir);
+		const second = await start(dataDir);
+		// 让这一次读失败：把记录文件临时换成同名的文件夹，删完再换回来。
+		const aside = join(dataDir, "memory", "attached-aside.jsonl");
+		await rename(records, aside);
+		await mkdir(records);
+		expect((await second.server.memory.deleteNote(noteId)).content).toBe("用户的猫叫豆豆");
+		await rm(records, { recursive: true });
+		await rename(aside, records);
+		expect(second.logs.some((line) => line.startsWith(`读不了附上记录 ${records}`))).toBe(true);
+		expect(await readFile(records, "utf8")).toContain("豆豆");
+
+		expect(await second.server.memory.attachedNotes(rootId, [cat])).toEqual([]);
+		expect(await readFile(records, "utf8")).not.toContain("豆豆");
+		expect(await firstMessageOnNextAsk(second, "今天星期几")).toBe("猫叫什么");
+	});
+
+	it("有笔记文件读不了、不能确认是不是删了：这一次不发，记录不动；文件修好以后照原样附上", async () => {
+		const dataDir = await tempDataDir();
+		const { records } = await attachedThenClosed(dataDir);
+		const path = join(dataDir, "memory", "global.md");
+		const good = await readFile(path);
+		await writeFile(path, Buffer.concat([good, Buffer.from([0xd3, 0xc3, 0x0a])]));
+
+		const second = await start(dataDir);
+		expect(await firstMessageOnNextAsk(second, "今天星期几")).toBe("猫叫什么");
+		expect(await readFile(records, "utf8")).toContain("豆豆");
+
+		await writeFile(path, good);
+		expect(attachedLines(await firstMessageOnNextAsk(second, "明天星期几"))).toEqual([
+			expect.stringContaining("用户的猫叫豆豆"),
+		]);
 	});
 });
 

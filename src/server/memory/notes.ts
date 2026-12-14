@@ -440,6 +440,12 @@ export class NoteFiles {
 		return notesOf(this.#cache.get(scopeKey(scope))?.file);
 	}
 
+	/** 内存里有没有读不了的笔记文件：有的话，按编号找不到的笔记不一定是删了，可能就在那个文件里。 */
+	anyUnreadable(): boolean {
+		for (const cached of this.#cache.values()) if (cached.error !== undefined) return true;
+		return false;
+	}
+
 	/** 按编号在内存里所有的文件中找一条笔记。 */
 	find(id: string): Note | undefined {
 		for (const cached of this.#cache.values()) {

@@ -70,12 +70,17 @@ function isRecord(value: unknown): value is AttachRecord {
 	);
 }
 
-/** 内存里一个对话的附上记录：按消息的时间放；文件末尾没有换行（上次写到一半）时，下次追加前先补一个。 */
-type Loaded = { readonly byTime: Map<number, AttachRecord>; unterminated: boolean };
+/**
+ * 内存里一个对话的附上记录：按消息的时间放；文件末尾没有换行（上次写到一半）时，下次追加前先补一个。
+ * checked 表示这个进程里已经按现有的笔记核对过、里面没有已经删掉的笔记；没核对过的不能直接发给模型。
+ */
+type Loaded = { readonly byTime: Map<number, AttachRecord>; unterminated: boolean; checked: boolean };
 
 /**
  * memory/attached/ 里各对话的附上记录，第一次用到时读进内存。平时只往文件末尾加行；删笔记时整份重写
  * （先写临时文件再改名）。不排队：调用方（memory.ts）保证同一时间只有一个操作在用它。
+ * 内存里的记录和文件一致。读进来以后还没核对的（checked() 为 false），由调用方按现有的笔记核对后再用：
+ * 上次删笔记时可能没清成（后端中途退出、文件一时读写不了），索引重建以后也比不出手工删掉的。
  */
 export class AttachedRecords {
 	readonly #dir: string;
@@ -124,7 +129,7 @@ export class AttachedRecords {
 			if (!byTime.has(value.time)) byTime.set(value.time, value);
 		}
 		if (broken > 0) this.#log(`附上记录 ${path} 有 ${broken} 行认不出，跳过`);
-		const loaded: Loaded = { byTime, unterminated: text !== "" && !text.endsWith("\n") };
+		const loaded: Loaded = { byTime, unterminated: text !== "" && !text.endsWith("\n"), checked: false };
 		this.#loaded.set(conversationId, loaded);
 		return loaded;
 	}
@@ -139,13 +144,25 @@ export class AttachedRecords {
 		if (!loaded.byTime.has(record.time)) loaded.byTime.set(record.time, record);
 	}
 
+	/** 这个对话的记录读进内存以后，有没有按现有的笔记核对过。 */
+	checked(conversationId: number): boolean {
+		return this.#loaded.get(conversationId)?.checked ?? false;
+	}
+
+	/** 记下这个对话的记录核对过了：里面的笔记现在都还在。还没读进内存的不记。 */
+	markChecked(conversationId: number): void {
+		const loaded = this.#loaded.get(conversationId);
+		if (loaded !== undefined) loaded.checked = true;
+	}
+
 	/**
-	 * 从所有对话的记录里去掉这些编号的笔记，改了的文件整份重写。返回改了的记录。
-	 * 读不了的文件记一行日志、跳过：它的记录里可能还留着删掉的笔记，下次删笔记时再试。
+	 * 从记录里去掉这些编号的笔记，改了的文件整份重写。返回改了的记录。only 给了就只看这一个对话，否则看所有对话。
+	 * 读不了、写不了的文件记一行日志、跳过，不让删笔记跟着失败：它的记录里还留着删掉的笔记，记成还没核对，
+	 * 下次用到这个对话的记录时再清（Memory 的 #recordsOf()）。
 	 */
-	async purge(ids: ReadonlySet<string>): Promise<AttachChange[]> {
+	async purge(ids: ReadonlySet<string>, only?: number): Promise<AttachChange[]> {
 		const changes: AttachChange[] = [];
-		for (const conversationId of await this.#conversations()) {
+		for (const conversationId of only === undefined ? await this.#conversations() : [only]) {
 			let loaded: Loaded;
 			try {
 				loaded = await this.#load(conversationId);
@@ -163,7 +180,13 @@ export class AttachedRecords {
 			}
 			if (changed.length === 0) continue;
 			const text = [...next.values()].map((record) => `${JSON.stringify(record)}\n`).join("");
-			await writeAtomically(this.#path(conversationId), text);
+			try {
+				await writeAtomically(this.#path(conversationId), text);
+			} catch (error) {
+				this.#log(`写不了附上记录 ${this.#path(conversationId)}（${errorCode(error)}），没能清掉删掉的笔记`);
+				loaded.checked = false;
+				continue;
+			}
 			// 写好以后原地换掉内存里的记录：手里拿着这个 Map 的调用方也看得到。
 			for (const [time, record] of next) loaded.byTime.set(time, record);
 			loaded.unterminated = false;

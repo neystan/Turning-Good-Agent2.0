@@ -190,7 +190,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 对话消息：`addMessages()` 收一批（已有的条目编号跳过），连同补到的位置和标题（还没有标题时才记）在一个事务里写；`searchMessages()`、`literalMessages()` 和笔记的两种查法一样，范围是 `HistoryFilter`（只搜一个对话、去掉一个对话里从某个条目起的消息）；`historyProgress()`、`historyTitle()` 读补到的位置和标题。
 - `recall.ts`：自动附上的数据和文字。
   - `withAttached()` 把附上的笔记拼进一条用户消息（文字消息后面加空行和 `attachedBlock()`，列表在最后加一段文字），`userText()` 取消息的文字去找笔记，定时任务、后台命令、子 agent 送来的消息先用 `withoutHeaderLine()`（`header-line.ts`）去掉开头那行。`ATTACH_LIMIT`、`ATTACH_HEADER` 是条数上限和那一段开头的说明。
-  - `AttachedRecords`：`memory/attached/<对话编号>.jsonl`，第一次用到时读进内存（按消息的时间），认不出的行跳过；`append()` 往文件末尾加一行（上次写到一半、末尾没有换行时先补一个），`purge()` 从所有对话的记录里去掉一批笔记，改了的文件整份重写，内存里的记录原地换掉，返回改了的记录。
+  - `AttachedRecords`：`memory/attached/<对话编号>.jsonl`，第一次用到时读进内存（按消息的时间），认不出的行跳过；`append()` 往文件末尾加一行（上次写到一半、末尾没有换行时先补一个），`purge()` 从所有对话（或者只从一个对话）的记录里去掉一批笔记，改了的文件整份重写，内存里的记录原地换掉，返回改了的记录；读不了、写不了的文件记日志、跳过。`checked()`、`markChecked()` 记这个对话的记录在这个进程里有没有按现有的笔记核对过，读进来时和没清成时是没核对过。
 - `history.ts`：对话的原话，读条目都在调用方给的只读提交（`ReadCommit`）里：后台补索引用 `Harness.commit()`，工具里用 `ToolExecutionApi.commit()`。
   - `indexedMessage()` 把一个条目变成要收进索引的消息（`pi.user` 的文字、`pi.assistant` 的 text 块，其他条目和没有文字的不收），`entryTitle()` 取标题（`conversations.ts` 的 `titleOf()`），`latestEntries()` 读出所有对话和各自最新的条目编号，跳过有归属的对话（子 agent 的子对话不收进索引）。`BACKFILL_BATCH` 是补索引时每批读几条。
   - `readStretch()` 是看前后文：读出起点条目，在它的对话里往前、往后各找几条用户消息和回答（`nearbyMessages()`，跳过工具结果等），写成给模型看的文字（`messageLines()`，每条最多 `MESSAGE_LIMIT` 字）；加起来超过 `STRETCH_LIMIT` 字时，从离起点最远的一头少列几条。
@@ -198,7 +198,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `memory.ts`：`Memory`，把 `NoteFiles`、`SearchIndex` 和 `AttachedRecords` 合在一起。笔记、附上记录和 TGA.md 的写入共用 `queued()`。整理走 `changeFiles()`，重读文件，更新缓存、索引和附上记录；对话的索引另排一个队（`#historyQueued()`），第一次补可能要一阵子，不挡自动附上和记笔记。
   - `Memory.open()` 建 `memory/`、删掉 `memory/` 和它下面 `conversations/`、`attached/` 里残留的临时文件（`removeLeftoverTempsIn()`）、打开索引，再 `#refresh("all")`。
   - `#refresh()` 先让 `NoteFiles` 跟上磁盘，再把大小和修改时间和索引里记的不同的范围（要的范围，加上 `NoteFiles` 一起重新读过的）整个重建索引（`replaceScope()`）；重建时索引里有、文件里没了的笔记（手工删掉的，挪到别的文件的不算）交给 `#purge()` 从附上记录里清掉。"all" 也包括索引里记着、文件已经没了的范围。每个操作开始前都调用它，只看要用到的范围：记一条只看那一个范围，附上只看全局和本对话，改、删和搜全部范围时看全部。
-  - `attach()` 是发请求前的钩子调用的自动附上：在队列里先 `#refresh()` 全局和本对话，再读这个对话的附上记录；有记录的消息照原样附上，最后一条回答之后、没有记录的新消息由 `#attachable()` 找（BM25，去掉上下文里已经附过的，不到第一名一半的不要，最多 `ATTACH_LIMIT` 条），`entryIdsByTime()` 从最新的条目往前找它的条目编号，写一行记录。出错时记日志、原样返回消息。
+  - `attach()` 是发请求前的钩子调用的自动附上：在队列里先 `#refresh()` 全局和本对话，再用 `#recordsOf()` 取这个对话的附上记录；有记录的消息照原样附上，最后一条回答之后、没有记录的新消息由 `#attachable()` 找（BM25，去掉上下文里已经附过的，不到第一名一半的不要，最多 `ATTACH_LIMIT` 条），`entryIdsByTime()` 从最新的条目往前找它的条目编号，写一行记录。出错时记日志、原样返回消息。
+  - `#recordsOf()` 是 `attach()` 和 `attachedNotes()` 取附上记录的入口：还没核对过的对话，先 `#refresh("all")`，按编号在所有笔记文件里找；找不到、笔记文件又都读得了的，用 `#purge()` 从这个对话的记录里清掉，记成核对过；有笔记文件读不了（`NoteFiles.anyUnreadable()`）或者没清成时，返回去掉这几条的副本，下次再核对。删笔记时没清成的记录、索引重建以后比不出的手工删除，都靠它挡住。
   - `attachedNotes()` 给协议的请求用；`onAttached()` 登记监听者，写了有笔记的记录、`#purge()` 改了记录时由 `#emit()` 通知（网关推送）。
   - `backfill()` 补对话的索引：一次只读提交读出各对话最新的条目编号，和 `historyProgress()` 一样的不扫；要补的每批读 `BACKFILL_BATCH` 条、写进索引，再用 `setImmediate()` 让出事件循环。只收条目自己的对话编号等于这个对话的。`startBackfill()` 在后台补一次，补进了消息时记一行日志；`stopBackground()` 设上 `#closing`，正在补的补完这一批就停，等它停下。`searchHistory()` 先 `backfill()` 再查（BM25，没有结果再按字面），每条带上标题、时间和 `snippet()`；`readHistory()` 交给 `readStretch()`。
   - `addNote()`、`editNote()`、`deleteNote()` 写文件、更新索引，`deleteNote()` 再交给 `#purge()` 从各对话的附上记录里清掉这一条；来源由 `#source()` 从调用方给的 `Writer`（对话、条目、时钟）生成，时间按启动时读到的系统时区写。`searchNotes()` 先 BM25，没有结果再按字面。命中的编号回到 `NoteFiles` 里取笔记，读不了的文件里的不返回。
@@ -602,7 +603,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
     - 两个对话同时记：两个对话的第一个回答函数都等到两边的请求都到了才返回（`Promise.withResolvers` 做的栅栏），两次 `note` 几乎同时执行。
     - 手工改：测试直接改笔记文件（改内容、删一条、加一条手写的，写成带 BOM 和 `\r\n` 的），之后看搜到的和写回的；后端停着时改、删掉或写坏 index.db，用同一个数据目录再启动一次。
     - 搜对话和看前后文（`history.test.ts`）：`snippet()` 直接测；经过后端时，在别的对话里调用 `recall`，结果和条目的编号、时间对比。思考（`fauxThinking`）、工具调用和结果、系统提示（TGA.md）、附上的笔记、压缩摘要里各放一个特别的词，搜不到；压缩照下面"压缩"的办法。后台补索引和测试里的提问谁先谁后不一定，看补索引的日志前先删掉 index.db，让它从头补。
-    - 自动附上（`attach.test.ts`）：假模型的回答函数记下每次请求的消息，去掉时间标记以后看每条用户消息后面附了什么。重试用一个可以重试的出错回答（`stopReason: "error"`，说明是 overloaded），pi-durable 默认等 2 秒再请求；重启用同一个数据目录再启动一次；压缩照下面"压缩"的办法。"B-5 以前的消息"是先删掉附上记录、再重启。推送用两个协议客户端，一个在看这个对话、一个没在看。
+    - 自动附上（`attach.test.ts`）：假模型的回答函数记下每次请求的消息，去掉时间标记以后看每条用户消息后面附了什么。重试用一个可以重试的出错回答（`stopReason: "error"`，说明是 overloaded），pi-durable 默认等 2 秒再请求；重启用同一个数据目录再启动一次；压缩照下面"压缩"的办法。"B-5 以前的消息"是先删掉附上记录、再重启。删笔记没清成记录的几种情况：读不了是把记录文件临时换成同名的文件夹，写不了在 `attach-write-failure.test.ts` 里把 `rename` 换成对 `attached/` 失败的版本。推送用两个协议客户端，一个在看这个对话、一个没在看。
     - CLI：附上的几行用构造好的状态测排列（紧接在用户消息下面）；连接什么时候问、推送和回应谁为准，用简易后端测（扣住回应、在此期间推送、断线重连）；界面另有一条接真实后端，模型先记一条，下一条消息附上它。pi-tui 只写出变了的行，附上的几行和状态栏的刷新交错写出，接真实后端的那条分开查每一行。
   - 记忆整理（B-10）：`dreaming.test.ts` 用假时钟和两个客户端核对首次启用、并发选择、对话起点、定时唤醒和重启。用 `observeCommits()` 检查起点与任务一起持久化，跨过多个唤醒点只重新安排一次。模型配置、命令、断线和界面沿用对应的测试文件。
   - `dreaming-extract.test.ts` 用临时数据库和假厂商核对提取请求、原话来源、压缩和分段、并发来信、错误处理以及提取后的文件和进度。
