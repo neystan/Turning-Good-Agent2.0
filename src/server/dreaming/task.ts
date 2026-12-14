@@ -8,6 +8,9 @@ import { type Checkpoint, type Hooks, runDreaming } from "./run.ts";
 import { DreamingDoc } from "./state.ts";
 export { DreamingDoc };
 
+/** 整理任务的种类名。 */
+const DREAMING_KIND = "tga.dreaming";
+
 /** 按系统时区找严格晚于给定时刻的下一个凌晨 3 点。 */
 function nextWake(after: number): number {
 	const due = nextRun("0 3 * * *", SYSTEM_TIME_ZONE, after);
@@ -20,7 +23,7 @@ function nextWake(after: number): number {
  * 每份清单写入或更新索引中断后按分钟恢复三次。仍未成功就保留清单，等次日再恢复。
  */
 export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null, Hooks>({
-	name: "tga.dreaming",
+	name: DREAMING_KIND,
 	version: 1,
 	initial: ({ firstDue }) => ({ phase: "wait", due: firstDue }),
 	phases: {
@@ -59,9 +62,24 @@ export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null, H
 		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
 });
 
-/** 首次启用时在同一次提交里记下起点、创建后台任务、保存模型。关闭后保留唯一任务，重新启用只重设起点。 */
+/**
+ * 首次启用时在同一次提交里记下起点、创建后台任务、保存模型。关闭后保留唯一任务，重新启用只重设起点。
+ * 每次选模型都核对还有没有没结束的整理任务，没有就在这次提交里补建一条（全仓审阅第 7 项）：任务连续异常退出
+ * 达到 pi 的重启上限会被结束，只凭“启用过”推断它还在的话，之后怎么选模型都不会再整理。进度、待办和没写完的
+ * 清单都在 DreamingDoc 里，补建的任务接着用。
+ */
 export function setDreamModel(harness: Harness, model: ModelRef | null, now: () => number): Promise<void> {
 	return harness.commit(async (tx) => {
+		/** 有没有还没结束、也没被要求中止的整理任务。结束了的记录一直留着，整理任务一共没几条，全部翻一遍。 */
+		async function hasLiveTask(): Promise<boolean> {
+			let cursor: Parameters<typeof tx.scanTasks>[2];
+			do {
+				const page = await tx.scanTasks({ kind: DREAMING_KIND, abortRequested: false }, 50, cursor);
+				if (page.items.some((task) => task.state.status !== "terminal")) return true;
+				cursor = page.next;
+			} while (cursor !== undefined);
+			return false;
+		}
 		const state = await tx.doc(DreamingDoc);
 		if (model === null) {
 			if (!state.model) return;
@@ -75,17 +93,17 @@ export function setDreamModel(harness: Harness, model: ModelRef | null, now: () 
 		}
 		if (state.model === undefined) {
 			for (const { conversationId, latest } of await latestEntries(tx)) state.positions[conversationId] = latest;
-			if (!state.epoch)
-				await tx.createTask(
-					dreamingTask,
-					{ firstDue: nextWake(now()) },
-					{
-						conversationId: ROOT_CONVERSATION_ID,
-						ownership: { kind: "conversation" },
-						background: true,
-					},
-				);
 		}
+		if (!(await hasLiveTask()))
+			await tx.createTask(
+				dreamingTask,
+				{ firstDue: nextWake(now()) },
+				{
+					conversationId: ROOT_CONVERSATION_ID,
+					ownership: { kind: "conversation" },
+					background: true,
+				},
+			);
 		state.model = model;
 	}, BACKGROUND_CONTEXT);
 }

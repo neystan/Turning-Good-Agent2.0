@@ -104,6 +104,43 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect((await next.server.root.agent(ctx)).model).toEqual(chat);
 	});
 
+	it("整理任务已经结束（比如达到重启上限）：再选模型补建一条，进度和待办保留；之后重选、关了再开、同时选都只有一条没结束的", async () => {
+		const clock = new FakeClock(atThree(12) - 1);
+		const { server, faux } = await start(await tempDataDir(), {}, undefined, clock.options);
+		const a = await connect(server.port, server.token);
+		const b = await connect(server.port, server.token);
+		expect(await a.request(select)).toMatchObject({ ok: true });
+		const first = await sleeping(server, atThree(12));
+		faux.setResponses([fauxAssistantMessage("旧回复"), fauxAssistantMessage("{}"), fauxAssistantMessage("{}")]);
+		await ask(server.root, "未成功的旧消息");
+		await clock.advanceTo(atThree(12));
+		expect(await sleeping(server, atThree(13))).toBe(first);
+		const before = await server.harness.snapshot(DreamingDoc, ctx);
+		expect(before?.pending?.ranges).toHaveLength(1);
+
+		// 用中止让唯一的任务进入终态：和达到重启上限以后一样，模型还存着，却没有可运行的任务。
+		await server.harness.abortTask(first, ctx);
+		/** 整理任务里还没结束的。 */
+		const live = async () => (await schedules(server)).filter((task) => task.state.status !== "terminal");
+		await vi.waitFor(async () => expect(await live()).toEqual([]));
+		expect(await a.request({ type: "models" })).toMatchObject({ ok: true, value: { dreamModel: dream } });
+
+		expect(await a.request(select)).toMatchObject({ ok: true });
+		const [second] = await live();
+		expect(second).toMatchObject({ state: { status: "sleeping", until: atThree(13) } });
+		expect(second?.id).not.toBe(first);
+		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual(before);
+
+		const off = { type: "setDreamModel", model: null } as const;
+		expect(await a.request(select)).toMatchObject({ ok: true });
+		expect(await a.request(off)).toMatchObject({ ok: true });
+		for (const reply of await Promise.all([a.request(select), b.request(select)])) {
+			expect(reply).toMatchObject({ ok: true });
+		}
+		expect((await live()).map((task) => task.id)).toEqual([second?.id]);
+		expect(await schedules(server)).toHaveLength(2);
+	});
+
 	it("首次并发选择只建一个任务，保存各主对话末尾，跳过子对话。换模型不移动起点", async () => {
 		const clock = new FakeClock(atThree(12) - 60_000);
 		const { server, faux } = await start(await tempDataDir(), {}, undefined, clock.options);
