@@ -414,6 +414,21 @@ async function install(files: NoteFiles, dataDir: string, intent: Intent, signal
 	}
 }
 
+/**
+ * 整批因为别的文件被改过而放弃（StalePlan）时，看清单里档案那一步是不是已经写成：TGA.md 现在的内容和写后摘要
+ * 一致就是。写成的文字已经生效，调用方要保留它的来源和计数（全仓审阅第 6 项）。清单里没有档案这一步、
+ * 档案之后又被改过、或者读不了时返回 false：不能确认就不给这段文字配来源。
+ */
+export async function profileWritten(dataDir: string, intent: Intent): Promise<boolean> {
+	const step = intent.files.findLast((file) => file.scope === "profile");
+	if (!step) return false;
+	try {
+		return hash(await readRawText(tgaMdPath(dataDir))) === step.after;
+	} catch {
+		return false;
+	}
+}
+
 /** 在内存校验与实际写入之间持久化清单，重启用同一份清单，不再请求模型。 */
 export async function writeBatch(
 	memory: Memory,

@@ -45,6 +45,11 @@ async function reports(dir: string): Promise<Report[]> {
 		.split("\n")
 		.map((line) => JSON.parse(line));
 }
+/** 一份简报里档案增、改、删的行数合计。 */
+function profileChanges(report: Report | undefined) {
+	const { added, edited, deleted } = report?.tgaMd ?? { added: 0, edited: 0, deleted: 0 };
+	return added + edited + deleted;
+}
 /** 通过网关选整理模型，写入一轮有真实条目编号的问答。 */
 async function setup() {
 	const dir = await tempDataDir();
@@ -165,6 +170,60 @@ describe("定时整理和恢复", () => {
 		expect(state?.model).toBeUndefined();
 		expect(faux.getPendingResponseCount()).toBe(1);
 	});
+
+	it.each(["笔记", "笔记和档案"])(
+		"档案写成后中断，等重试时%s被改：整批留到下次重判；档案没再动就保留已写文字的来源",
+		async (touched) => {
+			const { server, dir, clock, faux, user, memory, writer } = await setup();
+			faux.setResponses([
+				json({ candidates: [{ entryIds: [user], content: "偏好中文" }] }),
+				json({
+					tgaMdEdits: [{ oldText: "", newText: "## 用户\n偏好中文", from: ["c1"] }],
+					notes: [{ action: "add", scope: "global", content: "演示记录", from: ["c1"] }],
+				}),
+				json(empty),
+			]);
+			const original = atomic.writeAtomically;
+			const spy = vi.spyOn(atomic, "writeAtomically").mockImplementationOnce(async (...args) => {
+				await original(...args);
+				throw new Error("模拟首个文件已写入");
+			});
+			try {
+				await clock.advanceTo(day(13));
+				await asleep(server, day(13) + 60000);
+			} finally {
+				spy.mockRestore();
+			}
+			const tgaMd = join(dir, "TGA.md");
+			expect(await readFile(tgaMd, "utf8")).toContain("偏好中文");
+			// 等重试的一分钟里，日常接口往同一个笔记文件加了一条；另一种情况是档案也被手工加了一行。
+			await memory.addNote("global", "白天另记的一件事", "n41", writer);
+			if (touched === "笔记和档案") await appendFile(tgaMd, "\n手工加的一行\n");
+			await clock.advanceTo(day(13) + 60000);
+			await asleep(server, day(14));
+
+			const kept = touched === "笔记";
+			const first = (await reports(dir)).at(-1);
+			expect(first).toMatchObject({ reason: "文件已被更改，需重新判断", notes: { added: 0 } });
+			expect(profileChanges(first)).toBe(kept ? 2 : 0);
+			let state = await server.harness.snapshot(DreamingDoc, ctx);
+			expect(state?.profile?.spans ?? []).toHaveLength(kept ? 1 : 0);
+			expect(state?.pending).toBeDefined();
+			expect(await server.memory.searchNotes("演示记录", ["global"], 10)).toEqual([]);
+			if (!kept) expect(await readFile(tgaMd, "utf8")).toContain("手工加的一行");
+
+			// 第二天重新判断，模型认为不用再改：待办清空，已经保留的来源还在，档案的修改不重复计。
+			await clock.advanceTo(day(14));
+			await asleep(server, day(15));
+			const second = (await reports(dir)).at(-1);
+			expect(second).toMatchObject({ status: "completed" });
+			expect(profileChanges(second)).toBe(0);
+			state = await server.harness.snapshot(DreamingDoc, ctx);
+			expect(state?.profile?.spans ?? []).toHaveLength(kept ? 1 : 0);
+			expect(state?.pending).toBeUndefined();
+			expect(await readFile(tgaMd, "utf8")).toContain("偏好中文");
+		},
+	);
 
 	it("连续三晚在首个对话中止，未处理对话的范围合并，恢复后每条原话只发一次", async () => {
 		const { server, clock, faux, dir } = await setup();

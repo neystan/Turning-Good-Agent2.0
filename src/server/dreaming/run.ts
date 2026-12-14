@@ -8,7 +8,7 @@ import { planChanges } from "./plan.ts";
 import { appendReport, countUsage, totals } from "./report.ts";
 import { type Range, type ScanSubmissions, selectRanges } from "./source.ts";
 import { DreamingDoc, type Run } from "./state.ts";
-import { type Intent, StalePlan, writeBatch } from "./write.ts";
+import { type Intent, profileWritten, StalePlan, writeBatch } from "./write.ts";
 
 export type Services = { harness: Harness; scan: ScanSubmissions; dataDir: string; memory: Memory };
 export type Hooks = { services: () => Services };
@@ -141,6 +141,15 @@ export async function runDreaming(
 		else run.failed.groups.push(candidates.map((c) => ({ ...c, attempts })));
 		fail(reason);
 	}
+	/**
+	 * 整批因冲突放弃时，清单里档案那一步已经写成的，保留它的来源，只计档案的修改；这批的候选照旧留到下次重新判断。
+	 * 不然已经生效的档案文字追不到依据（全仓审阅第 6 项）。还没保存清单（没开始写）时没有可保留的。
+	 */
+	async function keepWrittenProfile(intent: Intent | undefined) {
+		if (!intent || !(await profileWritten(dataDir, intent))) return;
+		profile = intent.profile;
+		for (const key of ["added", "edited", "deleted"] as const) run.sum.tgaMd[key] += intent.tgaMd[key];
+	}
 	await save();
 	if (run.writing) {
 		const { intent, candidates } = run.writing;
@@ -150,6 +159,7 @@ export async function runDreaming(
 			applied(run, intent);
 		} catch (error) {
 			if (!(error instanceof StalePlan)) throw error;
+			await keepWrittenProfile(intent);
 			failedGroup(candidates, "文件已被更改，需重新判断");
 		}
 		removeBatch(run, candidates);
@@ -197,8 +207,10 @@ export async function runDreaming(
 						applied(run, intent);
 					} catch (error) {
 						runtime.signal.throwIfAborted();
-						if (error instanceof StalePlan) failedGroup(candidates, "文件已被更改，需重新判断");
-						else if (!(error instanceof DreamingDisabled)) {
+						if (error instanceof StalePlan) {
+							await keepWrittenProfile(run.writing?.intent);
+							failedGroup(candidates, "文件已被更改，需重新判断");
+						} else if (!(error instanceof DreamingDisabled)) {
 							// 已开始写入时必须沿用清单恢复，不能丢下半批文件重新请求模型。
 							if (run.writing) throw error;
 							runtime.report(new Error(`记忆整理准备写入失败（${errorCode(error)}）`));
