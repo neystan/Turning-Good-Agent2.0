@@ -216,7 +216,10 @@ export class Skills {
 		return { skills, problems };
 	}
 
-	/** 读一个文件夹：先 lstat 它的 SKILL.md，和缓存里的样子一样就用缓存，否则读开头那段、解析、记进缓存。 */
+	/**
+	 * 读一个文件夹：先 lstat 它的 SKILL.md，和缓存里的样子一样就用缓存，否则读开头那段、解析、记进缓存。
+	 * 看不了属性、打不开、读不了的不记进缓存，下次再试。
+	 */
 	async #folder(folder: string): Promise<FolderResult> {
 		const path = join(this.#root, folder, "SKILL.md");
 		let stats: Stats;
@@ -232,7 +235,13 @@ export class Skills {
 		const stamp = stampOf(stats);
 		const cached = this.#cache.get(folder);
 		if (cached?.stamp === stamp) return cached.result;
-		const result = await readSkill(folder, path, stats.size);
+		let result: FolderResult;
+		try {
+			result = await readSkill(folder, path, stats.size);
+		} catch (error) {
+			// 打不开、读到一半出错多半是一时的：不记进缓存，文件的样子没变下次也再试（全仓审阅第 10 项）。
+			return { kind: "problem", reason: `读不了 SKILL.md（${errorCode(error)}）` };
+		}
 		this.#cache.set(folder, { stamp, result });
 		return result;
 	}
@@ -252,21 +261,17 @@ export class Skills {
 
 /**
  * 读 SKILL.md 的前 HEAD_BYTES 个字节（不跟随链接，不等命名管道）再解析。打开以后再查一次是不是普通文件：看过以后、
- * 打开之前被换成文件夹、命名管道时，在这里挡下。读不了时没加载上，原因是错误代号。
+ * 打开之前被换成文件夹、命名管道时，在这里挡下。打不开、读不了时抛错，由调用方写成没加载上的原因。
  */
 async function readSkill(folder: string, path: string, size: number): Promise<FolderResult> {
+	const handle = await open(path, constants.O_RDONLY | NO_FOLLOW | NO_WAIT);
 	try {
-		const handle = await open(path, constants.O_RDONLY | NO_FOLLOW | NO_WAIT);
-		try {
-			if (!(await handle.stat()).isFile()) return { kind: "problem", reason: "SKILL.md 不是普通文件" };
-			const buffer = new Uint8Array(Math.min(size, HEAD_BYTES));
-			const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-			return parseSkill(folder, buffer.subarray(0, bytesRead), size <= HEAD_BYTES);
-		} finally {
-			await handle.close();
-		}
-	} catch (error) {
-		return { kind: "problem", reason: `读不了 SKILL.md（${errorCode(error)}）` };
+		if (!(await handle.stat()).isFile()) return { kind: "problem", reason: "SKILL.md 不是普通文件" };
+		const buffer = new Uint8Array(Math.min(size, HEAD_BYTES));
+		const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+		return parseSkill(folder, buffer.subarray(0, bytesRead), size <= HEAD_BYTES);
+	} finally {
+		await handle.close();
 	}
 }
 

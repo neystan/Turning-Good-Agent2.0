@@ -376,8 +376,18 @@ export class NoteFiles {
 		const asked = new Set(scopes.map(scopeKey));
 		changed.push(...(await this.#changed((await this.scopes()).filter((scope) => !asked.has(scopeKey(scope))))));
 		changed.sort((a, b) => byScope(a.scope, b.scope));
-		for (const { scope } of changed) this.#cache.delete(scopeKey(scope));
-		for (const { scope, stamp } of changed) this.#cache.set(scopeKey(scope), await this.#read(scope, stamp));
+		// 上次读不了的原因先留着：这次还是同一个文件、同一个原因就不再记日志。
+		const failed = new Map<string, Cached>();
+		for (const { scope } of changed) {
+			const key = scopeKey(scope);
+			const cached = this.#cache.get(key);
+			if (cached?.error !== undefined) failed.set(key, cached);
+			this.#cache.delete(key);
+		}
+		for (const { scope, stamp } of changed) {
+			const key = scopeKey(scope);
+			this.#cache.set(key, await this.#read(scope, stamp, failed.get(key)));
+		}
 		return changed.map(({ scope }) => scope);
 	}
 
@@ -386,27 +396,37 @@ export class NoteFiles {
 		for (const scope of scopes) this.#cache.delete(scopeKey(scope));
 	}
 
-	/** scopes 里大小和修改时间和内存里记的不一样的（包括还没读过的），连同刚看到的大小和修改时间。 */
+	/**
+	 * scopes 里大小和修改时间和内存里记的不一样的（包括还没读过的），连同刚看到的大小和修改时间。上次读不了的也算：
+	 * 读错误可能是一时的，文件没变也要再读一次，不然这个文件会一直用不了，直到重启后端或者动一下文件（全仓审阅第 10 项）。
+	 */
 	async #changed(scopes: readonly NoteScope[]): Promise<{ scope: NoteScope; stamp: string | undefined }[]> {
 		const changed: { scope: NoteScope; stamp: string | undefined }[] = [];
 		for (const scope of scopes) {
 			const stamp = await fileStamp(this.path(scope));
 			const cached = this.#cache.get(scopeKey(scope));
-			if (cached === undefined || cached.stamp !== stamp) changed.push({ scope, stamp });
+			if (cached === undefined || cached.stamp !== stamp || cached.error !== undefined)
+				changed.push({ scope, stamp });
 		}
 		return changed;
 	}
 
-	/** 读一个范围的文件、解析成内存里的样子；stamp 是刚看到的大小和修改时间。读不了时记一行日志、记下原因。 */
-	async #read(scope: NoteScope, stamp: string | undefined): Promise<Cached> {
+	/**
+	 * 读一个范围的文件、解析成内存里的样子；stamp 是刚看到的大小和修改时间。读不了时记下原因、记一行日志；
+	 * failed 是上次读不了时记的，文件没变、原因也一样就不再记日志（一直读不了的文件每次用到都会重读）。
+	 */
+	async #read(scope: NoteScope, stamp: string | undefined, failed?: Cached): Promise<Cached> {
 		if (stamp === undefined) return { stamp };
 		const path = this.path(scope);
 		let raw: string | undefined;
 		try {
 			raw = await readRawText(path);
 		} catch (error) {
-			this.#log(`读不了笔记文件 ${path}（${errorCode(error)}），先不用它的笔记`);
-			return { stamp, error: errorCode(error) };
+			const code = errorCode(error);
+			if (failed?.stamp !== stamp || failed.error !== code) {
+				this.#log(`读不了笔记文件 ${path}（${code}），先不用它的笔记`);
+			}
+			return { stamp, error: code };
 		}
 		// 刚看完文件就被删掉了：按不存在处理，下次再看。
 		if (raw === undefined) return { stamp: undefined };

@@ -7,8 +7,11 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { byCodePoint, parseSkill, Skills, skillsDir, skillsSection } from "../src/server/skills/catalog.ts";
 
-/** 打开 SKILL.md 的次数：把 open 换成照常打开、只多记一次数的函数，用来看缓存起没起作用。 */
-const opened = vi.hoisted(() => ({ count: 0 }));
+/**
+ * 打开 SKILL.md 的次数：把 open 换成照常打开、只多记一次数的函数，用来看缓存起没起作用。
+ * failNext 大于 0 时，接下来这么多次打开失败（EIO），模拟一时读不了。
+ */
+const opened = vi.hoisted(() => ({ count: 0, failNext: 0 }));
 /**
  * 模拟"看过以后、打开之前被调包"：lstat 这里面的路径时，换成看对应的另一个路径（一个普通文件），
  * 后端以为还是普通文件，接着去打开真的那个。
@@ -22,6 +25,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 		...actual,
 		open: (...args: Parameters<typeof actual.open>) => {
 			opened.count++;
+			if (opened.failNext > 0) {
+				opened.failNext--;
+				return Promise.reject(Object.assign(new Error("模拟的读错误"), { code: "EIO" }));
+			}
 			return actual.open(...args);
 		},
 		lstat: (path: string, ...rest: unknown[]) => actual.lstat(swaps.get(path) ?? path, ...(rest as [])),
@@ -465,6 +472,27 @@ describe("看 skill 文件夹", () => {
 		expect((await skills.catalog()).skills).toEqual([]);
 		await writeSkill(dataDir, "pdf", skillText("pdf", "处理 PDF"));
 		expect((await skills.catalog()).skills).toEqual([{ folder: "pdf", name: "pdf", description: "处理 PDF" }]);
+		expect(opened.count).toBe(3);
+	});
+
+	it("缓存：一时打不开的不记进缓存，文件没变下次也再试；读成了以后照常用缓存；同样的日志只记一行", async () => {
+		const dataDir = await tempData();
+		await writeSkill(dataDir, "pdf", skillText("pdf", "处理 PDF"));
+		const logs: string[] = [];
+		const skills = new Skills(dataDir, (line) => logs.push(line));
+		const failed = { skills: [], problems: [{ folder: "pdf", reason: "读不了 SKILL.md（EIO）" }] };
+		opened.count = 0;
+		opened.failNext = 2;
+		onTestFinished(() => {
+			opened.failNext = 0;
+		});
+		expect(await skills.catalog()).toEqual(failed);
+		expect(await skills.catalog()).toEqual(failed);
+		expect(logs).toEqual(["skill 文件夹 pdf 没能加载：读不了 SKILL.md（EIO）"]);
+		const loaded = { skills: [{ folder: "pdf", name: "pdf", description: "处理 PDF" }], problems: [] };
+		expect(await skills.catalog()).toEqual(loaded);
+		expect(opened.count).toBe(3);
+		expect(await skills.catalog()).toEqual(loaded);
 		expect(opened.count).toBe(3);
 	});
 

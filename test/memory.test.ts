@@ -4,9 +4,10 @@ import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { minuteText } from "../src/server/memory/notes.ts";
 import { MEMORY_SECTION } from "../src/server/memory/tools.ts";
+import * as textFile from "../src/server/text-file.ts";
 import {
 	ask,
 	calls,
@@ -556,6 +557,34 @@ describe("全文索引经过后端", () => {
 		expect(add?.text).toContain("读不了笔记文件 memory/global.md（ERR_ENCODING_INVALID_ENCODED_DATA），先修好它");
 		expect(logs.some((line) => line.startsWith(`读不了笔记文件 ${path}`))).toBe(true);
 		expect(await readFile(path)).toEqual(bytes);
+	});
+});
+
+describe("笔记文件一时读不了（阶段 B 全仓审阅第 10 项）", () => {
+	it("读错误只出一次、文件没变：下一次用到就恢复，不用重启；一直读不了的每次重读，同一个原因只记一行日志", async () => {
+		const dataDir = await tempDataDir();
+		const { server, logs } = await start(dataDir);
+		const { memory } = server;
+		const path = join(dataDir, "memory", "global.md");
+		await writeFile(path, "# 全局笔记\n\n- 用户常去的火锅店在城东\n");
+		const real = textFile.readRawText;
+		const spy = vi.spyOn(textFile, "readRawText").mockImplementation(async (target) => {
+			if (target !== path) return real(target);
+			spy.mockRestore();
+			throw Object.assign(new Error("模拟的读错误"), { code: "EIO" });
+		});
+		expect(await memory.searchNotes("火锅", undefined, 5)).toEqual([]);
+		expect(await memory.searchNotes("火锅", undefined, 5)).toMatchObject([{ content: "用户常去的火锅店在城东" }]);
+		const failures = () => logs.filter((line) => line.startsWith(`读不了笔记文件 ${path}`));
+		expect(failures()).toEqual([`读不了笔记文件 ${path}（EIO），先不用它的笔记`]);
+
+		// 一直读不了：每次用到都重读，日志不重复；修好以后马上能用。
+		const good = await readFile(path);
+		await writeFile(path, Buffer.concat([good, Buffer.from([0xd3, 0xc3, 0x0a])]));
+		for (const _ of [1, 2, 3]) expect(await memory.searchNotes("火锅", undefined, 5)).toEqual([]);
+		expect(failures()).toHaveLength(2);
+		await writeFile(path, good);
+		expect(await memory.searchNotes("火锅", undefined, 5)).toHaveLength(1);
 	});
 });
 
