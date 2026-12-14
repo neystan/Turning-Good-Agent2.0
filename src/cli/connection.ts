@@ -251,9 +251,15 @@ export function openConnection(options: ConnectionOptions): Connection {
 				if (owner !== conversationId || asked !== askedNotes) return;
 				if (!result.ok) return retryLater();
 				const next = new Map(state.attachedNotes);
-				for (const item of (result.value as ResultValue["attachedNotes"]).items) {
-					if ((pushedNotes.get(item.entryId) ?? -1) > sentAt) continue;
-					next.set(item.entryId, item.notes);
+				const listed = new Map(
+					(result.value as ResultValue["attachedNotes"]).items.map((item) => [item.entryId, item.notes]),
+				);
+				// 按这次问的每一条更新：回应里列了的换上，没列的去掉（断线期间删掉的笔记，重连再问时就不在回应里了）。
+				for (const id of entryIds) {
+					if ((pushedNotes.get(id) ?? -1) > sentAt) continue;
+					const notes = listed.get(id);
+					if (notes === undefined) next.delete(id);
+					else next.set(id, notes);
 				}
 				update({ attachedNotes: next });
 			}, retryLater);

@@ -625,6 +625,55 @@ describe("附上的笔记（简易后端）", () => {
 		push(1, { type: "notes.attached", conversationId: 1, entryId: 10, notes: [] });
 		await probe.waitFor((state) => (state.attachedNotes.has(10) ? undefined : true));
 	});
+
+	it("断线期间笔记被删了：重连再问，回应里没列的条目去掉；问失败时旧的显示留着，下次再问", async () => {
+		/** 测试用的用户消息条目。 */
+		const user = (id: number) => ({
+			id,
+			conversationId: 1,
+			kind: "pi.user",
+			model: [{ role: "user", content: `第 ${id} 条`, timestamp: id }],
+		});
+		const kept = { id: "n1", content: "还在的" };
+		const gone = { id: "n2", content: "断线时删掉的" };
+		const asked: number[][] = [];
+		let reply: FakeReply = {
+			ok: true,
+			value: {
+				items: [
+					{ entryId: 10, notes: [kept] },
+					{ entryId: 11, notes: [gone] },
+				],
+			},
+		};
+		const backend = await startFakeBackend((request) => {
+			if (request.type !== "attachedNotes") return { ok: true, value: null };
+			asked.push([...request.entryIds]);
+			return reply;
+		});
+		const probe = openProbe({ url: backend.url, token: TOKEN, conversationId: 1 });
+		await probe.waitFor(statusIs("connected"));
+		const view = { conversation: { id: 1 }, entries: [user(10), user(11)], docs: {} };
+		backend.sockets[0]?.send(JSON.stringify({ type: "watch.value", conversationId: 1, value: view }));
+		await probe.waitFor((state) => (state.attachedNotes.size === 2 ? true : undefined));
+
+		// 第一次重连：问失败了，旧的显示不动。
+		reply = { ok: false, error: { code: "unavailable", message: "后端正在关闭" } };
+		backend.sockets[0]?.close(1001);
+		await probe.waitFor(statusIs("reconnecting"));
+		await probe.waitFor(statusIs("connected"));
+		await vi.waitFor(() => expect(asked).toHaveLength(2));
+		await realSleep(100);
+		expect([...probe.connection.state.attachedNotes.keys()]).toEqual([10, 11]);
+
+		// 第二次重连：回应里只有条目 10，条目 11 的笔记在断线时被删了。
+		reply = { ok: true, value: { items: [{ entryId: 10, notes: [kept] }] } };
+		backend.sockets[1]?.close(1001);
+		await probe.waitFor(statusIs("reconnecting"));
+		await probe.waitFor(statusIs("connected"));
+		await probe.waitFor((state) => (state.attachedNotes.has(11) ? undefined : true));
+		expect(probe.connection.state.attachedNotes).toEqual(new Map([[10, [kept]]]));
+	});
 });
 
 describe("新建、列出和切换对话", () => {

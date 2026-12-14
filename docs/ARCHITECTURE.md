@@ -343,7 +343,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `setModel()` 要求已连接、没有切换正在进行，不要求待发列表为空。`setDreamModel()` 只要求已连接，不带对话编号。两种选择和 `addProvider()` 没收到回应就断线时都不重发，提示去看结果。
   - `resolveProvider()` 可以带一个 AbortSignal：中止以后结果回来也不管，不改失败原因。添加框按 Esc 时中止它。
   - 内部负责：请求编号配对、心跳超时、重连间隔（`reconnectDelay()`）、按输入顺序逐条发送（`flush()`）、本地视图和 `ConversationTranscript`、补缺口（`fillGaps()`）、发送前检查大小（`MAX_TEXT_BYTES`）。
-  - 附上的笔记（状态里的 `attachedNotes`，按条目编号）：视图每次更新后，`askAttachedNotes()` 把还没问过的用户消息攒起来发 `attachedNotes`（每次最多 200 条，`askedNotes` 记着问过的）；`notes.attached` 推送直接改。推送按到达的先后编号（`notePushes`），每条消息记下最后一次推送的编号（`pushedNotes`），回应里比请求发出时还新的推送过的条目不覆盖。问失败的从 `askedNotes` 里拿掉，下次再问；切换对话、重新订阅时 `askedNotes` 换新的，再问一遍。
+  - 附上的笔记（状态里的 `attachedNotes`，按条目编号）：视图每次更新后，`askAttachedNotes()` 把还没问过的用户消息攒起来发 `attachedNotes`（每次最多 200 条，`askedNotes` 记着问过的）；`notes.attached` 推送直接改。推送按到达的先后编号（`notePushes`），每条消息记下最后一次推送的编号（`pushedNotes`），回应里比请求发出时还新的推送过的条目不覆盖。回应成功时按这次问的条目逐条更新：列了的换上，没列的去掉；问失败时不动已有的显示。问失败的从 `askedNotes` 里拿掉，下次再问；切换对话、重新订阅时 `askedNotes` 换新的，再问一遍。
   - 切换对话：`canChange()` 检查前提，`switchTo()` 先用 `entries` 确认目标存在，`watchInstead()` 换掉当前对话、退订旧对话、订阅目标。
   - 订阅成功后，当前对话和上次记下的不同（切换过，或回退到了根对话）时，`remember()` 调 `onConversationChange`。连接层不碰配置文件。
   - 不依赖 pi-tui。
