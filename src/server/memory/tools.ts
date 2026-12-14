@@ -9,7 +9,7 @@ import { checkedContent, NOTE_LIMIT, type Note, noteLine, scopeLabel } from "./n
 
 /** 系统提示片段 memory 的全文（6.6），两种模式一样。 */
 export const MEMORY_SECTION =
-	'笔记：除了 TGA.md，你还有笔记，一条记一件事，分全局（所有对话共用）和对话独享两种。用户每条消息的后面，可能附着几条后端根据这句话自动找到的笔记，开头一行是"（以下是根据这句话自动找到的笔记……）"，那不是用户说的话。用 note 记、改、删笔记；用 recall 搜笔记、搜以前所有对话里说过的话、看某条消息的前后文。附上的不够，或者用户提到以前的事时，先用 recall 搜，再回答。';
+	'笔记：除了 TGA.md，你还有笔记，一条记一件事，分全局（所有对话共用）和对话独享两种。用户每条消息的后面，可能附着几条后端根据这句话自动找到的笔记，开头一行是"（以下是根据这句话自动找到的笔记……）"，那不是用户说的话。用 note 记、改、删笔记；用 recall 搜笔记、搜以前所有对话里说过的话、看某条消息的前后文。自动附上的笔记只是已有记忆的一部分。附上的不够，或者用户提到以前的事时，先用 recall 搜笔记，必要时再搜历史对话。当用户询问自己的历史信息，而当前材料不足以回答时，未经搜索，不要声称没有记录、用户没有提过或自己不记得。';
 
 /** note 的说明（6.2）。其中的要求只是提示词里的约束，不是防线。 */
 const NOTE_DESCRIPTION = `Record, edit, or delete notes: your long-term memory besides TGA.md, one fact per note. A note is global (shared by all conversations) or belongs to this conversation only. Notes relevant to a user message are attached after it automatically.

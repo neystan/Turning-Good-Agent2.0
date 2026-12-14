@@ -605,6 +605,8 @@ describe("系统提示", () => {
 		const sections = system?.role === "system" ? (system.sections ?? {}) : {};
 		expect(Object.keys(sections)).toEqual(["tga_md", "memory", "environment", "skills"]);
 		expect(sections.memory).toBe(`<memory>\n${MEMORY_SECTION}\n</memory>`);
+		expect(sections.memory).toContain("先用 recall 搜笔记，必要时再搜历史对话");
+		expect(sections.memory).toContain("未经搜索，不要声称没有记录、用户没有提过或自己不记得");
 		expect(MEMORY_SECTION).toContain('开头一行是"（以下是根据这句话自动找到的笔记……）"，那不是用户说的话。');
 	});
 });
