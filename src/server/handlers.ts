@@ -13,6 +13,7 @@ import {
 import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
 import { listConversations } from "./conversations.ts";
 import { DreamingDoc, setDreamModel } from "./dreaming/task.ts";
+import { AUTOMATIC_REQUEST_PREFIXES } from "./header-line.ts";
 import type { McpServices } from "./mcp/services.ts";
 import type { Memory } from "./memory/memory.ts";
 import type { ModelConfig } from "./model-config.ts";
@@ -210,8 +211,13 @@ async function unwatch(peer: Peer, request: UnwatchRequest): Promise<ResultValue
 /**
  * 提交一条消息。成功只表示消息已经存下，不表示已经回答。
  * 同一对话里 requestId 相同的提交，pi-durable 返回已有的那一个，不会存两次。
+ * requestId 不能以后端自己送消息用的前缀开头（AUTOMATIC_REQUEST_PREFIXES），回 bad_request、不存。
  */
 async function submit(harness: Harness, request: SubmitRequest): Promise<ResultValue["submit"]> {
+	const reserved = AUTOMATIC_REQUEST_PREFIXES.find((prefix) => request.requestId.startsWith(prefix));
+	if (reserved !== undefined) {
+		throw new RequestError("bad_request", `/requestId：不能以 ${reserved} 开头，这个前缀留给后端自己送的消息`);
+	}
 	const conversation = await findConversation(harness, request.conversationId);
 	const submission = await conversation.submit(
 		{ type: "input", content: request.text, requestId: request.requestId, whenBusy: request.whenBusy ?? "steer" },

@@ -171,7 +171,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，严格按 UTF-8 解码（`text-file.ts` 的 `readRawText()`，不合法时抛错，不换成 U+FFFD），去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
-- `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、`SUBAGENT_HEADER`（`［子 agent a`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行；子 agent 写的文字前面那行提示 `SUBAGENT_NOTICE` 也在这里；`withoutHeaderLine()` 认出并去掉第一行和紧跟在下面的提示行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，前缀放这里，`HEADERS` 里加上它。
+- `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、`SUBAGENT_HEADER`（`［子 agent a`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行；子 agent 写的文字前面那行提示 `SUBAGENT_NOTICE` 也在这里；后端自己送消息时 `requestId` 用的前缀列在 `AUTOMATIC_REQUEST_PREFIXES`；`withoutHeaderLine()` 认出并去掉第一行和紧跟在下面的提示行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，前缀放这里，`HEADERS` 里加上它。
 - `compaction-summary.ts`：`isCompactionSummary()` 认出 pi-durable 的压缩摘要（以一条用户消息的样子出现在请求里，开头是固定的一句英文 `SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。加时间标记、附上笔记都跳过它。
 - `text-file.ts`：给人看、也让人手工改的文本文件（TGA.md、笔记文件）共用的读写细节：`readRawText()` 严格按 UTF-8 读原文（不存在时为 `undefined`），`normalizeText()` 去掉 BOM、换行统一成 `\n`，`restoreFormat()` 写回时恢复原来的 BOM 和换行，`errorCode()` 取错误代号。
 
@@ -221,7 +221,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `setDreamModel()` 在一次 `harness.commit()` 里检查是否首次设置。首次用 `memory/history.ts` 的 `latestEntries()` 分页取各主对话的最后条目编号，再保存模型。每次选模型都在这次提交里扫一遍 `tga.dreaming` 任务，没有还没结束、也没被要求中止的就创建一份（首次启用，或者原来的任务达到 pi 的重启上限被结束了）。启用期间再选择只更新模型。关闭时清除模型和未处理的待办，递增关闭次数。重新启用时复用后台任务，重新取各对话末尾。
 - `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。到点交给 `run.ts`，落盘、重建索引或追加简报中断时保留原轮编号。写入重试次数记在当前清单上，与下次唤醒时间一起提交。每份清单最多按分钟重试 3 次，其后等次日恢复。
 - `harness.ts` 只返回 Harness 和分页查询历史提交的 `scanSubmissions()`。`serve.ts` 把查询函数、Harness、数据目录和记忆服务经 `extension.ts` 交给后台任务。`run.ts` 先把阅读进度和待处理范围一起提交，对失败的原话段和候选批次分别计次，最后在同一次提交里结束本轮并排好下次。
-- `source.ts` 用 `latestEntries()` 固定本轮各主对话的截止点，接到上次未处理的范围之后。按提交记录的 `requestId` 和 `entry` 排除自动输入。分段读指定范围的条目，复用 `indexedMessage()` 取原话，按系统时区标时间。
+- `source.ts` 用 `latestEntries()` 固定本轮各主对话的截止点，接到上次未处理的范围之后。按提交记录的 `requestId`（前缀在 `header-line.ts` 的 `AUTOMATIC_REQUEST_PREFIXES` 里）和 `entry` 排除自动输入；`handlers.ts` 的 `submit()` 拒绝客户端用这些前缀，所以带这些前缀的一定是后端自己送的。分段读指定范围的条目，复用 `indexedMessage()` 取原话，按系统时区标时间。
 - `input.ts` 管提取说明、窗口估算和问答分段。`extract.ts` 按指定范围提取，用 pi-schema 和本段编号校验候选，返回带来源的结果、成功和失败范围及每次响应的用量。
 - `request.ts` 供两阶段共用。用 `completeSimple()` 单独请求指定模型，收集每次用量，处理临时故障、截断和一次格式纠正。只解析正常结束的 JSON 回答，允许外包单个完整代码块。厂商未能返回响应时保留一次用量缺失记录，关停中断交还给任务恢复。 每次请求前核对本轮开始时的关闭次数，`run.ts` 保存写入清单时再核对一次，防止关闭后重开的旧请求写入。
 - `batches.ts` 用 `Memory.textVector()` 算临时笔记向量，在内存里用 `SearchIndex` 算关键词分，复用 `rank()` 分批。每批调用 `Memory.similarNotes()` 查全局和来源对话，保留命中关系，按旧编号去重；这两个范围里有笔记文件读不了时它抛错，`plan.ts` 按读取失败停下这一轮。临时集合不进正式索引。

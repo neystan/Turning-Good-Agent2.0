@@ -81,6 +81,48 @@ describe("协议", () => {
 		});
 	});
 
+	it("submit 的 requestId 以后端自己送消息用的前缀开头时回 bad_request、不存；别的带冒号的编号照常", async () => {
+		const { faux, connect } = await startTestServer();
+		faux.setResponses([fauxAssistantMessage("好的")]);
+		const client = await connect();
+		await client.request({ type: "watch", conversationId: 1 });
+		/** 对话里现在的用户消息条目。 */
+		const userEntries = async () => {
+			const page = await client.request({
+				type: "entries",
+				conversationId: 1,
+				query: { order: "ascending" },
+				limit: 50,
+			});
+			if (!page.ok) throw new Error(page.error.message);
+			return (page.value as { items: { kind: string }[] }).items.filter((entry) => entry.kind === "pi.user");
+		};
+		for (const prefix of ["schedule:", "bg-command:", "relay-answer:", "relay:"]) {
+			const refused = await client.request({
+				type: "submit",
+				conversationId: 1,
+				requestId: `${prefix}my-calendar`,
+				text: "用户自己说的话",
+			});
+			expect(errorOf(refused)).toEqual({
+				code: "bad_request",
+				message: `/requestId：不能以 ${prefix} 开头，这个前缀留给后端自己送的消息`,
+			});
+		}
+		expect(await userEntries()).toHaveLength(0);
+		const accepted = await client.request({
+			type: "submit",
+			conversationId: 1,
+			requestId: "entry:one",
+			text: "用户自己说的话",
+		});
+		expect(accepted).toMatchObject({ ok: true });
+		await client.waitFor(
+			() => (answers(client.views.get(1)).length === 1 && isIdle(client.views.get(1))) || undefined,
+		);
+		expect(await userEntries()).toHaveLength(1);
+	});
+
 	it("对话不存在时回 not_found", async () => {
 		const { connect } = await startTestServer();
 		const client = await connect();

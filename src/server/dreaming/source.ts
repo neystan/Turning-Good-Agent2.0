@@ -3,6 +3,7 @@ import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord";
 import type { ConversationId, Cursor, EntryId, Harness, Storage, Tx } from "@earendil-works/pi-durable";
 import { dateTimeText } from "../../shared/time-parts.ts";
+import { AUTOMATIC_REQUEST_PREFIXES } from "../header-line.ts";
 import { BACKFILL_BATCH, indexedMessage, latestEntries } from "../memory/history.ts";
 import { SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
 
@@ -29,8 +30,6 @@ export type Original = { entryId: number; time: string; role: "user" | "assistan
 /** 只借后端已打开的存储读取提交记录，不能写入或关闭存储。 */
 export type ScanSubmissions = Storage["scanSubmissions"];
 
-const AUTOMATIC = ["schedule:", "bg-command:", "relay-answer:", "relay:"];
-
 /**
  * 只记本段里自动投递的用户条目编号。排队的输入可能很晚才落到条目里，不能用提交编号提前停止。
  * 不按回答编号过滤，自动任务触发的汇报和普通回答一样保留。
@@ -49,7 +48,7 @@ async function automaticEntries(scan: ScanSubmissions, range: Range, context: Co
 				input.entry > range.through
 			)
 				continue;
-			if (AUTOMATIC.some((prefix) => input.requestId?.startsWith(prefix))) ids.add(input.entry);
+			if (AUTOMATIC_REQUEST_PREFIXES.some((prefix) => input.requestId?.startsWith(prefix))) ids.add(input.entry);
 		}
 		cursor = page.next;
 		if (cursor !== undefined) await yieldTurn();

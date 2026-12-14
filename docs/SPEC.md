@@ -117,7 +117,7 @@
 |---|---|
 | `watch` | 找对话，找不到回 `not_found`；这个连接已经在看这个对话（包括同时到达的两个 watch），回 `already_watching`。成功时先回 `result`（值为 `null`），再推送 `watch.value`，之后每批变化推送一条 `watch.ops`。watch 结束时，如果连接还在，推送 `watch.end`。 |
 | `unwatch` | 没在看，回 `not_watching`；否则先让出位置（收到回应后可以马上重新 watch），再停掉 watch，回 `null`。`watch.end` 照常推送。 |
-| `submit` | 找对话，把消息存进对话，回 `{ submissionId }`。这只表示消息已经存下，不表示已经回答。`whenBusy` 省略时用 `steer`。同一对话里 `requestId` 相同的提交只存一次，返回已有的那一个。 |
+| `submit` | 找对话，把消息存进对话，回 `{ submissionId }`。这只表示消息已经存下，不表示已经回答。`whenBusy` 省略时用 `steer`。同一对话里 `requestId` 相同的提交只存一次，返回已有的那一个。`requestId` 以 `schedule:`、`bg-command:`、`relay:`、`relay-answer:` 开头时回 `bad_request`、不存：这些前缀是后端自己往对话送消息用的，整理靠它认出自动消息（3.19）。 |
 | `abort` | 找对话，撤回排队的输入，中止当前的工作，等对话变成空闲才回 `null`；对话本来就空闲时直接成功。 |
 | `entries` | 找对话，分页读取条目，回 `{ items, next }`。`cursor` 不是上一页给出的值时，回 `bad_request`（"/cursor：不是上一页给出的值"）。 |
 | `create` | 按 `modelFrom` 找对话，找不到回 `not_found`；用 `Conversation.agent()` 读出它当前的模型，用这个模型新建一个无归属的对话，回 `{ conversationId }`。不按请求去重，CLI 没收到回应时不重发（6.6）。 |
@@ -1097,7 +1097,7 @@ type ModelRef = { provider: string; modelId: string };
 
 - `id`：非空字符串，同一连接内不重复。CLI 用递增的数字转成字符串。
 - `conversationId`、`from`、`minEntryId`、`maxEntryId`、`modelFrom`：正整数，最大是 JavaScript 的最大安全整数 2^53 − 1（9007199254740991）。更大的数不精确，回 `bad_request`；存储分配的编号不会这么大。`from` 是条目编号，表示从这一条开始看。`modelFrom` 是对话编号，新对话沿用这个对话的模型，CLI 填当前对话。
-- `requestId`：非空字符串，CLI 用 `crypto.randomUUID()` 生成；重发同一条消息时不变。
+- `requestId`：非空字符串，CLI 用 `crypto.randomUUID()` 生成；重发同一条消息时不变。不能以 `schedule:`、`bg-command:`、`relay:`、`relay-answer:` 开头：这些前缀留给后端自己送的消息，用了回 `bad_request`。
 - `text`：非空字符串。
 - `limit`：1 到 200 的整数。`order` 默认 `descending`。`cursor` 原样传回上一页回应里的 `next`。
 - `provider`、`modelId`、`baseUrl`、`apiKey`：非空字符串。`modelIds`：至少一项，每项非空；内置厂商不带，自定义厂商必须带（3.7）。
