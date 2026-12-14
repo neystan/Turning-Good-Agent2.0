@@ -290,11 +290,29 @@ async function listModels({ models: config, harness }: HandlerContext): Promise<
 	return { items, ...(problems && { problems: [...problems] }), ...(dreamModel && { dreamModel }) };
 }
 
+/** 各后端（按 Harness）设置整理模型的队列，见 setModel()。 */
+const dreamQueues = new WeakMap<Harness, Promise<unknown>>();
+
+/**
+ * 换模型。整理模型是所有对话共用的一个开关，它的选择和关闭按请求到达的顺序排队，一个做完再做下一个
+ * （全仓审阅第 8 项）：选择要先重新读 models.json，关闭不用；不排队的话，先到的选择可能在后到的关闭之后才生效，
+ * 把整理重新打开。MCP 的重载也是从读文件到生效一起排队（mcp/services.ts）。对话的模型各管各的，不排队。
+ */
+function setModel(context: HandlerContext, request: SetModelRequest): Promise<null> {
+	if (request.type !== "setDreamModel") return applyModel(context, request);
+	const run = (dreamQueues.get(context.harness) ?? Promise.resolve()).then(() => applyModel(context, request));
+	dreamQueues.set(
+		context.harness,
+		run.catch(() => {}),
+	);
+	return run;
+}
+
 /**
  * 对话模型和整理模型共用重新读取、检查模型的逻辑。整理模型不属于某个对话，不改 pi.agent。
  * 对话正在回答时也照做：pi-durable 在准备每一次请求时才取模型，正在进行的那次请求用旧模型答完，之后的用新模型。
  */
-async function setModel(context: HandlerContext, request: SetModelRequest): Promise<null> {
+async function applyModel(context: HandlerContext, request: SetModelRequest): Promise<null> {
 	if (request.model === null) {
 		await setDreamModel(context.harness, null, context.now);
 		return null;

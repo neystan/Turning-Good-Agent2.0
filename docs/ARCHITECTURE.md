@@ -159,7 +159,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `mcp` 由 `reloadMcp()` 调用后端共用的 `McpServices.reload()`。等待结束后再次检查关停状态，关停期间回 `unavailable`，避免把已清空的连接误报为配置为空。请求只含种类和编号，正常回应只含状态和诊断。
   - `watch()` 负责推送的顺序。
   - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
-  - `listModels()` 重新读取配置并附上 `DreamingDoc` 里的整理模型。`setModel()` 为两种选择请求重新读取配置、核对模型，聊天模型由 `Conversation.configure({ model })` 修改，整理模型交给 `dreaming/task.ts` 保存。 关闭时直接传 `null`，无需加载厂商配置。
+  - `listModels()` 重新读取配置并附上 `DreamingDoc` 里的整理模型。`setModel()` 把整理模型的请求（选择和关闭）按到达的顺序排队（每个 Harness 一个队），再交给 `applyModel()`；对话模型的请求不排队。`applyModel()` 为两种选择请求重新读取配置、核对模型，聊天模型由 `Conversation.configure({ model })` 修改，整理模型交给 `dreaming/task.ts` 保存。 关闭时直接传 `null`，无需加载厂商配置。
   - `resolveProvider()`、`addProvider()` 用 `providerForUrl()` 认地址；`addProvider()` 检查 `modelIds` 以后交给模型配置的 `add()`。
   - `attachedNotes()` 先确认对话存在，再从 `Memory.attachedNotes()` 取附上记录。
 - `conversations.ts`：`listConversations()` 列出对话，在一次只读的 `harness.commit()` 里完成。

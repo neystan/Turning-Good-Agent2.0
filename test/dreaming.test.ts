@@ -141,6 +141,27 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect(await schedules(server)).toHaveLength(2);
 	});
 
+	it("选择和关闭按到达的顺序生效：不等回应连着发，后发的关闭不会被先发的选择盖掉，反过来也一样", async () => {
+		const clock = new FakeClock(atThree(12) - 60_000);
+		const { server } = await start(await tempDataDir(), {}, undefined, clock.options);
+		const client = await connect(server.port, server.token);
+		const off = { type: "setDreamModel", model: null } as const;
+		/** 现在保存着的整理模型。 */
+		const saved = async () => (await server.harness.snapshot(DreamingDoc, ctx))?.model;
+		expect(await client.request(select)).toMatchObject({ ok: true });
+		for (let round = 0; round < 3; round++) {
+			for (const reply of await Promise.all([client.request(select), client.request(off)])) {
+				expect(reply).toMatchObject({ ok: true, value: null });
+			}
+			expect(await saved()).toBeUndefined();
+			for (const reply of await Promise.all([client.request(off), client.request(select)])) {
+				expect(reply).toMatchObject({ ok: true, value: null });
+			}
+			expect(await saved()).toEqual(dream);
+		}
+		expect(await schedules(server)).toHaveLength(1);
+	});
+
 	it("首次并发选择只建一个任务，保存各主对话末尾，跳过子对话。换模型不移动起点", async () => {
 		const clock = new FakeClock(atThree(12) - 60_000);
 		const { server, faux } = await start(await tempDataDir(), {}, undefined, clock.options);

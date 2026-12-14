@@ -123,7 +123,7 @@
 | `create` | 按 `modelFrom` 找对话，找不到回 `not_found`；用 `Conversation.agent()` 读出它当前的模型，用这个模型新建一个无归属的对话，回 `{ conversationId }`。不按请求去重，CLI 没收到回应时不重发（6.6）。 |
 | `list` | 在一次只读的 `Harness.commit()` 里读出所有对话的摘要，排好序，回 `{ items }`。不写任何东西。有归属的对话（子 agent 的子对话，3.17）不列。 |
 | `models` | 先重新读取 models.json（4.2），再按厂商在文件里的顺序，列出每个厂商的对话模型，回 `{ items, problems?, dreamModel? }`。内置厂商按 pi-ai 内置目录的顺序，自定义厂商按文件里 `models` 的顺序。重新读取失败时带上 `problems`，这时列的是上次读成功的配置里的模型。已选整理模型时带上 `dreamModel`，即使它已不在列表里。 |
-| `setDreamModel` | 重新读取并检查模型，找不到模型时的处理同 `setModel`。保存所有对话共用的整理模型，首次选择时启动后台调度（3.19），回 `null`。不带对话编号。`model` 为 `null` 时关闭整理，不重新读取配置。 |
+| `setDreamModel` | 重新读取并检查模型，找不到模型时的处理同 `setModel`。保存所有对话共用的整理模型，首次选择时启动后台调度（3.19），回 `null`。不带对话编号。`model` 为 `null` 时关闭整理，不重新读取配置。几个 `setDreamModel` 请求按后端收到的顺序一个做完再做下一个，最后收到的那个算数：后发的关闭不会被先发、还在读配置的选择盖掉。 |
 | `setModel` | 找对话，找不到回 `not_found`；再重新读取 models.json。当前配置里没有这个模型时回 `not_found`，说明"没有模型 厂商/模型"，刚才重新读取失败时后面加上"（models.json 有问题，用 /model 看看）"。否则用 `Conversation.configure({ model })` 改这个对话的模型，回 `null`。 |
 | `resolveProvider` | 按接口地址认厂商（4.3），回 `{ provider, builtin }`；认不出时回 `bad_request`。不读也不写文件。 |
 | `addProvider` | 按接口地址认厂商，认不出时回 `bad_request`；内置厂商带了 `modelIds`、或者自定义厂商没带时，也回 `bad_request`。然后把厂商写进 models.json（4.3），回 `{ provider, created }`。文件本来就有问题时回 `invalid_config`，不写入。 |
