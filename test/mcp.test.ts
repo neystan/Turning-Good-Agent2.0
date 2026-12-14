@@ -243,6 +243,29 @@ describe("HTTP MCP 配置和发现", () => {
 		expect(JSON.stringify([logs, await entries(server.root)])).not.toContain(SECRET);
 	});
 
+	it("清单里有一项不合协议（inputSchema 是 null）：整份清单作废，这个服务不开放任何工具；别的服务照常", async () => {
+		// 和上一条对照：那里的 broken 合协议、只是参数表不合规，只跳过它一个。
+		const invalid = { name: "broken", inputSchema: null };
+		const page = await fakeMcp(() => ({ result: { tools: [invalid, subscribe, forecast] } }));
+		const good = await fakeMcp(() => ({ result: { tools: [forecast] } }));
+		const { server, connect, logs } = await startTestServer({
+			prepare: config({
+				// 不合协议的那一项没开放也一样：pi-mcp 在返回清单之前就拒绝了整页。
+				catalog: { type: "http", url: page.url, enabledTools: ["forecast"] },
+				weather: { type: "http", url: good.url },
+			}),
+		});
+		const client = await connect();
+		expect((await offered(server.root, 1)).map((tool) => tool.name)).toEqual(["mcp__weather__forecast"]);
+		const reloaded = await reload(client);
+		expect(reloaded.items).toMatchObject([
+			{ name: "catalog", connected: false, tools: 0, problems: [expect.stringMatching(/^MCP 协议错误（-?\d+）$/)] },
+			{ name: "weather", connected: true, tools: 1, problems: [] },
+		]);
+		expect(logs.join("\n")).not.toContain("已跳过该工具");
+		expect(page.calls()).toHaveLength(0);
+	});
+
 	it("慢服务、错误回应和禁止的跳转不影响健康服务及聊天，关闭时终止未完成的发现", async () => {
 		const redirectTarget = await fakeMcp(() => ({ result: { tools: [] } }));
 		const redirect = await fakeMcp(() => ({ status: 307, redirect: redirectTarget.url }));
