@@ -143,8 +143,8 @@ function summary(content: string): string {
 type CreateArgs = { readonly cron?: string; readonly content?: string; readonly recurring?: boolean };
 
 /**
- * 建一个定时任务（6.3）：依次检查内容、cron（算出下一次和之后两次）、上限，写入前检查是否已中止，再建一个属于这个对话的后台任务
- * （background：对话的 Esc、空闲等待和级联中止都碰不到它；在工具里建，不带 abandonOnRestart）。
+ * 建一个定时任务（6.3）：依次检查内容、cron（算出下一次和之后两次），取来源条目，再在一次提交里检查上限、检查是否已中止、
+ * 建一个属于这个对话的后台任务（background：对话的 Esc、空闲等待和级联中止都碰不到它；在工具里建，不带 abandonOnRestart）。
  * 结果写出算出来的时间，带年份和星期；下一次离现在超过 FAR_DAYS 天时多提醒一句。
  */
 async function create(args: CreateArgs, api: ToolExecutionApi, context: Context, task: ScheduleTask, timeZone: string) {
@@ -153,12 +153,7 @@ async function create(args: CreateArgs, api: ToolExecutionApi, context: Context,
 	const now = api.now();
 	const { pattern, runs } = checkCron(args.cron, timeZone, now, 3);
 	const recurring = args.recurring ?? true;
-	const live = await api.commit((tx) => liveSchedules(tx), context);
-	if (live.length >= SCHEDULE_LIMIT) {
-		throw new Error(`定时任务最多 ${SCHEDULE_LIMIT} 个，现在已经有 ${live.length} 个；先用 list 看看，取消不用的`);
-	}
 	const entryId = await latestUserEntry(api, context);
-	if (context.abortSignal?.aborted) throw new Error("已中止");
 	const [first, ...later] = runs as [number, ...number[]];
 	const input: ScheduleInput = {
 		conversationId: api.conversationId,
@@ -169,7 +164,15 @@ async function create(args: CreateArgs, api: ToolExecutionApi, context: Context,
 		createdAt: now,
 		...(entryId === undefined ? {} : { entryId }),
 	};
-	const taskId = await api.createTask(task, input, { ownership: { kind: "conversation" }, background: true }, context);
+	// 数数量和建任务在同一次提交里（全仓审阅第 9 项）：分开提交的话，两个对话同时建，都能看见最后一个名额。后台命令也这样。
+	const taskId = await api.commit(async (tx) => {
+		const live = await liveSchedules(tx);
+		if (live.length >= SCHEDULE_LIMIT) {
+			throw new Error(`定时任务最多 ${SCHEDULE_LIMIT} 个，现在已经有 ${live.length} 个；先用 list 看看，取消不用的`);
+		}
+		if (context.abortSignal?.aborted) throw new Error("已中止");
+		return tx.createTask(task, input, { ownership: { kind: "conversation" }, background: true });
+	}, context);
 	const id = scheduleLabel(taskId);
 	const at = (time: number) => dateTimeText(time, timeZone);
 	const then = later.length === 0 ? "" : `，之后 ${later.map(at).join("、")}`;

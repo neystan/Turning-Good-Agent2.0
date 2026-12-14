@@ -6,6 +6,7 @@ import type { Conversation, TaskId } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import { minuteText } from "../src/server/memory/notes.ts";
 import { CRON_USAGE, checkCron, nextRun } from "../src/server/schedule/cron.ts";
+import { liveSchedules } from "../src/server/schedule/tool.ts";
 import type { Server } from "../src/server/serve.ts";
 import { dateTimeText } from "../src/shared/time-parts.ts";
 import { FakeClock } from "./fixtures/fake-clock.ts";
@@ -275,6 +276,44 @@ describe("建：schedule create", () => {
 		faux.setResponses([calls(["schedule", { action: "cancel", id: first }], make(52)), fauxAssistantMessage("好")]);
 		await ask(conversation, "取消一个再建");
 		expect((await results(conversation)).slice(-2).map((result) => result.isError)).toEqual([false, false]);
+	}, 30_000);
+
+	it("两个对话同时争最后一个名额：恰好一个建成、一个出错，一共 50 个；取消一个以后又能建", async () => {
+		const dataDir = await tempDataDir();
+		const clock = new FakeClock(T0);
+		const { server, faux } = await startAt(dataDir, clock);
+		const conversation = await newConversation(server);
+		const other = await newConversation(server);
+		const make = (index: number): Parameters<typeof calls>[number] => [
+			"schedule",
+			{ action: "create", cron: "0 9 * * *", content: `第 ${index} 个。` },
+		];
+		faux.setResponses([
+			calls(...Array.from({ length: 49 }, (_, index) => make(index + 1))),
+			fauxAssistantMessage("好"),
+		]);
+		await ask(other, "建 49 个");
+
+		// 两个对话的假模型都等到对方也到了，再一起给出创建调用。
+		let arrived = 0;
+		const gate = Promise.withResolvers<void>();
+		const together = (index: number) => async () => {
+			if (++arrived === 2) gate.resolve();
+			await gate.promise;
+			return calls(make(index));
+		};
+		faux.setResponses([together(50), together(51), fauxAssistantMessage("好"), fauxAssistantMessage("好")]);
+		await Promise.all([ask(conversation, "建一个"), ask(other, "再建一个")]);
+		const last = [(await results(conversation)).at(-1), (await results(other)).at(-1)];
+		expect(last.map((result) => result?.isError).sort()).toEqual([false, true]);
+		expect(last.find((result) => result?.isError)?.text).toContain("定时任务最多 50 个，现在已经有 50 个");
+		expect(await server.harness.commit((tx) => liveSchedules(tx), ctx)).toHaveLength(50);
+
+		const first = (await results(other))[0]?.details?.id as string;
+		faux.setResponses([calls(["schedule", { action: "cancel", id: first }], make(52)), fauxAssistantMessage("好")]);
+		await ask(conversation, "取消一个再建");
+		expect((await results(conversation)).slice(-2).map((result) => result.isError)).toEqual([false, false]);
+		expect(await server.harness.commit((tx) => liveSchedules(tx), ctx)).toHaveLength(50);
 	}, 30_000);
 });
 
