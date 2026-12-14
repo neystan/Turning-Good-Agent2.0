@@ -23,6 +23,7 @@ B-11（MCP）已于 2026-12-13 [完成云端隔离验收](./phases/done/phase-b-
 
 已完成：
 
+- 记忆系统第二轮综合评测（2026-12-14）已完成，首评分和证据已封存。日常记忆组均值 97.50%，加夜间整理组 98.00%，三次配对未显示稳定收益。保持当前实现，暂不开第三轮。见[评测摘要](./reviews/2026-12-14-memory-eval-r2.md)和[完整报告（本地，仓库外）](../../tga-memory-eval-b10-r2/REPORT.md)。
 - 阶段 A 的六个小阶段 A-1（最小闭环）、A-2（多对话）、A-3（模型管理）、A-4（本地工具）、A-5（网页工具）和 A-6（TGA.md）（A-1、A-2 在 2026-12-06，A-3、A-4 在 2026-12-07，A-5、A-6 在 2026-12-08），收尾修复和最后的改错检查也已做完；B-1（2026-12-09），收尾的改错检查、整体审查和审查后的两处修复也已做完（另外两条开发者决定不处理，见审查报告）；B-2（2026-12-09），收尾的改错检查和整体审查已做完；审查发现的 2 条 M 级问题（都在备份上）和 4 条 L 级问题都已修；B-4（2026-12-10），收尾的改错检查和整体审查已做完，审查发现的 1 条 L 级问题开发者决定不处理（见审查报告）；B-5（2026-12-10），收尾的改错检查和整体审查已做完，审查发现的 1 条 M 级和 1 条 L 级问题已修，另 1 条 L 级暂不处理（见审查报告）；B-5b（2026-12-11），收尾的改错检查已做完；B-6（2026-12-11），收尾的改错检查和整体审查已做完，审查发现的 3 条 L 级问题开发者决定不处理（见审查报告）；B-7（2026-12-11），开发者让我自主做完，收尾的改错检查和整体审查已做完，审查发现的 6 条 L 级问题两条改了代码、一条补了文档、三条不处理（见审查报告），实施时我定的取舍开发者看过，都同意；B-8（2026-12-12），收尾的改错检查和整体审查已做完，审查发现的 2 条 L 级问题开发者决定不处理（见审查报告）；B-9（2026-12-12），收尾的改错检查和整体审查已做完，审查发现的 1 条 M 级问题已修，1 条 L 级问题开发者决定不处理（见审查报告）。 B-10（2026-12-12）的改错检查、整体审查和云端隔离实测已完成，审查发现的 2 条 M 级问题均已修复。
 - 当前行为见 [SPEC.md](./SPEC.md)，代码怎么组织见 [ARCHITECTURE.md](./ARCHITECTURE.md)，服务器上怎么装、怎么操作见 [deploy/README.md](../deploy/README.md)。
 - 阶段文档已归档到 [phases/done/phase-a-1.md](./phases/done/phase-a-1.md)、[phases/done/phase-a-2.md](./phases/done/phase-a-2.md)、[phases/done/phase-a-3.md](./phases/done/phase-a-3.md)、[phases/done/phase-a-4.md](./phases/done/phase-a-4.md)、[phases/done/phase-a-5.md](./phases/done/phase-a-5.md)、[phases/done/phase-a-6.md](./phases/done/phase-a-6.md) 、[phases/done/phase-b-1.md](./phases/done/phase-b-1.md)、[phases/done/phase-b-2.md](./phases/done/phase-b-2.md)、[phases/done/phase-b-4.md](./phases/done/phase-b-4.md)、[phases/done/phase-b-5.md](./phases/done/phase-b-5.md)、[phases/done/phase-b-5b.md](./phases/done/phase-b-5b.md) 、[phases/done/phase-b-6.md](./phases/done/phase-b-6.md) 、[phases/done/phase-b-7.md](./phases/done/phase-b-7.md)、[phases/done/phase-b-8.md](./phases/done/phase-b-8.md)、[phases/done/phase-b-9.md](./phases/done/phase-b-9.md)、[phases/done/phase-b-10.md](./phases/done/phase-b-10.md) 和 [phases/done/phase-b-11.md](./phases/done/phase-b-11.md)。
@@ -59,13 +60,6 @@ B-11（MCP）已于 2026-12-13 [完成云端隔离验收](./phases/done/phase-b-
 ## 待办
 
 **后续工作**　下文未标明阶段的“全仓审阅第 N 项”仍指[阶段 A 全仓审阅](./reviews/2026-12-08-phase-a.md)。
-
-1. **记忆系统第二轮综合评测**。首轮未证明 Dreaming 能提高答题表现。已调整日常搜索和两阶段整理提示词，待复测主动搜索、重复摘要和助手复述带来的错误。
-   - 统计漏记、误记、重复、改期、归属、用户偏好、检索、用量和耗时。
-   - 复查 [B-10 实测](./phases/done/phase-b-10.md)中日期和订单合写、封面范围变更、偏好升级以及重复新增的情况。
-   - 评测要复查 [B-5 没有主动记、提醒后把通用建议混进笔记](./phases/done/phase-b-5.md#L372)，以及 [B-9 实测中有一次说记下了却没调用工具](./phases/done/phase-b-9.md#L288)。区分当场写入和事后补记，B-10 不改日常 `note` 的说明。
-
-其他：
 
 - B-11 之后再考虑凭据代理和需要密钥的 skill 脚本。容器内的程序用占位符发请求，由容器外的代理给指定服务的请求加上真实密钥。
 - 浏览器登录（保存登录状态、让开发者看到和接管浏览器）和对外操作的确认：B-4 不做（DECISIONS 2026-12-10），有了具体需要再开小阶段。原 B-3 顺带的几项到时一起做：全仓审阅第 13 项的其余部分（状态栏区分一直留着的提示和一次性的提示）、第 14 项（去控制序列去得太多，能藏住一段命令）、第 17 项（截断后的网页全文经 read 进入上下文时没有外部内容提示，浏览器读进来的页面也一样），以及 [A-4 整体审查](./reviews/2026-12-07-a-4.md)记下的双向文字控制符（CLI 显示时没有去掉，显示的内容可能和实际执行的不同）。
