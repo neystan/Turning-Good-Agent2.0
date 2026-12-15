@@ -213,7 +213,11 @@ describe("记忆整理只读新增原话", () => {
 		const { sent, respond } = capture();
 		faux.setResponses([respond]);
 		const result = await extract();
+		// worker 每答完一轮都往 Router（#1）写回报：Router 也有新增的条目，整理照样读它（C-2 才改成只读 worker），
+		// 只是那几条记号没有要提取的原话，不发给模型。
+		const { root } = server;
 		expect(result.completed).toEqual([
+			{ conversationId: root.id, after: 0, through: (await entries(root)).at(-1)?.id },
 			{ conversationId: other.id, after: 0, through: (await entries(other)).at(-1)?.id },
 		]);
 		expect(result.candidates).toEqual([]);

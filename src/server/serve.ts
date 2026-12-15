@@ -18,6 +18,7 @@ import { Memory, type VectorizerLoader } from "./memory/memory.ts";
 import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
 import { routerExtension } from "./router/extension.ts";
+import { reportExtension } from "./router/report.ts";
 import { ensureDaily } from "./router/worker.ts";
 import { writeBuiltinSkills } from "./skills/builtin.ts";
 import { Skills } from "./skills/catalog.ts";
@@ -125,6 +126,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 			},
 			(abortTask) => [
 				tgaExtension(dataDir, { exa, fetch: options.web?.fetch, log }, notes, skills, abortTask),
+				reportExtension(() => backend.scanSubmissions),
 				dreamingExtension(() => ({
 					harness: backend.harness,
 					scan: backend.scanSubmissions,

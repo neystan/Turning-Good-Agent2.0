@@ -5,7 +5,7 @@ import { appendFile, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { UserMessage } from "@earendil-works/pi-ai";
 import { writeAtomically } from "../../shared/atomic-write.ts";
-import { withoutHeaderLine } from "../header-line.ts";
+import { withoutDispatchTail, withoutHeaderLine } from "../header-line.ts";
 import { errorCode, readRawText } from "../text-file.ts";
 
 /** 每条用户消息最多附上这么多条笔记。 */
@@ -45,7 +45,8 @@ export function withAttached(message: UserMessage, notes: readonly AttachedNote[
 
 /**
  * 用户消息里用来找相关笔记的文字：图片不算；定时任务、后台命令、子 agent 送来的消息去掉开头那行，子 agent 的再去掉下面的提示行
- * （withoutHeaderLine()，B-6 的 6.6、B-7 的 6.3），算向量和按关键词找都用去掉以后的文字。
+ * （withoutHeaderLine()，B-6 的 6.6、B-7 的 6.3）；Router 派活的消息去掉末尾的备注和提示，只用开发者的原话
+ * （withoutDispatchTail()，C-1 的 6.9）。算向量和按关键词找都用去掉以后的文字。
  */
 export function userText(message: UserMessage): string {
 	const { content } = message;
@@ -53,7 +54,7 @@ export function userText(message: UserMessage): string {
 		typeof content === "string"
 			? content
 			: content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
-	return withoutHeaderLine(text);
+	return withoutDispatchTail(withoutHeaderLine(text));
 }
 
 /** 一行记录是不是格式正确的 AttachRecord（文件被手工改坏、或者写到一半时会有认不出的行）。 */

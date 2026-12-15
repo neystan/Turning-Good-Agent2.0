@@ -112,7 +112,7 @@ export function localSkillsRoot(platform: NodeJS.Platform, dataDir: string): str
 /**
  * 本机模式下系统提示片段 environment 的内容：系统、工作文件夹（子 agent 另写上一级是主 agent 的工作文件夹）、
  * 一条软约束（不要读取数据目录里工作文件夹和 skill 文件夹以外的文件，子 agent 以主 agent 的工作文件夹为界）、
- * Windows 上读写工具的路径写法、时间标记的含义。Windows 上路径写成正斜杠，和"路径"那一句要求的写法一致；
+ * Windows 上读写工具的路径写法、时间标记的含义、长结果写成文件（C-1）。Windows 上路径写成正斜杠，和"路径"那一句要求的写法一致；
  * 其他系统不写 Git Bash 和"路径"那一句，路径照原样写。
  * B-7 起不再写"改动或删除这个文件夹以外的文件之前，先问用户"（DECISIONS 2026-12-11）；B-9 起放过 skill 文件夹（规格 3.18）。
  */
@@ -142,13 +142,14 @@ export function environmentText(options: {
 				]
 			: []),
 		timeLine(options.timeZone),
+		RESULTS_LINE,
 	].join("\n");
 }
 
 /**
  * 容器模式下片段 environment 的内容：这台容器是 agent 自己的电脑、可以装软件，重建时保留什么；工作文件夹（子 agent 另写
  * 上一级是主 agent 的工作文件夹）；浏览器（镜像里装的 agent-browser：会话已经分好、什么时候用、先读手册、用完关掉、不登录）；
- * 时间标记的含义。容器里看不到后端的数据目录，不用写"不要读取"。本机模式没装浏览器，片段里不提。
+ * 时间标记的含义；长结果写成文件（C-1）。容器里看不到后端的数据目录，不用写"不要读取"。本机模式没装浏览器，片段里不提。
  * 写明会话已经分好，是因为 agent-browser 的手册让模型自己生成会话名、每条命令都加 --session（它假定 agent 框架留不住环境变量），
  * 不写的话模型会照做，用不上执行环境给的 AGENT_BROWSER_SESSION。
  * B-7 起不再写"/workspace 下的其他文件夹是别的对话的工作文件夹，改动或删除它们之前，先问用户"（DECISIONS 2026-12-11）。
@@ -165,8 +166,15 @@ export function sandboxEnvironmentText(options: {
 		`工作文件夹：${options.workspace}。bash 在这里执行，读写文件时的相对路径也从这里算起。${parent}`,
 		"浏览器：这台电脑装了 agent-browser，经 bash 使用。每个对话有自己的浏览器，每条命令都已经带着这个对话的会话名（环境变量 AGENT_BROWSER_SESSION），不用自己生成会话名，也不用加 --session。web_fetch 读不到的网页（比如要运行脚本才显示内容的），或者要在网页上点击、填写时，才用它。第一次用之前先运行 agent-browser skills get core 读使用手册；用完运行 agent-browser close，这台电脑的内存有限。现在不支持登录网站：遇到要登录的，告诉用户，不要在对话里向用户要密码。",
 		timeLine(options.timeZone),
+		RESULTS_LINE,
 	].join("\n");
 }
+
+/**
+ * 片段 environment 的最后一句，两种模式一样（阶段文档 C-1 的 6.9）：worker 的回答会原样出现在 Router 的对话里，
+ * 长的东西放进文件，回答里给要点和路径。
+ */
+const RESULTS_LINE = "长的结果（报告、表格、整理好的资料）写进工作文件夹里的文件，回答里给要点和路径。";
 
 /** 片段 environment 里讲时间标记的那一句，两种模式一样。容器的时区和后端一致，date 和标记对得上。 */
 function timeLine(timeZone: string): string {

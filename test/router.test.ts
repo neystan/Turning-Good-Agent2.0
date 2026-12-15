@@ -1,6 +1,7 @@
-// Router（阶段文档 C-1 第 2 步）经过后端的测试：Router 的系统提示和工具、《日常》、工具 worker 的四个动作和出错说明、
-// 派活的消息、派活任务（对方正忙时插话、重启后不重复放）、卡片、发给 #1 的话一律排队。Router 和 worker 共用一个假模型：按系统提示里有没有片段 router 认出是谁，
-// 按消息里的指令回答；别的都是真的 Harness、tga.db 和本机模式的执行环境。
+// Router（阶段文档 C-1 第 2、3 步）经过后端的测试：Router 的系统提示和工具、《日常》、工具 worker 的四个动作和出错说明、
+// 派活的消息、派活任务（对方正忙时插话、重启后不重复放）、回报（各种起因、没答成、写入不叫醒 Router）、卡片、
+// 发给 #1 的话一律排队。Router 和 worker 共用一个假模型：按系统提示里有没有片段 router 认出是谁，按消息里的指令回答；
+// 别的都是真的 Harness、tga.db 和本机模式的执行环境。
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -12,12 +13,31 @@ import {
 } from "@earendil-works/pi-ai";
 import { type Conversation, type ConversationId, InboxDoc, LiveDoc, type UserInput } from "@earendil-works/pi-durable";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+	AUTOMATIC_REQUEST_PREFIXES,
+	BACKGROUND_HEADER,
+	HEADER_END,
+	NOTES_HEAD,
+	SCHEDULE_HEADER,
+	SUBAGENT_HEADER,
+	SUBAGENT_NOTICE,
+	withoutDispatchTail,
+} from "../src/server/header-line.ts";
+import { userText } from "../src/server/memory/recall.ts";
 import { answerLines, CARD_HEAD, cardText, statusLine, type WorkerStatus } from "../src/server/router/cards.ts";
-import { DISPATCH_KIND, NOTES_HEAD } from "../src/server/router/dispatch.ts";
+import { DISPATCH_KIND } from "../src/server/router/dispatch.ts";
 import { ROUTER_PROMPT } from "../src/server/router/prompt.ts";
-import { DAILY_TITLE, RouterDoc, WorkerDoc } from "../src/server/router/worker.ts";
+import {
+	causeOf,
+	clippedAnswer,
+	REPORT_KIND,
+	type ReportInput,
+	reportTask,
+	TEXT_LIMIT,
+} from "../src/server/router/report.ts";
+import { DAILY_TITLE, ROUTER_ID, RouterDoc, WorkerDoc } from "../src/server/router/worker.ts";
 import { type Server, startServer } from "../src/server/serve.ts";
-import { anchorTask } from "../src/server/subagent/child.ts";
+import { anchorTask, SubagentDoc } from "../src/server/subagent/child.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
 import { calls, entries, results, tempDataDir, userEntryIds } from "./fixtures/memory-server.ts";
 import { connect } from "./fixtures/test-client.ts";
@@ -63,8 +83,8 @@ function toolsOf(messages: readonly Message[]): string[] {
 
 /**
  * 测试里的假模型：记下每次请求，按最后一条非系统消息里的指令回答。Router 的指令：行首的路由:<JSON>（调用 worker，JSON 是参数，
- * 数组是同一次调几个）、卡住路由:<名字>（挂住）；worker 的指令：卡住:<名字>（挂住）、模型出错。工具结果原样复述，
- * 别的回答第一行。卡片和开头的时间标记不算在指令里。
+ * 数组是同一次调几个）、卡住路由:<名字>（挂住，放行以后再看别的指令）、路由出错；worker 的指令：卡住:<名字>（挂住）、
+ * 模型出错。工具结果原样复述，别的回答第一行。卡片和开头的时间标记不算在指令里。
  */
 class Script {
 	readonly requests: Request[] = [];
@@ -94,19 +114,18 @@ class Script {
 		return gate;
 	}
 
-	/** 挂住一次回答，直到放行或者请求被中止。 */
-	#hold(name: string, options: SimpleStreamOptions | undefined): Promise<AssistantMessage> {
+	/** 挂住一次回答，直到放行（released）或者请求被中止（aborted）。 */
+	#hold(name: string, options: SimpleStreamOptions | undefined): Promise<"released" | "aborted"> {
 		return new Promise((resolve) => {
 			const signal = options?.signal;
-			const done = (text: string) => resolve(fauxAssistantMessage(text));
-			void this.#gate(name).promise.then(() => done(`放行了 ${name}`));
-			if (signal?.aborted) done("被停下了");
-			else signal?.addEventListener("abort", () => done("被停下了"), { once: true });
+			void this.#gate(name).promise.then(() => resolve("released"));
+			if (signal?.aborted) resolve("aborted");
+			else signal?.addEventListener("abort", () => resolve("aborted"), { once: true });
 		});
 	}
 
 	/** 按最后一条非系统消息回答（Router 和 worker 都走这里）。 */
-	answer(context: { messages: readonly Message[] }, options?: SimpleStreamOptions) {
+	async answer(context: { messages: readonly Message[] }, options?: SimpleStreamOptions): Promise<AssistantMessage> {
 		const { messages } = context;
 		const sections = sectionsOf(messages);
 		const who = "router" in sections ? "router" : "worker";
@@ -120,10 +139,17 @@ class Script {
 			tools: toolsOf(messages),
 			lastUser: lastUser === undefined ? "" : messageText(lastUser),
 		});
-		if (last?.role === "toolResult")
-			return fauxAssistantMessage(`${who === "router" ? "Router" : "worker"}：${text}`);
+		// 上一次回答以后有工具结果，就复述最后一个：Router 调工具的这一步里 worker 答完时，回报的记号排在工具结果后面。
+		const results = messages.slice(messages.findLastIndex((message) => message.role === "assistant") + 1);
+		const result = results.findLast((message) => message.role === "toolResult");
+		if (result !== undefined)
+			return fauxAssistantMessage(`${who === "router" ? "Router" : "worker"}：${messageText(result)}`);
 		// 带图片的消息，时间标记是单独的一段文字，拼起来后面没有空格。
 		const body = (text.split(CARD_HEAD)[0] ?? "").replace(/^\[[^\]]*\] ?/u, "");
+		const hold = (who === "router" ? /卡住路由:(\w+)/u : /卡住:(\w+)/u).exec(body);
+		if (hold !== null && (await this.#hold(hold[1]!, options)) === "aborted") return fauxAssistantMessage("被停下了");
+		const error = who === "router" ? "路由出错" : "模型出错";
+		if (body.includes(error)) return fauxAssistantMessage([], { stopReason: "error", errorMessage: "假模型出错" });
 		if (who === "router") {
 			const call = /^路由:(.+)$/mu.exec(body);
 			if (call !== null) {
@@ -133,15 +159,9 @@ class Script {
 					...(Array.isArray(args) ? args : [args]).map((item): [string, typeof item] => ["worker", item]),
 				);
 			}
-			const hold = /卡住路由:(\w+)/u.exec(body);
-			if (hold !== null) return this.#hold(hold[1]!, options);
-			return fauxAssistantMessage(`Router 答：${body.split("\n")[0]}`);
 		}
-		const hold = /卡住:(\w+)/u.exec(body);
-		if (hold !== null) return this.#hold(hold[1]!, options);
-		if (body.includes("模型出错"))
-			return fauxAssistantMessage([], { stopReason: "error", errorMessage: "假模型出错" });
-		return fauxAssistantMessage(`worker 答：${body.split("\n")[0]}`);
+		if (hold !== null) return fauxAssistantMessage(`放行了 ${hold[1]}`);
+		return fauxAssistantMessage(`${who === "router" ? "Router" : "worker"} 答：${body.split("\n")[0]}`);
 	}
 }
 
@@ -174,15 +194,51 @@ function dispatches(server: Server) {
 	return server.harness.commit(async (tx) => (await tx.scanTasks({ kind: DISPATCH_KIND }, 100)).items, ctx);
 }
 
-/** 等所有派活任务都结束：放进去的消息 worker 都答完了（或者没答成）。 */
+/**
+ * 等所有派活任务都结束、所有 worker 都闲下来：放进去的消息都答完了（或者没答成），回报也写完了。回执在回答时就结算，
+ * 回报任务做完之前 worker 还算忙，所以还要等 worker 的 pi.live 里没有 run。
+ */
 function settled(server: Server): Promise<void> {
 	return vi.waitFor(
 		async () => {
 			const tasks = await dispatches(server);
 			expect(tasks.every((task) => task.state.status === "terminal")).toBe(true);
+			const busy = await server.harness.commit(async (tx) => {
+				const found: number[] = [];
+				for (const record of (await tx.scanConversations({}, 200)).items) {
+					if (record.id === ROUTER_ID || record.owner !== undefined) continue;
+					if ((await tx.doc(LiveDoc, record.id)).run !== undefined) found.push(record.id);
+				}
+				return found;
+			}, ctx);
+			expect(busy).toEqual([]);
 		},
 		{ timeout: 10_000, interval: 20 },
 	);
+}
+
+/** Router 对话里回报写下的条目（tga.worker-input、-answer、-failed），按先后：种类、data 和给模型看的那一行。 */
+async function markers(router: Conversation) {
+	return (await entries(router)).flatMap((entry) =>
+		entry.kind.startsWith("tga.worker-")
+			? [{ kind: entry.kind, data: entry.data, model: messageText(entry.model![0]!) }]
+			: [],
+	);
+}
+
+/** 一个对话里最后一条回答的条目编号。 */
+async function lastAnswer(conversation: Conversation): Promise<number> {
+	return (await entries(conversation)).findLast((entry) => entry.kind === "pi.assistant")!.id;
+}
+
+/** 一个对话里条目的种类，按先后，不算系统提示（pi.system）。 */
+async function kindsOf(conversation: Conversation): Promise<string[]> {
+	return (await entries(conversation)).map((entry) => entry.kind).filter((kind) => kind !== "pi.system");
+}
+
+/** 所有回报任务（连结束了的），按编号。 */
+function reportTasks(server: Server) {
+	return server.harness.commit(async (tx) => (await tx.scanTasks({ kind: REPORT_KIND }, 100)).items, ctx);
 }
 
 /** 一个对话里用户消息的内容，按顺序。 */
@@ -443,6 +499,8 @@ describe("工具 worker", () => {
 		expect((await dispatches(server)).map((task) => task.state)).toMatchObject([
 			{ status: "terminal", outcome: { status: "completed" } },
 		]);
+		// 被停下的一轮：没有回答了，派活任务也不写没答成（6.5）。
+		expect(await markers(router)).toEqual([]);
 		script.release("w1");
 	});
 
@@ -516,6 +574,295 @@ describe("派活任务", () => {
 	});
 });
 
+describe("回报", () => {
+	it("Router 派的一轮：worker 答完，Router 里多一条回答了，data 带回答的文字；Router 不被叫醒", async () => {
+		const { server, script, router, daily } = await setup();
+		await say(router, `路由:{"action":"send","id":${daily.id}}\n查一下天气`);
+		await settled(server);
+		expect(await markers(router)).toEqual([
+			{
+				kind: "tga.worker-answer",
+				data: {
+					worker: daily.id,
+					title: DAILY_TITLE,
+					answer: await lastAnswer(daily),
+					cause: "router",
+					text: `worker 答：路由:{"action":"send","id":${daily.id}}`,
+				},
+				model: `［worker #${daily.id}《日常》回答了］`,
+			},
+		]);
+		// 写入不叫醒 Router：它只回应过开发者的那一句（调工具、再说一句），之后没有再请求模型。
+		expect(script.requests.filter((request) => request.who === "router")).toHaveLength(2);
+		expect((await server.harness.snapshot(LiveDoc, router.id, ctx))?.run).toBeUndefined();
+	});
+
+	it("开发者直接在 worker 里说的：先写原话（时间是原话的）和发给了谁，再写回答了", async () => {
+		const { script, router, daily } = await setup();
+		const submission = await daily.submit({ type: "input", content: "明天几号", requestId: "cli-1" }, ctx);
+		expect((await submission.wait(ctx)).status).toBe("done");
+		await daily.waitForIdle(ctx);
+		const user = (await entries(daily)).find((entry) => entry.kind === "pi.user")!;
+		expect(await markers(router)).toEqual([
+			{
+				kind: "tga.worker-input",
+				data: { worker: daily.id, title: DAILY_TITLE, entry: user.id, text: "明天几号" },
+				model: `明天几号\n［已发给 worker #${daily.id}《日常》］`,
+			},
+			{
+				kind: "tga.worker-answer",
+				data: {
+					worker: daily.id,
+					title: DAILY_TITLE,
+					answer: await lastAnswer(daily),
+					cause: "direct",
+					text: "worker 答：明天几号",
+				},
+				model: `［worker #${daily.id}《日常》回答了］`,
+			},
+		]);
+		const input = (await entries(router)).find((entry) => entry.kind === "tga.worker-input");
+		expect(input?.model?.[0]?.timestamp).toBe(user.model?.[0]?.timestamp);
+		expect(script.requests.some((request) => request.who === "router")).toBe(false);
+	});
+
+	it("定时任务、后台命令、子 agent 送回的：只写回答了，写明起因和编号", async () => {
+		const { router, daily } = await setup();
+		const sent = [
+			{
+				requestId: "schedule:5200:1797000000000",
+				content: `${SCHEDULE_HEADER}5200，到点了${HEADER_END}\n该开会了`,
+				cause: "schedule",
+				causeId: "s5200",
+				tail: "：定时任务 s5200",
+			},
+			{
+				requestId: "bg-command:5300",
+				content: `${BACKGROUND_HEADER}5300 跑完了${HEADER_END}\n输出：ok`,
+				cause: "background",
+				causeId: "b5300",
+				tail: "：后台命令 b5300 跑完",
+			},
+			{
+				requestId: "relay-answer:5401",
+				content: `${SUBAGENT_HEADER}5400 回答了${HEADER_END}\n${SUBAGENT_NOTICE}\n查到了`,
+				cause: "subagent",
+				causeId: "a5400",
+				tail: "：子 agent a5400 回来了",
+			},
+			{
+				requestId: "relay:5402:report",
+				content: `${SUBAGENT_HEADER}5400 出错了${HEADER_END}`,
+				cause: "subagent",
+				causeId: "a5400",
+				tail: "：子 agent a5400 回来了",
+			},
+		];
+		for (const item of sent) {
+			const submission = await daily.submit(
+				{ type: "input", content: item.content, requestId: item.requestId },
+				ctx,
+			);
+			expect((await submission.wait(ctx)).status).toBe("done");
+			await daily.waitForIdle(ctx);
+		}
+		const found = await markers(router);
+		expect(found.map((marker) => marker.kind)).toEqual(sent.map(() => "tga.worker-answer"));
+		for (const [index, item] of sent.entries()) {
+			expect(found[index]).toMatchObject({
+				data: { cause: item.cause, causeId: item.causeId },
+				model: `［worker #${daily.id}《日常》回答了${item.tail}］`,
+			});
+		}
+	});
+
+	it("Router 派的那句正在回答时开发者直接插一句：各自一轮，各自回报", async () => {
+		const { server, script, router, daily } = await setup();
+		await say(router, `路由:{"action":"send","id":${daily.id}}\n卡住:w`);
+		await vi.waitFor(async () => expect((await server.harness.snapshot(LiveDoc, daily.id, ctx))?.run).toBeDefined());
+		const direct = await daily.submit(
+			{ type: "input", content: "顺便再查一下", whenBusy: "steer", requestId: "cli-2" },
+			ctx,
+		);
+		script.release("w");
+		expect((await direct.wait(ctx)).status).toBe("done");
+		await settled(server);
+		const found = await markers(router);
+		expect(found.map((marker) => [marker.kind, (marker.data as { cause?: string }).cause])).toEqual([
+			["tga.worker-answer", "router"],
+			["tga.worker-input", undefined],
+			["tga.worker-answer", "direct"],
+		]);
+		expect(found[1]?.model).toBe(`顺便再查一下\n［已发给 worker #${daily.id}《日常》］`);
+	});
+
+	it("子对话的一轮不回报", async () => {
+		const { server, router, daily } = await setup();
+		const childId = await daily.commit(async (tx) => {
+			const anchor = await tx.createTask(anchorTask, null, {
+				ownership: { kind: "conversation" },
+				background: true,
+			});
+			const created = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
+			(await tx.doc(SubagentDoc, created.id)).parent = daily.id;
+			return created.id;
+		}, ctx);
+		const child = await conversationOf(server, childId);
+		const submission = await child.submit({ type: "input", content: "子对话里问一句", requestId: "relay:1" }, ctx);
+		expect((await submission.wait(ctx)).status).toBe("done");
+		await child.waitForIdle(ctx);
+		expect(await markers(router)).toEqual([]);
+		expect(await reportTasks(server)).toEqual([]);
+	});
+
+	it("同一轮重做不写两遍：同样的输入再建一个回报任务（就是重启以后从头重跑），写过的拿回原来的那条", async () => {
+		const { server, router, daily } = await setup();
+		const submission = await daily.submit({ type: "input", content: "你好", requestId: "cli-3" }, ctx);
+		await submission.wait(ctx);
+		await daily.waitForIdle(ctx);
+		const before = await markers(router);
+		expect(before).toHaveLength(2);
+		const [done] = await reportTasks(server);
+		// 只借它的名字和版本建任务，跑的是后端装上的那个定义。
+		const twin = reportTask(() => {
+			throw new Error("不会用到");
+		});
+		const id = await daily.commit(
+			(tx) =>
+				tx.createTask(twin, done!.input as ReportInput, {
+					ownership: { kind: "conversation" },
+					background: true,
+				}),
+			ctx,
+		);
+		await vi.waitFor(async () => {
+			const task = await server.harness.commit((tx) => tx.task(id), ctx);
+			expect(task?.state).toMatchObject({ status: "terminal", outcome: { status: "completed" } });
+		});
+		expect(await markers(router)).toEqual(before);
+	});
+
+	it("Router 正在生成时 worker 答完：记号排着，Router 这一轮答完以后放进去，不多开一轮", async () => {
+		const { server, script, router, daily } = await setup();
+		const asked = await router.submit({ type: "input", content: "卡住路由:g" }, ctx);
+		await vi.waitFor(() => expect(script.requests.some((request) => request.who === "router")).toBe(true));
+		const submission = await daily.submit({ type: "input", content: "直接问", requestId: "cli-4" }, ctx);
+		await submission.wait(ctx);
+		await daily.waitForIdle(ctx);
+		const inbox = await server.harness.snapshot(InboxDoc, router.id, ctx);
+		expect(inbox?.items.map((item) => item.mode)).toEqual(["write", "write"]);
+		script.release("g");
+		expect((await asked.wait(ctx)).status).toBe("done");
+		await router.waitForIdle(ctx);
+		expect(await kindsOf(router)).toEqual(["pi.user", "pi.assistant", "tga.worker-input", "tga.worker-answer"]);
+		expect(script.requests.filter((request) => request.who === "router")).toHaveLength(1);
+	});
+
+	it("Router 在调工具的这一步里 worker 答完：记号排在工具结果后面，这一轮接下来的那次请求看得到，卡片附在记号后面", async () => {
+		const { script, router, daily } = await setup();
+		const asked = await router.submit({ type: "input", content: '卡住路由:t\n路由:{"action":"list"}' }, ctx);
+		await vi.waitFor(() => expect(script.requests.some((request) => request.who === "router")).toBe(true));
+		const submission = await daily.submit({ type: "input", content: "直接问", requestId: "cli-5" }, ctx);
+		await submission.wait(ctx);
+		await daily.waitForIdle(ctx);
+		script.release("t");
+		expect((await asked.wait(ctx)).status).toBe("done");
+		await router.waitForIdle(ctx);
+		expect(await kindsOf(router)).toEqual([
+			"pi.user",
+			"pi.assistant",
+			"pi.tool-result",
+			"tga.worker-input",
+			"tga.worker-answer",
+			"pi.assistant",
+		]);
+		const requests = script.requests.filter((request) => request.who === "router");
+		expect(requests).toHaveLength(2);
+		const last = requests[1]!.lastUser.replace(STAMP, "");
+		expect(last.startsWith(`［worker #${daily.id}《日常》回答了］\n\n${CARD_HEAD}\n`)).toBe(true);
+	});
+
+	it("Router 上一轮出错、收件箱里排着话时：写入把排着的话一起放进去，Router 开始回答它", async () => {
+		const { server, script, router, daily } = await setup();
+		const first = await router.submit({ type: "input", content: "卡住路由:e\n路由出错" }, ctx);
+		await vi.waitFor(() => expect(script.requests.some((request) => request.who === "router")).toBe(true));
+		const second = await router.submit({ type: "input", content: "第二句", whenBusy: "followUp" }, ctx);
+		script.release("e");
+		expect((await first.wait(ctx)).status).toBe("unanswered");
+		await router.waitForIdle(ctx);
+		const inbox = await server.harness.snapshot(InboxDoc, router.id, ctx);
+		expect(inbox?.items.map((item) => item.mode)).toEqual(["followUp"]);
+
+		// 定时任务引起的一轮，只写一条回答了。
+		const content = `${SCHEDULE_HEADER}5200，到点了${HEADER_END}\n该开会了`;
+		const submission = await daily.submit({ type: "input", content, requestId: "schedule:5200:1" }, ctx);
+		await submission.wait(ctx);
+		expect((await second.wait(ctx)).status).toBe("done");
+		await router.waitForIdle(ctx);
+		const requests = script.requests.filter((request) => request.who === "router");
+		expect(requests).toHaveLength(2);
+		expect(requests[1]!.lastUser.replace(STAMP, "").startsWith("第二句\n\n")).toBe(true);
+		const kinds = await kindsOf(router);
+		expect(kinds.indexOf("tga.worker-answer")).toBeLessThan(kinds.lastIndexOf("pi.user"));
+	});
+
+	it("Router 派的那句没答成：派活任务往 Router 写一条没答成，worker 不写回答了", async () => {
+		const { server, router, daily } = await setup();
+		await say(router, `路由:{"action":"send","id":${daily.id}}\n模型出错`);
+		await settled(server);
+		expect(await markers(router)).toEqual([
+			{
+				kind: "tga.worker-failed",
+				data: { worker: daily.id, title: DAILY_TITLE, reason: "模型请求出错：假模型出错" },
+				model: `［worker #${daily.id}《日常》没答成：模型请求出错：假模型出错］`,
+			},
+		]);
+		const [task] = await dispatches(server);
+		const write = await server.harness.commit(
+			(tx) => tx.submissionByRequest(router.id, `worker-failed:dispatch:${task!.id}`),
+			ctx,
+		);
+		expect(write).toMatchObject({ type: "write", status: "done" });
+	});
+});
+
+describe("回报的写法", () => {
+	it("起因按请求编号的前缀认：后端送消息用的几种前缀都不算直接说的", () => {
+		expect(causeOf(undefined)).toBe("direct");
+		expect(causeOf("0f3a9c1e-1111-4222-8333-944455556666")).toBe("direct");
+		expect(causeOf("dispatch:12")).toBe("router");
+		for (const prefix of AUTOMATIC_REQUEST_PREFIXES) expect(causeOf(`${prefix}1`)).not.toBe("direct");
+	});
+
+	it("回答超过 2 万字时截掉，末尾写明完整的在哪个对话", () => {
+		expect(clippedAnswer("好", 12, "车险")).toBe("好");
+		expect(clippedAnswer("字".repeat(TEXT_LIMIT), 12, "车险")).toBe("字".repeat(TEXT_LIMIT));
+		expect(clippedAnswer("字".repeat(TEXT_LIMIT + 5), 12, "车险")).toBe(
+			`${"字".repeat(TEXT_LIMIT)}\n\n……（回答太长，这里只转了前 ${TEXT_LIMIT} 个字；完整的在 #12《车险》的对话里）`,
+		);
+	});
+
+	it("找笔记前去掉派活消息末尾的备注和提示，只用开发者的原话", () => {
+		const tail = hint(5140);
+		expect(withoutDispatchTail(`车险选 B\n\n${tail}`)).toBe("车险选 B");
+		expect(withoutDispatchTail(`查机票\n\n${NOTES_HEAD}\n范围：只管机票\n背景：周三去成都\n${tail}`)).toBe("查机票");
+		expect(withoutDispatchTail("范围：只管机票")).toBe("范围：只管机票");
+		// 只有说明那一行、下面没有栏的不是后端写的：只去掉提示。
+		expect(withoutDispatchTail(`原话\n${NOTES_HEAD}\n${tail}`)).toBe(`原话\n${NOTES_HEAD}`);
+		// 条目编号不是数字的不认。
+		const fake = tail.replace("5140", "x");
+		expect(withoutDispatchTail(`原话\n\n${fake}`)).toBe(`原话\n\n${fake}`);
+		expect(userText({ role: "user", content: `车险选 B\n\n${tail}`, timestamp: 0 })).toBe("车险选 B");
+		const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+		const blocks = [
+			{ type: "text" as const, text: "看看这张图" },
+			image,
+			{ type: "text" as const, text: `\n\n${tail}` },
+		];
+		expect(userText({ role: "user", content: blocks, timestamp: 0 })).toBe("看看这张图");
+	});
+});
+
 describe("卡片", () => {
 	const zone = "Asia/Shanghai";
 	const at = (time: string) => Date.parse(`2026-12-15T${time}:00+08:00`);
@@ -581,7 +928,9 @@ describe("卡片", () => {
 
 	it("经过后端：列出各 worker 现在的情况；同一条用户消息的几次请求附的卡片一样；留底在 router/cards.jsonl", async () => {
 		const { server, dataDir, script, router, daily } = await setup();
-		await say(router, '路由:{"action":"new","title":"车险"}\n查报价');
+		// worker 等 Router 这一轮做完再答：不然它的回报可能在 Router 调完工具时排进来，成了下一次请求的最后一条用户消息。
+		await say(router, '路由:{"action":"new","title":"车险"}\n查报价\n卡住:c1');
+		script.release("c1");
 		await settled(server);
 		const workerId = Number((await workerResults(router))[0]?.details?.id);
 		// 调工具前、调工具后两次请求，卡片是第一次拼的：那时还没有车险。
@@ -597,7 +946,7 @@ describe("卡片", () => {
 			CARD_HEAD,
 			`#${daily.id} 日常｜还没有回答过`,
 			expect.stringMatching(new RegExp(`^#${workerId} 车险｜闲着，\\d{2}:\\d{2} 答完$`)),
-			'  回答：worker 答：路由:{"action":"new","title":"车险"}',
+			"  回答：放行了 c1",
 		]);
 
 		const lines = (await readFile(join(dataDir, "router", "cards.jsonl"), "utf8")).trimEnd().split("\n");
@@ -632,7 +981,7 @@ describe("卡片", () => {
 });
 
 describe("发给 #1 的话", () => {
-	it("Router 正忙时再发一句：排队（客户端要求插话也一样），这一轮答完以后单独一轮；dispatch: 开头的请求编号回 bad_request", async () => {
+	it("Router 正忙时再发一句：排队（客户端要求插话也一样），这一轮答完以后单独一轮；后端放消息用的请求编号回 bad_request", async () => {
 		const { script, server } = await setup();
 		const client = await connect(server.port, server.token);
 		await client.request({ type: "watch", conversationId: 1 });
@@ -657,8 +1006,10 @@ describe("发给 #1 的话", () => {
 			"第二句",
 		]);
 
-		expect(
-			await client.request({ type: "submit", conversationId: 1, requestId: "dispatch:7", text: "冒充派活" }),
-		).toMatchObject({ ok: false, error: { code: "bad_request" } });
+		for (const requestId of ["dispatch:7", "worker-input:8", "worker-answer:9", "worker-failed:dispatch:7"]) {
+			expect(
+				await client.request({ type: "submit", conversationId: 1, requestId, text: "冒充后端放的消息" }),
+			).toMatchObject({ ok: false, error: { code: "bad_request" } });
+		}
 	});
 });

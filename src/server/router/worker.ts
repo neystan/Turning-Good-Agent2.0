@@ -91,6 +91,26 @@ export async function firstMessageTitle(tx: Tx, id: ConversationId): Promise<str
 	return "";
 }
 
+/** 在任务里读标题要用的：读已提交的文档，再加上只读的提交（回调不返回值，任务的状态不变）。 */
+type TitleRuntime = DocumentReader & {
+	commit(change: (tx: Tx) => Promise<undefined>, context: Context): Promise<void>;
+};
+
+/**
+ * 在一个任务里读 worker 现在的标题（派活任务写"没答成"、回报任务用）：tga.worker 里记着的；没有时在一次只读提交里取
+ * 第一条用户消息的开头。读的是这一刻的标题，之后改名不改已经写下的。
+ */
+export async function taskTitle(runtime: TitleRuntime, id: ConversationId, context: Context): Promise<string> {
+	const stored = await storedTitle(runtime, id, context);
+	if (stored !== undefined) return stored;
+	let title = "";
+	await runtime.commit(async (tx) => {
+		title = await firstMessageTitle(tx, id);
+		return undefined;
+	}, context);
+	return title;
+}
+
 /**
  * 确保《日常》存在（6.1）：#1 上的 tga.router 记着它的编号；没有就在同一次提交里建一个没有归属的对话、设模型、
  * 写标题"日常"、记下编号，后端在中间退出也不会建出两个。模型只在建的时候用到，之后《日常》一直用它建时的模型。

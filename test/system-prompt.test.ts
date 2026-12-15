@@ -148,6 +148,7 @@ describe("系统提示片段的内容", () => {
 				"工作文件夹：C:/data/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。除了工作文件夹和 C:/data/workspace/skills（skill 都在这里），不要读取 C:/data 里的其他文件，那里存着密钥和所有对话。",
 				"路径：读、写、编辑文件的工具只认 Windows 路径，写成 C:/Users/... 的形式；bash 输出里的 /c/Users/... 要先改写成这种形式，再交给这些工具。",
 				"时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 Asia/Shanghai 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。",
+				"长的结果（报告、表格、整理好的资料）写进工作文件夹里的文件，回答里给要点和路径。",
 			].join("\n"),
 		);
 	});
@@ -159,13 +160,14 @@ describe("系统提示片段的内容", () => {
 			dataDir: "/srv/tga",
 			timeZone: "UTC",
 		}).split("\n");
-		expect(lines).toHaveLength(3);
+		expect(lines).toHaveLength(4);
 		expect(lines[0]).toBe("系统：Linux。");
 		expect(lines[1]).toContain("工作文件夹：/srv/tga/workspace/41。");
 		expect(lines[1]).toContain(
 			"除了工作文件夹和 /srv/tga/workspace/skills（skill 都在这里），不要读取 /srv/tga 里的其他文件",
 		);
 		expect(lines[2]).toContain("按 UTC 时区");
+		expect(lines[3]).toBe("长的结果（报告、表格、整理好的资料）写进工作文件夹里的文件，回答里给要点和路径。");
 	});
 
 	it("容器模式：写明这是 agent 自己的电脑、重建时保留什么，不写数据目录；工作文件夹是容器里的路径；有浏览器", () => {
@@ -175,6 +177,7 @@ describe("系统提示片段的内容", () => {
 				"工作文件夹：/workspace/41。bash 在这里执行，读写文件时的相对路径也从这里算起。",
 				"浏览器：这台电脑装了 agent-browser，经 bash 使用。每个对话有自己的浏览器，每条命令都已经带着这个对话的会话名（环境变量 AGENT_BROWSER_SESSION），不用自己生成会话名，也不用加 --session。web_fetch 读不到的网页（比如要运行脚本才显示内容的），或者要在网页上点击、填写时，才用它。第一次用之前先运行 agent-browser skills get core 读使用手册；用完运行 agent-browser close，这台电脑的内存有限。现在不支持登录网站：遇到要登录的，告诉用户，不要在对话里向用户要密码。",
 				"时间：用户每条消息开头的方括号里是这条消息的发送时间（日期、星期、时分和时差，按 Asia/Shanghai 时区）。要知道现在的准确时间，用 bash 运行 date。回复里不要加这种标记。",
+				"长的结果（报告、表格、整理好的资料）写进工作文件夹里的文件，回答里给要点和路径。",
 			].join("\n"),
 		);
 	});
@@ -198,7 +201,7 @@ describe("系统提示片段的内容", () => {
 		expect(sandbox[1]).toBe(
 			"工作文件夹：/workspace/41/a5400。bash 在这里执行，读写文件时的相对路径也从这里算起。上一级 /workspace/41 是主 agent 的工作文件夹。",
 		);
-		expect(sandbox).toHaveLength(4);
+		expect(sandbox).toHaveLength(5);
 	});
 
 	it("所有对话的片段都没有\u201c先问用户\u201d（DECISIONS 2026-12-11）", () => {

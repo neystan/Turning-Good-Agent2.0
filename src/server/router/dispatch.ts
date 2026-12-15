@@ -1,5 +1,6 @@
 // 派活（阶段文档 C-1 的 6.4）：取开发者在 Router 里说的原话，拼成放进 worker 的消息（原话、备注、提示）；
-// 派活任务 tga.dispatch 把消息放进 worker、拿着回执等。放消息的写法照送信任务（relay.ts）。
+// 派活任务 tga.dispatch 把消息放进 worker、拿着回执等，没答成时往 Router 写一条（6.5）。放消息的写法照送信任务（relay.ts）。
+// 备注和提示的固定文字在 header-line.ts，去掉它们的 withoutDispatchTail() 也在那里。
 import type { Context } from "@earendil-works/chord";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
@@ -13,8 +14,18 @@ import {
 	type Tx,
 	type UserInput,
 } from "@earendil-works/pi-durable";
-import { DISPATCH_PREFIX } from "../header-line.ts";
-import { ROUTER_ID } from "./worker.ts";
+import {
+	BACKGROUND_LABEL,
+	DISPATCH_PREFIX,
+	HINT_END,
+	HINT_START,
+	NOTES_HEAD,
+	SCOPE_LABEL,
+	WORKER_FAILED_PREFIX,
+} from "../header-line.ts";
+import { unansweredText } from "../relay.ts";
+import { failedEntry } from "./report.ts";
+import { ROUTER_ID, taskTitle } from "./worker.ts";
 
 /** 派活任务的种类。 */
 export const DISPATCH_KIND = "tga.dispatch";
@@ -24,16 +35,6 @@ export const PREVIOUS_LIMIT = 5;
 export const NOTE_LIMIT = 50;
 /** 读 Router 的条目时每页几条。 */
 const PAGE_SIZE = 50;
-
-/** 备注的第一行。 */
-export const NOTES_HEAD = "（Router 的备注，不是用户说的；和用户的话不一致时以用户的话为准）";
-/** 提示那一行的开头，后面紧跟条目编号。 */
-const HINT_START = "（经 Router 转来；原话在条目 ";
-/** 提示那一行在条目编号后面的部分。 */
-const HINT_END = "，要看用户前面还说了什么，用 recall 看前后文。如果这明显不是你这一块的事，不要照做，直接说明）";
-/** 备注里两栏的开头。 */
-const SCOPE_LABEL = "范围：";
-const BACKGROUND_LABEL = "背景：";
 
 /** Router 的两栏备注，都已经去掉首尾空白、检查过长度；没写的栏是 undefined。 */
 export type Notes = { readonly scope?: string; readonly background?: string };
@@ -146,7 +147,9 @@ type DispatchRuntime = TaskRuntime<DispatchInput, DispatchCheckpoint, null, obje
 /**
  * deliver：往 worker 放消息（whenBusy 是 steer：正忙时在当前这一步做完以后并进去），拿着回执等到它被结算，然后结束。
  * 请求编号 dispatch:<任务编号>：后端重启以后从头重跑，用同一个编号拿回原来的那条接着等，不会放两遍（第 1 步核实）。
- * 回执没答成时往 Router 写一条是第 3 步（6.5）。worker 不在了（正常不会发生）时后台报告里记一行，直接结束。
+ * 回执是没答成、原因又不是被中止（stop、开发者在那个对话里按 Esc、排着时被撤掉，都是 aborted）时，在结束任务的同一次提交里
+ * 往 Router 写一条 tga.worker-failed（6.5），请求编号 worker-failed:dispatch:<任务编号>，重跑时不写两遍。答成了的由
+ * worker 的回报写（report.ts）。worker 不在了（正常不会发生）时后台报告里记一行，直接结束。
  */
 async function deliver(
 	task: RunningTask<DispatchInput, DispatchCheckpoint, null>,
@@ -154,18 +157,29 @@ async function deliver(
 	context: Context,
 ): Promise<void> {
 	const { target, content } = task.input;
+	const requestId = `${DISPATCH_PREFIX}${runtime.taskId}`;
 	const handle = await runtime.conversation(target as ConversationId, context);
+	let failure: string | undefined;
 	if (handle === undefined) {
 		runtime.report(new Error(`派活任务 ${runtime.taskId} 要送去的 worker ${target} 不存在`));
 	} else {
-		const submission = await handle.submit(
-			{ type: "input", content, whenBusy: "steer", requestId: `${DISPATCH_PREFIX}${runtime.taskId}` },
-			context,
-		);
-		await submission.wait(context);
+		const submission = await handle.submit({ type: "input", content, whenBusy: "steer", requestId }, context);
+		const settled = await submission.wait(context);
+		if (settled.status === "unanswered" && settled.reason !== "aborted") {
+			failure = unansweredText(settled.reason, settled.detail);
+		}
 	}
 	if (context.abortSignal?.aborted) throw new Error("已中止");
-	await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
+	// 读标题、拿 Router 的句柄都在提交外：提交里只能经 tx 读，写入又要排在第一次写表之前。
+	const title = failure === undefined ? "" : await taskTitle(runtime, target as ConversationId, context);
+	const router = failure === undefined ? undefined : await runtime.conversation(ROUTER_ID, context);
+	await runtime.commit(async (tx) => {
+		if (failure !== undefined && router !== undefined) {
+			const entry = failedEntry(target, title, failure, runtime.now());
+			await router.submit(tx, { type: "write", requestId: `${WORKER_FAILED_PREFIX}${requestId}`, entry });
+		}
+		return { status: "terminal", outcome: { status: "completed", result: null } };
+	}, context);
 }
 
 /**

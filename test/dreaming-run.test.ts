@@ -235,7 +235,11 @@ describe("定时整理和恢复", () => {
 			await clock.advanceTo(day(n));
 			await asleep(server, day(n + 1));
 			const state = await server.harness.snapshot(DreamingDoc, ctx);
-			expect(state?.pending?.ranges).toHaveLength(2);
+			// worker 每答完一轮都往 Router（#1）写回报，Router 也有新增的条目，整理照读（C-2 才改成只读 worker）。
+			// 第一晚 #1 那段排在最前、只有记号，读完了，停在《日常》；之后几晚先重做待办、停在《日常》，#1 新写的那段留在待办里。
+			const pending = state?.pending?.ranges.map((range) => range.conversationId).sort((a, b) => a - b);
+			const rest = [server.daily.id, other.id];
+			expect(pending).toEqual(n === 13 ? rest : [server.root.id, ...rest]);
 			expect(state?.positions[other.id]).toBe((await entries(other)).at(-1)?.id);
 		}
 		const seen: string[] = [];
@@ -358,9 +362,11 @@ describe("定时整理和恢复", () => {
 			await clock.advanceTo(day(n));
 			await asleep(server, day(n + 1));
 		}
+		// 第一晚 Router（#1）的回报记号也在范围里：没有要提取的原话，算读完了，所以这一晚记"部分完成"（C-2 只读 worker
+		// 以后改回 failed）；之后几晚只剩补做的候选。
 		expect(await reports(dir)).toMatchObject(
-			[1, 0, 0, 0].map((modelCalls) => ({
-				status: "failed",
+			[1, 0, 0, 0].map((modelCalls, night) => ({
+				status: night === 0 ? "partial" : "failed",
 				modelCalls,
 				droppedBatches: 0,
 				reason: "读取档案或相关笔记失败",
@@ -671,8 +677,9 @@ describe("定时整理和恢复", () => {
 		await clock.advanceTo(day(14));
 		await asleep(server, day(15));
 		expect(models).toEqual(["faux-2", "faux-1"]);
+		// 第一晚 Router（#1）那段回报记号没有要提取的原话、算读完了，所以记"部分完成"（C-2 只读 worker 以后改回 failed）。
 		expect(await reports(dir)).toMatchObject([
-			{ status: "failed", messages: 2 },
+			{ status: "partial", messages: 2 },
 			{ status: "completed", messages: 2, modelCalls: 2 },
 		]);
 	});
@@ -693,7 +700,8 @@ describe("定时整理和恢复", () => {
 		await clock.advanceTo(day(13));
 		await asleep(server, day(14));
 		expect(await readFile(path, "utf8")).toBe(manual);
-		expect(await reports(dir)).toMatchObject([{ status: "failed", failedBatches: 1 }]);
+		// Router（#1）那段回报记号算读完了，所以记"部分完成"（C-2 只读 worker 以后改回 failed）。
+		expect(await reports(dir)).toMatchObject([{ status: "partial", failedBatches: 1 }]);
 	});
 
 	it("全局改为独享后，其他对话已附上的旧记录也清掉", async () => {
@@ -881,13 +889,19 @@ describe("定时整理和恢复", () => {
 		await writeFile(path, new Uint8Array([255]));
 		await clock.advanceTo(day(13));
 		await asleep(server, day(14));
-		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending?.ranges).toHaveLength(1);
+		// 读不了档案，这一轮一段都没读：待办里是《日常》和 Router（#1，回报记号，C-2 才改成只读 worker）的两段。
+		const pending = (await server.harness.snapshot(DreamingDoc, ctx))?.pending?.ranges;
+		expect(pending?.map((range) => range.conversationId).sort((a, b) => a - b)).toEqual([
+			server.root.id,
+			server.daily.id,
+		]);
 		await writeFile(path, "## 用户\n");
 		faux.setResponses([json({ candidates: [] })]);
 		await clock.advanceTo(day(14));
 		await asleep(server, day(15));
+		// 读不了档案，两段都没读成：《日常》的和 Router（#1）那段回报记号的。
 		expect(await reports(dir)).toMatchObject([
-			{ status: "failed", modelCalls: 0, failedBatches: 1 },
+			{ status: "failed", modelCalls: 0, failedBatches: 2 },
 			{ status: "completed", messages: 2, modelCalls: 1 },
 		]);
 	});
@@ -908,8 +922,9 @@ describe("定时整理和恢复", () => {
 		faux.setResponses([json(empty)]);
 		await clock.advanceTo(day(14));
 		await asleep(server, day(15));
+		// 第一晚 Router（#1）那段回报记号算读完了，所以记"部分完成"（C-2 只读 worker 以后改回 failed）。
 		expect(await reports(dir)).toMatchObject([
-			{ status: "failed", modelCalls: 1, failedBatches: 1 },
+			{ status: "partial", modelCalls: 1, failedBatches: 1 },
 			{ status: "completed", messages: 0, modelCalls: 1 },
 		]);
 	});
@@ -927,8 +942,9 @@ describe("定时整理和恢复", () => {
 		restarted.faux.setResponses([json({ candidates: [] })]);
 		await clock.advanceTo(day(14));
 		await asleep(restarted.server, day(15));
+		// 第一晚 Router（#1）那段回报记号算读完了，所以记"部分完成"（C-2 只读 worker 以后改回 failed）。
 		expect(await reports(dir)).toMatchObject([
-			{ status: "failed" },
+			{ status: "partial" },
 			{ status: "completed", messages: 2, modelCalls: 1 },
 		]);
 	});

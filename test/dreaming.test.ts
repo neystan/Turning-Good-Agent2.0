@@ -172,9 +172,9 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		faux.setResponses([fauxAssistantMessage("甲的回答"), fauxAssistantMessage("乙的回答")]);
 		await ask(server.daily, "甲的旧消息");
 		await ask(other, "乙的旧消息");
-		// C-1 的整理还认 #1（Router）：它这时没有条目，起点是 0。C-2 以后整理只认 worker。
+		// C-1 的整理还认 #1（Router）：两个 worker 答完往它写了回报，起点是它最后一条。C-2 以后整理只认 worker。
 		const positions = {
-			[server.root.id]: 0,
+			[server.root.id]: (await entries(server.root)).at(-1)?.id,
 			[server.daily.id]: (await entries(server.daily)).at(-1)?.id,
 			[other.id]: (await entries(other)).at(-1)?.id,
 			[empty.id]: 0,
@@ -257,6 +257,8 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual(initial);
 		await clock.advanceTo(atThree(12));
 		initial.positions[server.daily.id] = before.at(-1)!.id;
+		// 《日常》答完往 Router（#1）写了回报，整理还认 #1（C-2 以后只认 worker），读到它最后一条。
+		initial.positions[server.root.id] = (await entries(server.root)).at(-1)!.id;
 		expect(await sleeping(server, atThree(13))).toBe(id);
 		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual(initial);
 		expect(await entries(server.daily)).toEqual(before);

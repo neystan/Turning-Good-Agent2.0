@@ -1,5 +1,7 @@
 // 后端送进对话的用户消息的开头那行（定时任务 B-6，后台命令、子 agent B-7）：一行全角方括号括起来的说明，人和模型靠它认出
 // 这条消息不是开发者自己说的（DECISIONS 2026-12-11：不另做标记）。各自怎么写在各自的模块里，这里放共用的前缀、结尾和去掉这一行的函数。
+// Router 派活的消息（C-1）末尾的备注和提示也一样：拼在 router/dispatch.ts，固定的文字和去掉它们的函数在这里。
+// 后端自己往对话放消息时用的 requestId 前缀也都列在这里。
 
 /** 定时任务的开头那行以它开头，后面紧跟任务编号：［定时任务 s5200，…］。 */
 export const SCHEDULE_HEADER = "［定时任务 s";
@@ -31,11 +33,63 @@ export const AUTOMATIC_REQUEST_PREFIXES: readonly string[] = ["schedule:", "bg-c
  */
 export const DISPATCH_PREFIX = "dispatch:";
 
+/** 回报往 Router 写开发者直接在 worker 里说的话时用的 requestId 前缀，后面是那条消息的条目编号（阶段文档 C-1 的 6.5）。 */
+export const WORKER_INPUT_PREFIX = "worker-input:";
+/** 回报往 Router 写"回答了"时用的 requestId 前缀，后面是回答的条目编号。 */
+export const WORKER_ANSWER_PREFIX = "worker-answer:";
+/** 派活任务往 Router 写"没答成"时用的 requestId 前缀，后面是派活的请求编号。 */
+export const WORKER_FAILED_PREFIX = "worker-failed:";
+
 /**
  * 客户端提交的 requestId 不能用的前缀（handlers.ts 的 submit()）：后端自己往对话放消息时用的。同一对话里 requestId 相同的
  * 提交 pi-durable 只存一次，客户端占用了这些编号，后端自己的那一条就放不进去。
  */
-export const RESERVED_REQUEST_PREFIXES: readonly string[] = [...AUTOMATIC_REQUEST_PREFIXES, DISPATCH_PREFIX];
+export const RESERVED_REQUEST_PREFIXES: readonly string[] = [
+	...AUTOMATIC_REQUEST_PREFIXES,
+	DISPATCH_PREFIX,
+	WORKER_INPUT_PREFIX,
+	WORKER_ANSWER_PREFIX,
+	WORKER_FAILED_PREFIX,
+];
+
+/** Router 派活的消息里，备注的第一行（阶段文档 C-1 的 6.4）。 */
+export const NOTES_HEAD = "（Router 的备注，不是用户说的；和用户的话不一致时以用户的话为准）";
+/** 备注里"范围"一栏的开头。 */
+export const SCOPE_LABEL = "范围：";
+/** 备注里"背景"一栏的开头。 */
+export const BACKGROUND_LABEL = "背景：";
+/** 派活消息最后那行提示的开头，后面紧跟条目编号。 */
+export const HINT_START = "（经 Router 转来；原话在条目 ";
+/** 提示那一行在条目编号后面的部分。 */
+export const HINT_END =
+	"，要看用户前面还说了什么，用 recall 看前后文。如果这明显不是你这一块的事，不要照做，直接说明）";
+
+/**
+ * 去掉派活消息末尾的备注和提示，返回原话（worker 自动附上找笔记前用，阶段文档 C-1 的 6.9）：最后一行是提示时去掉它，
+ * 它上面紧挨着的是备注（第一行说明、下面至少一栏）时一起去掉，再去掉原话后面的空行。不是派活消息的文字原样返回。
+ * 和去掉开头那行一样，开发者自己打出同样的几行也会被去掉。拼这几行的是 router/dispatch.ts 的 dispatchContent()。
+ */
+export function withoutDispatchTail(text: string): string {
+	const lines = text.split("\n");
+	if (!isHintLine(lines.at(-1) ?? "")) return text;
+	let end = lines.length - 1;
+	let at = end - 1;
+	while (at >= 0 && isNoteLine(lines[at] ?? "")) at--;
+	// 只有说明那一行、下面没有栏的，不是后端写的，留着。
+	if (at >= 0 && at < end - 1 && lines[at] === NOTES_HEAD) end = at;
+	return lines.slice(0, end).join("\n").replace(/\n+$/u, "");
+}
+
+/** 是不是提示那一行：开头、条目编号、结尾都对得上。 */
+function isHintLine(line: string): boolean {
+	if (!line.startsWith(HINT_START) || !line.endsWith(HINT_END)) return false;
+	return /^\d+$/u.test(line.slice(HINT_START.length, line.length - HINT_END.length));
+}
+
+/** 是不是备注里的一栏。 */
+function isNoteLine(line: string): boolean {
+	return line.startsWith(SCOPE_LABEL) || line.startsWith(BACKGROUND_LABEL);
+}
 
 /** 认得出的开头。 */
 const HEADERS: readonly string[] = [SCHEDULE_HEADER, BACKGROUND_HEADER, SUBAGENT_HEADER];
