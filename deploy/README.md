@@ -119,6 +119,48 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
   | `deploy/tga-backup.service`、`deploy/tga-backup.timer` | 重新执行 7.2 第 3 步的前两条命令 |
   | `deploy/backup.sh` | 不用另做什么，下次备份就用新的 |
 
+### 3.1 更新到 C-1（Router）：换成全新的数据，只做一次
+
+C-1 起根对话 #1 是 Router，旧的对话不做兼容，服务器上换成全新的数据（[DECISIONS.md](../docs/DECISIONS.md) 2026-12-15"Router 层（阶段 C）"）。旧的对话、笔记和工作文件夹只留在这次的备份里。
+
+1. 手动备份一次，等它做完（命令会等到备份结束才返回），再看日志：
+
+   ```bash
+   sudo systemctl start tga-backup
+   sudo journalctl -u tga-backup -n 20 -o cat
+   ```
+
+   最后两行要是"已上传 backup-……"和"已上传工作文件夹"。少了后一行，工作文件夹没进备份，先别往下做：照日志里的原因处理（比如超过上限时先清理，9.4），再备份一次。
+
+2. 更新代码（第 3 节的第一条命令），先不重启：
+
+   ```bash
+   cd /opt/tgagent && sudo git pull --ff-only && sudo env ONNXRUNTIME_NODE_INSTALL=skip npm ci --omit=dev
+   ```
+
+3. 停后端，删掉旧数据：tga.db 连同 `-wal`、`-shm`，笔记 `memory/` 整个目录，整理的简报 `dreaming.jsonl`，工作文件夹里每个对话的文件夹（`skills/` 留着）。models.json、mcp.json、token、TGA.md、向量模型 `models/` 和 skill 都留着。
+
+   ```bash
+   sudo systemctl stop tga
+   sudo rm -f /home/tga/.tgagent/server/tga.db /home/tga/.tgagent/server/tga.db-wal /home/tga/.tgagent/server/tga.db-shm /home/tga/.tgagent/server/dreaming.jsonl
+   sudo rm -rf /home/tga/.tgagent/server/memory
+   sudo find /home/tga/.tgagent/server/workspace -mindepth 1 -maxdepth 1 ! -name skills -exec rm -rf {} +
+   sudo ls -A /home/tga/.tgagent/server /home/tga/.tgagent/server/workspace   # 工作文件夹里只剩 skills
+   ```
+
+4. 启动（容器也重启：`npm ci` 换掉了 `node_modules`，第 3 节），看日志：
+
+   ```bash
+   sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl start tga
+   sudo journalctl -u tga -n 20 -o cat   # "已启动"、"执行环境：容器 tga-sandbox"
+   ```
+
+   后端新建 #1（Router）和《日常》。
+
+5. 你的电脑上：代码更新到同一个提交；CLI 配置里的 `currentConversation` 改回 `1`（第 4 节）。旧的编号在新库里可能正好是别的对话。打开 CLI 就在 Router，`/list` 里有 `#1  Router` 和《日常》。
+
+6. 记忆整理的模型选择随旧库清掉了。C-2 做完之前先不要用 `/model dream` 选：转给 worker 的原话在 Router 和 worker 里各有一份，会被整理两遍（[SPEC.md](../docs/SPEC.md) 3.21"还没做"）。
+
 ## 4. 从你的电脑连接
 
 1. SSH 简称：在 `~/.ssh/config` 里给服务器起个简称，比如 `tga`，并设 `ServerAliveInterval 30`、`ServerAliveCountMax 3`，断掉的连接 90 秒内会被发现。下面用 `tga` 指这台服务器。
@@ -154,7 +196,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 
    第一次同样会建好文件、提示没有 token。`server` 保持默认的 `ws://127.0.0.1:7420`，`token` 填本机 `~/.tgagent/server/token` 的内容。两份配置各自记着当前对话，可以同时开两个 CLI。本机的后端不带 `--sandbox`，工具直接在你的电脑上执行，不隔离。
 
-## 5. 查看和修改 TGA.md、笔记、skill、models.json 和 MCP 服务
+## 5. 查看和修改 TGA.md、TGA-Router.md、笔记、skill、models.json 和 MCP 服务
 
 - 可以直接问 TGA：让它把 TGA.md 的内容告诉你，或者让它改（`edit_tga_md`）；笔记也一样，让它搜（`recall`），记、改、删（`note`）。
 - 也可以在服务器上改。`sudoedit` 先把文件复制一份给你编辑，保存时以 tga 的身份写回去，归属和权限不变：
@@ -166,6 +208,14 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
   ```
 
 - 改了 TGA.md，各对话的下一次请求就用新内容；改了 models.json，在 CLI 里用一次 `/model` 才生效（[SPEC.md](../docs/SPEC.md) 3.13、4.2）。
+- TGA-Router.md：给 Router 的分工规矩，比如"保险的事都放一起""出差的事每次新开一个"。可选，没有就不用；只有你自己写，Router 和 worker 都改不了它，跟 Router 说"以后都这样分"时，它会请你写进这个文件。Router 每次请求前读一遍，改完下一次就用新内容，不用重启（[SPEC.md](../docs/SPEC.md) 3.21）：
+
+  ```bash
+  sudoedit -u tga /home/tga/.tgagent/server/TGA-Router.md
+  ```
+
+  读不了时（比如被换成了文件夹），Router 沿用上次读到的内容，后端日志里有一行出错。
+- Router 每条消息附上的各 worker 情况，留底在 `router/cards.jsonl`，只往末尾加行，不设上限，跟着数据目录一起备份。
 - 笔记在数据目录的 `memory/` 里：全局的在 `memory/global.md`，对话独享的在 `memory/conversations/<对话编号>.md`（有哪些：`sudo ls /home/tga/.tgagent/server/memory/conversations`）。每条笔记占两行：
 
   ```
@@ -207,6 +257,7 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
 
 **启用和检查记忆整理（Dreaming）**
 
+- C-2 做完之前先不要开（3.1 第 6 步）。
 - 默认关闭。开发者在 CLI 用 `/model dream` 选择整理模型，所有主对话共用，聊天模型不受影响。第一次只记下当时的末尾。以后每天按服务器的系统时区在凌晨 3 点整理新增内容，停机错过几天也只补一次。重复选择或更换模型不会重置进度。
 - `/model dream off` 关闭整理，保留已有记忆，清空待办。已发出的请求仍可能计费，已保存的写入清单会继续完成。重新用 `/model dream` 选择模型时，从当时的对话末尾重新开始。
 - 模型选择、进度、待重做的范围和批次在 `tga.db`。整理只改数据目录的 `TGA.md` 用户一节和 `memory/` 下的笔记。启用后，新增的用户原话、助手回复、当前档案和检索出的相关笔记会按阶段发给选择的整理模型，费用单独计算。
@@ -281,7 +332,7 @@ sudo chmod 600 /home/tga/.tgagent/server/mcp.json
 每周一服务器时间 0 点，服务器把数据目录加密后上传到你的 GitHub 私有仓库，每次一个 Release，旧的不删；服务器关机错过了，开机后补跑。为什么这样做见 [DECISIONS.md](../docs/DECISIONS.md) 2026-12-09"上云（B-1）""备份改为每周一次，旧备份不删"和"备份分成两个包，工作文件夹单独打、有上限"。
 
 - 一次备份是一个 Release，标签是 `backup-<UTC 时间>`，里面两个加密的包：
-  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、可选的 mcp.json（含服务凭据）、TGA.md、笔记（`memory/` 里的文件）和令牌。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，全文索引 `memory/index.db`（派生的，后端启动时重建），向量模型 `models/`（后端启动时重新下载），以及没写完的临时文件。
+  - `tga-backup-<UTC 时间>.tar.age`：tga.db（用 `VACUUM INTO` 生成的一致副本，后端照常运行）、models.json、可选的 mcp.json（含服务凭据）、TGA.md、可选的 TGA-Router.md、Router 的卡片留底 `router/cards.jsonl`、笔记（`memory/` 里的文件）、整理的简报 `dreaming.jsonl` 和令牌，就是数据目录里工作文件夹以外的文件。不备份 tga.db-wal、tga.db-shm、单实例锁 server.lock 和它的 server.lock-journal，全文索引 `memory/index.db`（派生的，后端启动时重建），向量模型 `models/`（后端启动时重新下载），以及没写完的临时文件。
   - `tga-workspace-<UTC 时间>.tar.age`：workspace/，各对话的工作文件夹和 skill。
 - 分成两个包、先传第一个，是为了工作文件夹的包传不成时不连累 tga.db。工作文件夹的包加密后超过 2000 MiB 就不传（GitHub 要求每个附件小于 2 GiB）：这一次的 Release 里只有第一个包，备份的服务显示失败，日志里写着原因。这时让 agent 清理工作文件夹，或者自己清理（9.4）；不清理的话，工作文件夹就一直不进备份。
 - 不备份容器本身：agent 在容器里装的软件、`/workspace` 以外的文件都不在备份里，重建容器以后要重新装。

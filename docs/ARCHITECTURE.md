@@ -286,7 +286,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 **Router（server/router/）**
 
-C-1 在实施，下面是第 4 步做完的样子（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list` 的标题见 `handlers.ts`）。
+C-1 的 Router 层（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list` 的标题见 `handlers.ts`）。
 
 - `worker.ts`：worker 的身份和标题。
   - `ROUTER_ID` 是根对话 #1。`isWorker()`：除 #1 以外记录里没有 `owner` 的对话。`workerLabel()` 写 `#12《车险》`，没有标题时只写 `#12`。
@@ -305,7 +305,7 @@ C-1 在实施，下面是第 4 步做完的样子（规格 3.21；CLI 的显示�
   - `statusLine()`、`answerLines()`、`cardText()` 写文字，纯函数，测试直接测；`list` 也用 `statusLine()`。没答成的原因用 `relay.ts` 的 `unansweredText()`，回答的文字用它的 `assistantText()`。
   - `CardRecords` 是 `router/cards.jsonl`，照 `memory/recall.ts` 的 `AttachedRecords`：第一次用到时读进内存（按消息的时间），认不出的行跳过；之后只往末尾加行，加行排成一队。
   - `Cards.attach()` 是 Router 的 `beforeRequest` 钩子调用的：最后一条用户消息（`compaction-summary.ts` 认出的压缩摘要不算）有留底就照原样附上，没有就 `readStatuses()` 现拼、留底再附上。读 tga.db 用 `harness.commit()`（钩子的 `HookApi` 没有提交），读文档用 `HookApi.snapshot()`。
-- `tool.ts`：`createWorkerTool(timeZone)` 建 `worker`：参数用 pi-schema 写成一层，`prepareArguments` 把数字的 `id` 转成文字；按顺序执行，不声明可以重跑；结果和出错用中文，`details` 留给第 4 步的 CLI。
+- `tool.ts`：`createWorkerTool(timeZone)` 建 `worker`：参数用 pi-schema 写成一层，`prepareArguments` 把数字的 `id` 转成文字；按顺序执行，不声明可以重跑；结果和出错用中文，`details` 给 CLI 的调用行用（`cli/ui/render.ts` 的 `workerArgument()`）。
   - `create()`、`send()`：先在提交外检查参数、读 Router 的模型（`api.agent()`）和标题（`storedTitle()`），再在一次 `api.commit()` 里先读（`checkedTitle()`、`carriedMessages()`）、后写（建对话、`configure()`、`WorkerDoc`、`tx.createTask(dispatchTask)`，属于 #1、标成后台）。消息由派活任务放：一次提交只能放一条消息，而且要排在第一次写表之前（阶段文档 9.1）。
   - `stop()`：在只读提交里读 `LiveDoc`、`InboxDoc` 判断忙不忙，忙时 `api.conversation(id).abort()`。`list()` 用 `readStatuses()` 和 `statusLine()`。
 - `extension.ts`：`routerExtension({ dataDir, log, now, harness })` 生成扩展 `tga-router`：片段 `router`、`router_md`，工具 `worker`，任务 `dispatchTask`，`GenerationTask` 的 `beforeRequest` 钩子先 `Cards.attach()`、再用 `extension.ts` 的 `stampMessage()` 加时间标记。`harness` 是函数：扩展在 Harness 打开之前装，卡片用到时才取。
