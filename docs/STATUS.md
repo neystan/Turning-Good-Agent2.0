@@ -21,7 +21,7 @@ B-11（MCP）已于 2026-12-13 [完成云端隔离验收](./phases/done/phase-b-
 
 [阶段 B 全仓审阅](./reviews/2026-12-13-phase-b.md)（2026-12-13）的 14 项已于 2026-12-14 全部处理并部署，其中第 2、13、14 项只改文档。各项的等级和做法见审阅文档的[复核结论](./reviews/2026-12-13-phase-b.md#L192)，没有做的两个选择（MCP 同名换服务不改代码、备份顺序不改）见 DECISIONS 2026-12-14。
 
-阶段 C（Router 层）在准备：调研和讨论已完成，决定见 DECISIONS 2026-12-15"Router 层（阶段 C）"，拆成 C-1 和 C-2 两个小阶段（见待办）。还没开始实施。B-3 继续推后。
+阶段 C（Router 层）在实施：决定见 DECISIONS 2026-12-15"Router 层（阶段 C）"，拆成 C-1 和 C-2 两个小阶段（见待办）。C-1 第 1 步（核实 pi-durable）已完成。B-3 继续推后。
 
 已完成：
 
@@ -63,7 +63,7 @@ B-11（MCP）已于 2026-12-13 [完成云端隔离验收](./phases/done/phase-b-
 
 **阶段 C（Router 层）**　决定见 DECISIONS 2026-12-15"Router 层（阶段 C）"。
 
-1. C-1 Router 能用起来：Router（根对话 #1）和它的工具 `worker`、《日常》worker、派活和回报、卡片、CLI 的显示，上线时清空服务器上的数据。阶段文档 [phases/phase-c-1.md](./phases/phase-c-1.md)，草稿，待开发者审阅。
+1. C-1 Router 能用起来：Router（根对话 #1）和它的工具 `worker`、《日常》worker、派活和回报、卡片、CLI 的显示，上线时清空服务器上的数据。阶段文档 [phases/phase-c-1.md](./phases/phase-c-1.md)，实施中，第 1 步已完成。
 2. C-2 记忆跟上：记忆整理和搜对话只认 worker、不认 Router；转给 worker 的原话算开发者说的话；一句话派给两个 worker 时不重复记；Router 压缩时换成专用的摘要写法。开始前写阶段文档。
 
 **后续工作**　下文未标明阶段的“全仓审阅第 N 项”仍指[阶段 A 全仓审阅](./reviews/2026-12-08-phase-a.md)。

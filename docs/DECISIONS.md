@@ -983,3 +983,9 @@ Router 是什么：
 - 和同类产品不同的地方：dots、Grok Bot 的前台 agent 自己聊天、自己办小事，Claude Projects 的协调者当场回答小问题。TGA 把它拆成 Router 和《日常》，每句小话多一次 Router 的请求，换来 Router 不忙、上下文干净。
 
 调研见 docs/research/agent-router.md，细节见 docs/phases/phase-c-1.md。
+
+## 2026-12-15 发给 Router 的话一律排队（C-1）
+
+开发者在 Router 正忙时又发的话，不并进 Router 正在做的那一轮，一律排队（pi-durable 的 `followUp`），等那一轮做完再单独做一轮；客户端要求插话也按排队。worker 和其他对话不变，照旧插话。
+
+理由：C-1 第 1 步实测，插话会把后来的话并进同一轮；派活带"这一轮里开发者说的话"，前一句就会被再带一遍，可能发给不该收的 worker。排队以后每轮正好一句，派活带的就是这一句，也和"开发者每说一句，Router 都回一句"对得上。Router 一轮只有几秒，排队比插话多等的时间很少。另一种做法是保持插话、派活只带上次派活以后新来的话，要多一段找条目的逻辑，没有选。
