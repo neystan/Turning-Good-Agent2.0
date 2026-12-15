@@ -272,7 +272,7 @@ async function conversationCount(server: Server): Promise<number> {
 }
 
 describe("Router 的请求", () => {
-	it("Router 只有基本说明和工具 worker，用户消息带发送时间、末尾附卡片；worker 照旧有 TGA 的片段和工具，没有 Router 的", async () => {
+	it("Router 只选用 tga-router：只有基本说明和工具 worker，用户消息带发送时间、末尾附卡片；worker 选用其余的扩展，照旧有 TGA 的片段和工具，没有 Router 的", async () => {
 		const dataDir = await tempDataDir();
 		await writeFile(join(dataDir, "TGA.md"), "## 用户\n称呼：小林\n");
 		const script = new Script();
@@ -283,6 +283,8 @@ describe("Router 的请求", () => {
 		expect(Object.keys(asked!.sections)).toEqual(["router"]);
 		expect(asked!.sections.router).toBe(`<router>\n${ROUTER_PROMPT}\n</router>`);
 		expect(asked!.tools).toEqual(["worker"]);
+		// 挂在 #1 名下的记忆整理任务不靠 #1 选用的扩展（dreaming/task.ts 的 dreamingTask()），所以 #1 只有这一个。
+		expect((await router.agent(ctx)).extensions.map((extension) => extension.name)).toEqual(["tga-router"]);
 		expect(asked!.lastUser).toMatch(STAMP);
 		expect(asked!.lastUser.replace(STAMP, "")).toBe(`你好\n\n${CARD_HEAD}\n#${daily.id} 日常｜还没有回答过`);
 		// 存下来的消息不带时间和卡片。
@@ -297,6 +299,11 @@ describe("Router 的请求", () => {
 		expect(workerRequest.tools).toContain("subagent");
 		expect(workerRequest.tools).not.toContain("worker");
 		expect(workerRequest.lastUser).not.toContain(CARD_HEAD);
+		expect((await daily.agent(ctx)).extensions.map((extension) => extension.name)).toEqual([
+			"coding-tools",
+			"tga",
+			"tga-report",
+		]);
 	});
 
 	it("TGA-Router.md：没有时不放片段 router_md；有内容时放全文；读不了时沿用已经显示的，后端日志记一行；删掉以后撤掉", async () => {

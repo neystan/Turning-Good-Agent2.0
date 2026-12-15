@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, Harness, Report } from "@earendil-works/pi-durable";
 import { removeLeftoverTemps } from "../shared/atomic-write.ts";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
-import { dreamingExtension } from "./dreaming/task.ts";
+import { type DreamingTask, dreamingTask } from "./dreaming/task.ts";
 import { type Execution, openExecution } from "./execution-env.ts";
 import { tgaExtension } from "./extension.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
@@ -66,6 +66,8 @@ export type Server = {
 	root: Conversation;
 	/** 《日常》：后端启动时确保存在的 worker（阶段文档 C-1 的 6.1）。测试在它里面和 TGA 对话。 */
 	daily: Conversation;
+	/** 后端装上的整理任务的定义（dreaming/task.ts 的 dreamingTask()）。测试用它启用记忆整理（setDreamModel()）。 */
+	dreaming: DreamingTask;
 	/** 访问令牌，握手时检查。 */
 	token: string;
 	/** 容器模式下的容器名，就是启动时收到的 sandbox；本机模式下没有。启动信息按它写，不按命令行参数写。 */
@@ -116,7 +118,14 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		const notes = memory;
 		// 处理函数和 Router 的卡片用的时钟和 Harness 的一样：测试传了假时钟时用它，tga serve 用 pi-durable 的默认值 Date.now。
 		const now = options.clock?.now ?? Date.now;
-		// 扩展先注册，等打开数据库并启动调度后才会调用整理任务的钩子、拼 Router 的卡片。
+		// 整理任务的定义：装进 TGA 扩展，也交给网关建任务用。它要的后端服务等打开数据库以后、任务醒来时才取。
+		const dreaming = dreamingTask(() => ({
+			harness: backend.harness,
+			scan: backend.scanSubmissions,
+			memory: notes,
+			dataDir,
+		}));
+		// 扩展先注册，等打开数据库并启动调度后才会用到 Harness 和存储：整理任务醒来、拼 Router 的卡片、写回报。
 		const backend = await openHarness(
 			dataDir,
 			() => modelConfig.current(),
@@ -125,14 +134,8 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 				if (report.kind === "storage_failed") failed.resolve(report.error);
 			},
 			(abortTask) => [
-				tgaExtension(dataDir, { exa, fetch: options.web?.fetch, log }, notes, skills, abortTask),
+				tgaExtension(dataDir, { exa, fetch: options.web?.fetch, log }, notes, skills, abortTask, dreaming),
 				reportExtension(() => backend.scanSubmissions),
-				dreamingExtension(() => ({
-					harness: backend.harness,
-					scan: backend.scanSubmissions,
-					memory: notes,
-					dataDir,
-				})),
 				routerExtension({ dataDir, log, now, harness: () => backend.harness }),
 			],
 			execution.env,
@@ -143,7 +146,17 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		const daily = await harness.conversation(await ensureDaily(harness, defaultModel), BACKGROUND_CONTEXT);
 		if (daily === undefined) throw new Error("《日常》建好以后找不到");
 		mcp = new McpServices(dataDir, backend.registry, log, { sandbox: options.sandbox });
-		gateway = await startGateway({ harness, models: modelConfig, mcp, memory, token, port: options.port, log, now });
+		gateway = await startGateway({
+			harness,
+			models: modelConfig,
+			mcp,
+			memory,
+			dreaming,
+			token,
+			port: options.port,
+			log,
+			now,
+		});
 		// 在监听成功后才联系外部服务。配置、网络异常不影响普通对话，也不记录可能带密钥的异常原文。
 		void mcp.reload().catch(() => log("加载 MCP 服务失败"));
 		// 开始监听以后才接着做上次没做完的工作：端口被占用等启动失败时，上次的模型请求、网页请求不会先重新发出去。
@@ -159,6 +172,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 			memory,
 			root,
 			daily,
+			dreaming,
 			token,
 			sandbox: options.sandbox,
 			failed: failed.promise,

@@ -665,7 +665,12 @@ describe("定时整理和恢复", () => {
 		await clock.advanceTo(day(13));
 		await entered.promise;
 		try {
-			await setDreamModel(server.harness, { provider: "faux", modelId: "faux-1" }, clock.options.now);
+			await setDreamModel(
+				server.harness,
+				server.dreaming,
+				{ provider: "faux", modelId: "faux-1" },
+				clock.options.now,
+			);
 			await memory.editNote("n13", "青禾演示修改后", writer);
 			await ask(server.daily, "本轮之后");
 		} finally {

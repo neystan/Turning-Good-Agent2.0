@@ -21,6 +21,7 @@ import { timeParts } from "../shared/time-parts.ts";
 import { bashWrap } from "./background/bash.ts";
 import { backgroundTask } from "./background/command.ts";
 import { isCompactionSummary } from "./compaction-summary.ts";
+import type { DreamingTask } from "./dreaming/task.ts";
 import { SANDBOX_WORKSPACE, WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
 import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools.ts";
@@ -232,7 +233,9 @@ async function skillsSectionFor(env: ExecutionEnv | undefined, skills: Skills): 
  *   换到 Windows 上打开 Linux 上建的 tga.db 时，留下的任务照常能结束；
  * - 子 agent：工具 subagent（排在 schedule 后面）、送信任务 tga.relay（relayTask，送回的消息按 subagentReport 写）、
  *   锚任务 tga.subagent-anchor。子对话去掉的工具、子 agent 的说明由 subagent 工具在派的时候写进子对话；
- *   子对话的执行环境由 harness.ts 交给 Harness 的工厂按文档 tga.subagent 建（subagent/child.ts）。
+ *   子对话的执行环境由 harness.ts 交给 Harness 的工厂按文档 tga.subagent 建（subagent/child.ts）；
+ * - 记忆整理的任务 tga.dreaming：dreaming 是 serve.ts 建好的定义（dreaming/task.ts 的 dreamingTask()，带着后端服务），
+ *   这里只把它装上；任务建在 #1 上，pi-durable 按名字找到它，和 #1 选用哪些扩展无关。
  * 系统时区在建扩展时（后端启动时）读一次，片段、时间标记、定时任务和后台命令都用它，所以改了系统时区要重启后端才生效。
  */
 export function tgaExtension(
@@ -241,6 +244,7 @@ export function tgaExtension(
 	memory: Memory,
 	skills: Skills,
 	abortTask: AbortTask,
+	dreaming: DreamingTask,
 ): Extension<ToolRegistration> {
 	const timeZone = SYSTEM_TIME_ZONE;
 	const schedule = scheduleTask(timeZone);
@@ -257,7 +261,7 @@ export function tgaExtension(
 			createScheduleTool(schedule, timeZone, abortTask),
 			createSubagentTool(relay),
 		],
-		tasks: [schedule, background, relay, anchorTask],
+		tasks: [schedule, background, relay, anchorTask, dreaming],
 		sections: [
 			section("tga_md", async () => tgaMdSection(await readTgaMd(dataDir))),
 			section("memory", () => MEMORY_SECTION),

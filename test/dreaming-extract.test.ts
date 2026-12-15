@@ -56,7 +56,7 @@ describe("记忆整理只读新增原话", () => {
 	it("先固定所有对话截止点。提取中前台可用，下一次才看到后来消息，跳过子对话和图片", async () => {
 		const { server, faux, extract } = await start(await tempDataDir());
 		const { harness, root } = server;
-		await setDreamModel(harness, dream, Date.now);
+		await setDreamModel(harness, server.dreaming, dream, Date.now);
 		const other = await newConversation(server);
 		const image = await newConversation(server);
 		await harness.commit(async (tx) => {
@@ -128,7 +128,7 @@ describe("记忆整理只读新增原话", () => {
 		faux.setResponses([fauxAssistantMessage("旧回答")]);
 		await ask(root, "旧问题");
 		expect((await extract()).usage).toEqual([]);
-		await setDreamModel(harness, dream, Date.now);
+		await setDreamModel(harness, server.dreaming, dream, Date.now);
 		const state = await harness.snapshot(DreamingDoc, ctx);
 		expect((await extract()).usage).toEqual([]);
 		const tgaMd = "## 用户\n用中文回答。\n";
@@ -198,7 +198,7 @@ describe("记忆整理只读新增原话", () => {
 
 	it("新对话从头读。四种自动输入全排除，只剩模型的文字汇报也提取", async () => {
 		const { server, faux, extract } = await start(await tempDataDir());
-		await setDreamModel(server.harness, dream, Date.now);
+		await setDreamModel(server.harness, server.dreaming, dream, Date.now);
 		const other = await newConversation(server);
 		const replies = ["提醒已送达", "后台工作完成", "子任务结论", "超时汇报"];
 		faux.setResponses(replies.map((reply) => fauxAssistantMessage(reply)));
@@ -227,7 +227,7 @@ describe("记忆整理只读新增原话", () => {
 
 	it("压缩后仍按原编号还原所有片段，不读摘要或工具结果", async () => {
 		const { server, faux, extract } = await start(await tempDataDir(), { contextWindow: 30_000 });
-		await setDreamModel(server.harness, dream, Date.now);
+		await setDreamModel(server.harness, server.dreaming, dream, Date.now);
 		const { root } = server;
 		const answer: FauxResponseFactory = ({ messages }) => {
 			const first = messages[0];
@@ -270,7 +270,7 @@ describe("候选的校验、分段和错误", () => {
 		const dir = await tempDataDir();
 		const { server, faux, extract } = await start(dir);
 		const { root, harness } = server;
-		await setDreamModel(harness, dream, Date.now);
+		await setDreamModel(harness, server.dreaming, dream, Date.now);
 		faux.setResponses([fauxAssistantMessage("已汇报完成")]);
 		const submission = await root.submit({ type: "input", content: "通知", requestId: "schedule:5" }, ctx);
 		await submission.wait(ctx);
@@ -300,7 +300,7 @@ describe("候选的校验、分段和错误", () => {
 	});
 	it("格式错误只纠正一次，拒绝空白、额外字段和未发送的编号。纠正也计用量", async () => {
 		const { server, faux, extract } = await start(await tempDataDir());
-		await setDreamModel(server.harness, dream, Date.now);
+		await setDreamModel(server.harness, server.dreaming, dream, Date.now);
 		faux.setResponses([fauxAssistantMessage("好")]);
 		await ask(server.root, "演示改到周五");
 		const [id] = await userEntryIds(server.root);
@@ -331,7 +331,7 @@ describe("候选的校验、分段和错误", () => {
 	it("截断后按问答重新分段，拒绝跨段引用，保留成功段，认证失败就停止本轮", async () => {
 		const { server, faux, extract } = await start(await tempDataDir());
 		const { root } = server;
-		await setDreamModel(server.harness, dream, Date.now);
+		await setDreamModel(server.harness, server.dreaming, dream, Date.now);
 		faux.setResponses([fauxAssistantMessage("好"), fauxAssistantMessage("收到")]);
 		await ask(root, "第一个问题");
 		await ask(root, "第二个问题");

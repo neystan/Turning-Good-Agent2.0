@@ -187,7 +187,7 @@ describe("第二阶段按批生成方案", () => {
 			"passage: 先给结论": [0, 0, 1],
 		});
 		const { root, harness } = server;
-		await setDreamModel(harness, dream, Date.now);
+		await setDreamModel(harness, server.dreaming, dream, Date.now);
 		faux.setResponses([fauxAssistantMessage("只在第一阶段出现的回答")]);
 		await ask(root, "确认演示改期、测试订单、封面及回答方式");
 		const [id] = await userEntryIds(root);

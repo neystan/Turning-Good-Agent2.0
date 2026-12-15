@@ -18,7 +18,6 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
-import { DREAMING_EXTENSION } from "./dreaming/task.ts";
 import type { Execution } from "./execution-env.ts";
 import { ROUTER_EXTENSION } from "./router/extension.ts";
 import type { AbortTask } from "./schedule/tool.ts";
@@ -31,28 +30,22 @@ import { subagentEnv } from "./subagent/child.ts";
 export type Clock = { readonly now: () => number; readonly setTimer: SetTimer };
 
 /**
- * 只给 Router（#1）选用的扩展（阶段文档 C-1 的 6.1）：Router 的扩展，和记忆整理的扩展（整理任务建在 #1 上，
- * 要在 #1 选用的扩展里找到它的钩子）。它们不在默认选用里，worker 和子对话都没有。
- */
-export const ROUTER_SELECTION: readonly string[] = [ROUTER_EXTENSION, DREAMING_EXTENSION];
-
-/**
- * 默认选用的扩展：注册表里装了的，去掉只给 Router 的，按安装的先后。Harness 每次用到设置时都调它，所以启动后才装的
- * MCP 扩展一装上，worker 下一次请求就有它的工具（第 1 步核实）。其余设置用 pi-durable 的默认值。
+ * 默认选用的扩展：注册表里装了的，去掉 Router 的（只给 #1 选用，阶段文档 C-1 的 6.1），按安装的先后。Harness 每次用到
+ * 设置时都调它，所以启动后才装的 MCP 扩展一装上，worker 下一次请求就有它的工具（第 1 步核实）。其余设置用 pi-durable 的默认值。
  */
 export function defaultSettings(registry: RegistryReader<ToolRegistration>): HarnessSettings {
 	return {
 		extensions: registry
 			.snapshot()
 			.installed()
-			.filter((extension) => !ROUTER_SELECTION.includes(extension.name)),
+			.filter((extension) => extension.name !== ROUTER_EXTENSION),
 	};
 }
 
 /**
  * 打开数据目录下的 tga.db 和 Harness。不调用 resume()：上次没做完的工作（比如没答完的回答）等调用方开始监听以后
  * 再接着做（startServer()），免得启动失败时已经把模型请求和网页请求重新发出去了。
- * 注册表先装上 pi 的 CodingTools（读、写、编辑、bash），再按顺序装上 extensions 给的应用扩展（TGA 扩展、记忆整理、Router）。
+ * 注册表先装上 pi 的 CodingTools（读、写、编辑、bash），再按顺序装上 extensions 给的应用扩展（TGA 扩展、回报、Router）。
  * worker 和子对话用默认选用的扩展（defaultSettings()），Router 只选它自己的（ensureRootConversation()）。
  * 启动方在服务就绪时经同一注册表装入获准的 MCP 工具。
  * 工具的执行环境由 env 按对话建（execution-env.ts 的 Execution.env），经 subagentEnv() 交给 Harness：子对话的工作文件夹
@@ -97,17 +90,19 @@ export async function openHarness(
 }
 
 /**
- * 确保根对话（Router，#1）存在，并让它只选用 ROUTER_SELECTION 里的扩展（阶段文档 C-1 的 6.1）。根对话已存在时，
+ * 确保根对话（Router，#1）存在，并让它只选用 Router 的扩展（阶段文档 C-1 的 6.1）。根对话已存在时，
  * pi-durable 直接返回它并忽略 agent 参数，所以默认模型只在第一次创建时用到，之后根对话一直用它创建时的模型；
- * 扩展每次启动都再配置一遍，已经是这样时不写任何东西（第 1 步核实）。
+ * 扩展每次启动都再配置一遍，已经是这样时不写任何东西（第 1 步核实）。挂在 #1 名下的整理任务不靠 #1 选用的扩展
+ * （dreaming/task.ts 的 dreamingTask()）。
  */
 export async function ensureRootConversation(
 	harness: Harness,
 	registry: RegistryReader<ToolRegistration>,
 	model: ModelRef,
 ): Promise<Conversation> {
-	const snapshot = registry.snapshot();
-	const extensions = ROUTER_SELECTION.flatMap((name) => snapshot.extension(name) ?? []);
+	const router = registry.snapshot().extension(ROUTER_EXTENSION);
+	if (router === undefined) throw new Error("没有装上 Router 的扩展");
+	const extensions = [router];
 	const root = await harness.root(BACKGROUND_CONTEXT, { agent: { model, extensions } });
 	await root.configure({ extensions }, BACKGROUND_CONTEXT);
 	return root;

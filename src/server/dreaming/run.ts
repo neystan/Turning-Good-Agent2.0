@@ -10,11 +10,11 @@ import { type Range, type ScanSubmissions, selectRanges } from "./source.ts";
 import { DreamingDoc, type Run } from "./state.ts";
 import { type Intent, profileWritten, StalePlan, writeBatch } from "./write.ts";
 
+/** 整理要用的后端服务：Harness、存储的提交记录、数据目录和记忆。定义整理任务时交给它（task.ts 的 dreamingTask()）。 */
 export type Services = { harness: Harness; scan: ScanSubmissions; dataDir: string; memory: Memory };
-export type Hooks = { services: () => Services };
 export type Checkpoint = { phase: "wait"; due: number } | { phase: "wake"; due: number };
 const MAX_ATTEMPTS = 3;
-type Runtime = TaskRuntime<{ firstDue: number }, Checkpoint, null, Hooks>;
+type Runtime = TaskRuntime<{ firstDue: number }, Checkpoint, null, object>;
 
 /** 关闭整理拦下了还没保存清单的方案。移出当前批次，不算文件冲突或单项失败。 */
 class DreamingDisabled extends Error {}
@@ -72,18 +72,17 @@ function removeBatch(run: Run, items: Candidate[]) {
 	if (!run.groups[0].length) run.groups.shift();
 }
 
-/** 所有断点和进度走任务的同一条提交队列，保存期间别的客户端仍可换下一轮的模型。 */
+/**
+ * 所有断点和进度走任务的同一条提交队列，保存期间别的客户端仍可换下一轮的模型。services 是定义整理任务时交进来的，
+ * 不经钩子取：钩子只在任务所在对话选用的扩展里找，整理任务挂在 Router（#1）名下，Router 不选用 TGA 扩展。
+ */
 export async function runDreaming(
 	runtime: Runtime,
 	due: number,
 	context: Context,
 	nextWake: (after: number) => number,
+	services: Services,
 ) {
-	let services: Services | undefined;
-	await runtime.hooks.each("services", (get) => {
-		services = get();
-	});
-	if (!services) throw new Error("缺少整理所需的后端服务");
 	const { harness, scan, dataDir, memory } = services;
 	const models = runtime.models;
 	// 交给模型请求的时间和后台时钟一致。

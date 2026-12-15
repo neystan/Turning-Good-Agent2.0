@@ -215,12 +215,13 @@ describe("系统提示片段的内容", () => {
 	});
 
 	it("片段拿不到 TGA 的执行环境时抛错，不返回空：这样 pi-durable 沿用已经显示的内容", async () => {
-		// 片段 environment、skills 用不到记忆和取消定时任务的函数；skill 的目录在看文件夹之前就因为没有执行环境抛错。
+		// 片段 environment、skills 用不到记忆、取消定时任务的函数和整理任务的定义；skill 的目录在看文件夹之前就因为没有执行环境抛错。
 		const sections = tgaExtension(
 			"data",
 			{ exa: new ExaConnection(), log: () => {} },
 			undefined as never,
 			new Skills("data", () => {}),
+			undefined as never,
 			undefined as never,
 		).sections;
 		const environment = sections?.find((item) => item.key === "environment");

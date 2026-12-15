@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
 import { listConversations } from "./conversations.ts";
-import { DreamingDoc, setDreamModel } from "./dreaming/task.ts";
+import { DreamingDoc, type DreamingTask, setDreamModel } from "./dreaming/task.ts";
 import { RESERVED_REQUEST_PREFIXES } from "./header-line.ts";
 import type { McpServices } from "./mcp/services.ts";
 import type { Memory } from "./memory/memory.ts";
@@ -32,6 +32,8 @@ export type HandlerContext = {
 	readonly mcp: Pick<McpServices, "reload">;
 	/** 笔记：取附上记录。 */
 	readonly memory: Memory;
+	/** 后端装上的整理任务的定义：启用记忆整理时用它建任务（setDreamModel()）。 */
+	readonly dreaming: DreamingTask;
 	/** 后端是否正在关闭：关闭期间出的错一律回 unavailable。 */
 	readonly closing: () => boolean;
 	/** 写后端日志。不能写入令牌、密钥和对话内容。 */
@@ -324,7 +326,7 @@ function setModel(context: HandlerContext, request: SetModelRequest): Promise<nu
  */
 async function applyModel(context: HandlerContext, request: SetModelRequest): Promise<null> {
 	if (request.model === null) {
-		await setDreamModel(context.harness, null, context.now);
+		await setDreamModel(context.harness, context.dreaming, null, context.now);
 		return null;
 	}
 	const conversation =
@@ -336,7 +338,8 @@ async function applyModel(context: HandlerContext, request: SetModelRequest): Pr
 		const hint = problems === undefined ? "" : "（models.json 有问题，用 /model 看看）";
 		throw new RequestError("not_found", `没有模型 ${provider}/${modelId}${hint}`);
 	}
-	if (conversation === undefined) await setDreamModel(context.harness, { provider, modelId }, context.now);
+	if (conversation === undefined)
+		await setDreamModel(context.harness, context.dreaming, { provider, modelId }, context.now);
 	else await conversation.configure({ model: { provider, modelId } }, BACKGROUND_CONTEXT);
 	return null;
 }
