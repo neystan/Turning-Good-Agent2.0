@@ -14,7 +14,7 @@ import { FakeClock } from "./fixtures/fake-clock.ts";
 import { fakeMcp, reload } from "./fixtures/fake-mcp.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
 import { ask, calls, entries, results, start, tempDataDir } from "./fixtures/memory-server.ts";
-import { connect } from "./fixtures/test-client.ts";
+import { connect, createWorker } from "./fixtures/test-client.ts";
 import { messageText } from "./fixtures/view.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -81,25 +81,25 @@ describe("MCP 在后台对话中的权限", () => {
 			]);
 		}
 		faux.setResponses(Array.from({ length: 14 }, () => respond));
-		await ask(server.root, "派发");
+		await ask(server.daily, "派发");
 		await vi.waitFor(() => expect(replies).toBe(1), { timeout: 5000 });
-		await server.root.waitForIdle(ctx);
-		const first = (await results(server.root))[0]!;
+		await server.daily.waitForIdle(ctx);
+		const first = (await results(server.daily))[0]!;
 		childId = first.details?.id as string;
 		const child = await server.harness.conversation(first.details?.conversationId as ConversationId, ctx);
 		expect(child).toBeDefined();
 		await configure(dir, site.url, ["post"]);
 		expect((await reload(client)).items[0]?.tools).toBe(1);
-		await ask(server.root, "再次派发");
+		await ask(server.daily, "再次派发");
 		await vi.waitFor(() => expect(replies).toBe(2), { timeout: 5000 });
-		await server.root.waitForIdle(ctx);
+		await server.daily.waitForIdle(ctx);
 		expect(seen).toEqual([[LOOKUP], [POST]]);
 		const found = await results(child!);
 		expect(found.map((item) => item.isError)).toEqual([false, true, true, false]);
 		expect(found[0]?.text).toBe(`${MCP_CONTENT_NOTICE}示例结果`);
 		expect(site.calls().map((call) => call?.name)).toEqual(["lookup", "post"]);
 		expect(
-			JSON.stringify([requests, logs, client.messages, await entries(child!), await entries(server.root)]),
+			JSON.stringify([requests, logs, client.messages, await entries(child!), await entries(server.daily)]),
 		).not.toContain(SECRET);
 	}, 15000);
 
@@ -126,8 +126,8 @@ describe("MCP 在后台对话中的权限", () => {
 			tick,
 			fauxAssistantMessage("第二次"),
 		]);
-		await ask(server.root, "安排检查");
-		const label = (await results(server.root))[0]!.details?.id as string;
+		await ask(server.daily, "安排检查");
+		const label = (await results(server.daily))[0]!.details?.id as string;
 		const id = Number(label.slice(1)) as TaskId;
 		for (const minute of [1, 2]) {
 			await vi.waitFor(async () => expect((await server.harness.getTask(id, ctx))?.state.status).toBe("sleeping"));
@@ -136,13 +136,13 @@ describe("MCP 在后台对话中的权限", () => {
 				expect((await reload(client)).items[0]).toMatchObject({ connected: true, tools: 0 });
 			}
 			await clock.advanceTo(t0 + minute * 60_000);
-			await vi.waitFor(async () => expect(await results(server.root)).toHaveLength(1 + 2 * minute), {
+			await vi.waitFor(async () => expect(await results(server.daily)).toHaveLength(1 + 2 * minute), {
 				timeout: 5000,
 			});
-			await server.root.waitForIdle(ctx);
+			await server.daily.waitForIdle(ctx);
 		}
 		expect(seen).toEqual([[LOOKUP], []]);
-		expect((await results(server.root)).slice(1).map((item) => item.isError)).toEqual([false, true, true, true]);
+		expect((await results(server.daily)).slice(1).map((item) => item.isError)).toEqual([false, true, true, true]);
 		expect(site.calls().map((call) => call?.name)).toEqual(["lookup"]);
 	}, 15000);
 });
@@ -174,17 +174,17 @@ describe("MCP 后端的启动、恢复和关闭", () => {
 				return fauxAssistantMessage("重连成功");
 			},
 		]);
-		await ask(server.root, "查一次并退出");
-		expect((await server.root.agent(ctx)).tools.filter((t) => t.name.startsWith("mcp__"))).toHaveLength(0);
+		await ask(server.daily, "查一次并退出");
+		expect((await server.daily.agent(ctx)).tools.filter((t) => t.name.startsWith("mcp__"))).toHaveLength(0);
 		expect(await reload(client)).toEqual(first);
-		await ask(server.root, "再次查询");
-		const found = await results(server.root);
+		await ask(server.daily, "再次查询");
+		const found = await results(server.daily);
 		expect(found.map((item) => item.isError)).toEqual([false, true, false]);
 		for (const index of [0, 2]) {
 			const reply = JSON.parse(found[index]!.text.slice(MCP_CONTENT_NOTICE.length));
 			expect(reply).toMatchObject({ credential: "A", calls: ["lookup"] });
 		}
-		const visible = JSON.stringify([messages, logs, client.messages, await entries(server.root)]);
+		const visible = JSON.stringify([messages, logs, client.messages, await entries(server.daily)]);
 		for (const value of [env.TGA_EXAMPLE_A, hidden, "虚构诊断", broken.command, "stdio-mcp.mjs"])
 			expect(visible).not.toContain(value);
 	}, 15000);
@@ -222,8 +222,10 @@ describe("MCP 后端的启动、恢复和关闭", () => {
 		expect(first.port).toBeDefined();
 		const client = await connect(first.port!, token);
 		expect((await reload(client)).items[0]?.tools).toBe(1);
+		// #1 是 Router，没有 MCP 工具：新建一个 worker 在里面提交。
+		const workerId = (await createWorker(client)) as ConversationId;
 		expect(
-			await client.request({ type: "submit", conversationId: 1, requestId: "publish", text: "提交一次" }),
+			await client.request({ type: "submit", conversationId: workerId, requestId: "publish", text: "提交一次" }),
 		).toMatchObject({ ok: true });
 		await vi.waitFor(() => expect(site.calls()).toHaveLength(1), { timeout: 5000 });
 		await killChild(first.child);
@@ -241,15 +243,17 @@ describe("MCP 后端的启动、恢复和关闭", () => {
 		const server = await startServer({ dataDir: dir, port: 0, models, log: () => {} });
 		onTestFinished(() => server.close());
 		await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5000 });
-		await server.root.waitForIdle(ctx);
+		const worker = await server.harness.conversation(workerId, ctx);
+		if (worker === undefined) throw new Error(`重启以后找不到对话 ${workerId}`);
+		await worker.waitForIdle(ctx);
 		expect(seen[0]).toContain("was interrupted");
 		expect(seen[0]).not.toContain(SECRET);
-		expect(await results(server.root)).toEqual([
+		expect(await results(worker)).toEqual([
 			expect.objectContaining({ toolName: POST, isError: true, text: expect.stringContaining("was interrupted") }),
 		]);
 		const second = await connect(server.port, server.token);
 		expect((await reload(second)).items[0]).toMatchObject({ connected: true, tools: 1 });
-		await ask(server.root, "你好");
+		await ask(worker, "你好");
 		expect(site.calls().map((call) => call?.name)).toEqual(["post"]);
 	}, 25000);
 

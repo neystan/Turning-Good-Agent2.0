@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, Harness, Report } from "@earendil-works/pi-durable";
 import { removeLeftoverTemps } from "../shared/atomic-write.ts";
 import { acquireLock, defaultDataDir, loadOrCreateToken } from "./data-dir.ts";
+import { dreamingExtension } from "./dreaming/task.ts";
 import { type Execution, openExecution } from "./execution-env.ts";
 import { tgaExtension } from "./extension.ts";
 import { type Gateway, startGateway } from "./gateway.ts";
@@ -16,6 +17,8 @@ import { prepareEmbedder } from "./memory/embedder.ts";
 import { Memory, type VectorizerLoader } from "./memory/memory.ts";
 import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
+import { routerExtension } from "./router/extension.ts";
+import { ensureDaily } from "./router/worker.ts";
 import { writeBuiltinSkills } from "./skills/builtin.ts";
 import { Skills } from "./skills/catalog.ts";
 import { StartupError } from "./startup-error.ts";
@@ -58,8 +61,10 @@ export type Server = {
 	harness: Harness;
 	/** 记忆：笔记、全文索引和笔记的向量。测试用它等后台的向量工作做完（vectorsIdle()）。 */
 	memory: Memory;
-	/** 根对话（编号 1）。 */
+	/** 根对话（编号 1），就是 Router。 */
 	root: Conversation;
+	/** 《日常》：后端启动时确保存在的 worker（阶段文档 C-1 的 6.1）。测试在它里面和 TGA 对话。 */
+	daily: Conversation;
 	/** 访问令牌，握手时检查。 */
 	token: string;
 	/** 容器模式下的容器名，就是启动时收到的 sandbox；本机模式下没有。启动信息按它写，不按命令行参数写。 */
@@ -75,8 +80,9 @@ export type Server = {
 
 /**
  * 按顺序启动后端：建数据目录（只有自己能进，0700）、加单实例锁、清理上次没写完的临时文件、准备令牌、读取 models.json、
- * 建 Exa 的连接（不联网）和工具的执行环境（不启动守护进程）、打开笔记和全文索引、写进内置的 skill、打开 Harness、确保根对话存在、
- * 开始监听，最后才接着做上次没做完的工作，并在后台发现 MCP 工具、补对话的索引、准备笔记的向量器（给了 embedder 时）。任何一步失败，
+ * 建 Exa 的连接（不联网）和工具的执行环境（不启动守护进程）、打开笔记和全文索引、写进内置的 skill、打开 Harness、
+ * 确保根对话（Router）存在并只选用 Router 的扩展、确保《日常》存在、开始监听，最后才接着做上次没做完的工作，
+ * 并在后台发现 MCP 工具、补对话的索引、准备笔记的向量器（给了 embedder 时）。任何一步失败，
  * 都先释放已经拿到的网关、Harness、Exa 和 MCP 服务的连接、执行环境、全文索引和锁，再把错误抛给调用方。预料之中的失败是 StartupError。
  */
 export async function startServer(options: ServerOptions): Promise<Server> {
@@ -107,7 +113,9 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 		// skill 的目录：这时不读文件夹，每次准备请求时才看一遍（规格 3.18）。
 		const skills = new Skills(dataDir, log);
 		const notes = memory;
-		// 扩展先注册，等打开数据库并启动调度后才会调用整理任务的钩子。
+		// 处理函数和 Router 的卡片用的时钟和 Harness 的一样：测试传了假时钟时用它，tga serve 用 pi-durable 的默认值 Date.now。
+		const now = options.clock?.now ?? Date.now;
+		// 扩展先注册，等打开数据库并启动调度后才会调用整理任务的钩子、拼 Router 的卡片。
 		const backend = await openHarness(
 			dataDir,
 			() => modelConfig.current(),
@@ -115,20 +123,23 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 				log(reportLine(report));
 				if (report.kind === "storage_failed") failed.resolve(report.error);
 			},
-			(abortTask) =>
-				tgaExtension(dataDir, { exa, fetch: options.web?.fetch, log }, notes, skills, abortTask, () => ({
+			(abortTask) => [
+				tgaExtension(dataDir, { exa, fetch: options.web?.fetch, log }, notes, skills, abortTask),
+				dreamingExtension(() => ({
 					harness: backend.harness,
 					scan: backend.scanSubmissions,
 					memory: notes,
 					dataDir,
 				})),
+				routerExtension({ dataDir, log, now, harness: () => backend.harness }),
+			],
 			execution.env,
 			options.clock,
 		);
 		harness = backend.harness;
-		const root = await ensureRootConversation(harness, defaultModel);
-		// 处理函数用的时钟和 Harness 的一样：测试传了假时钟时用它，tga serve 用 pi-durable 的默认值 Date.now。
-		const now = options.clock?.now ?? Date.now;
+		const root = await ensureRootConversation(harness, backend.registry, defaultModel);
+		const daily = await harness.conversation(await ensureDaily(harness, defaultModel), BACKGROUND_CONTEXT);
+		if (daily === undefined) throw new Error("《日常》建好以后找不到");
 		mcp = new McpServices(dataDir, backend.registry, log, { sandbox: options.sandbox });
 		gateway = await startGateway({ harness, models: modelConfig, mcp, memory, token, port: options.port, log, now });
 		// 在监听成功后才联系外部服务。配置、网络异常不影响普通对话，也不记录可能带密钥的异常原文。
@@ -145,6 +156,7 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 			harness,
 			memory,
 			root,
+			daily,
 			token,
 			sandbox: options.sandbox,
 			failed: failed.promise,

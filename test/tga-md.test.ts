@@ -170,29 +170,30 @@ describe("注入", () => {
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses(recordAll(requests, 4));
 		const client = await connect();
+		const worker = await create(client);
 		const other = await create(client);
-		await watch(client, 1);
+		await watch(client, worker);
 		await watch(client, other);
 
-		await ask(client, 1, "你好", 1);
+		await ask(client, worker, "你好", 1);
 		await ask(client, other, "你好", 1);
 		for (const request of requests) {
 			expect(sectionKeys(request)).toEqual(["tga_md", "memory", "environment", "skills"]);
 			expect(sectionsOf(request).get("tga_md")).toBe(tagged("## 用户\n称呼：小林\n"));
 		}
-		expect(systemCount(client, 1)).toBe(1);
+		expect(systemCount(client, worker)).toBe(1);
 		expect(systemCount(client, other)).toBe(1);
 
 		// 不重启后端，直接改文件。
 		await writeFile(path, "\uFEFF## 用户\r\n称呼：小林\r\n喜欢简短的回答\r\n");
-		await ask(client, 1, "再问一个", 2);
+		await ask(client, worker, "再问一个", 2);
 		await ask(client, other, "再问一个", 2);
 		for (const request of requests.slice(2)) {
 			expect(sectionKeys(request)).toEqual(["tga_md", "memory", "environment", "skills"]);
 			expect(sectionsOf(request).get("tga_md")).toBe(tagged("## 用户\n称呼：小林\n喜欢简短的回答\n"));
 			expect(lastSystemKeys(request)).toEqual(["tga_md"]);
 		}
-		expect(systemCount(client, 1)).toBe(2);
+		expect(systemCount(client, worker)).toBe(2);
 		expect(systemCount(client, other)).toBe(2);
 	});
 
@@ -202,33 +203,34 @@ describe("注入", () => {
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses(recordAll(requests, 5));
 		const client = await connect();
-		await watch(client, 1);
+		const worker = await create(client);
+		await watch(client, worker);
 
-		await ask(client, 1, "第 1 个问题", 1);
+		await ask(client, worker, "第 1 个问题", 1);
 		expect(sectionKeys(requests[0]!)).toEqual(["memory", "environment", "skills"]);
-		expect(systemCount(client, 1)).toBe(1);
+		expect(systemCount(client, worker)).toBe(1);
 
 		await writeFile(path, " \n\n");
-		await ask(client, 1, "第 2 个问题", 2);
+		await ask(client, worker, "第 2 个问题", 2);
 		expect(sectionKeys(requests[1]!)).toEqual(["memory", "environment", "skills"]);
-		expect(systemCount(client, 1)).toBe(1);
+		expect(systemCount(client, worker)).toBe(1);
 
 		// 第一次出现：要排在已经显示的 memory、environment 前面，pi-durable 先撤掉已显示的片段，再按顺序全部重加。
 		await writeFile(path, "## 做事规范\n先说结论。\n");
-		await ask(client, 1, "第 3 个问题", 3);
+		await ask(client, worker, "第 3 个问题", 3);
 		expect(sectionKeys(requests[2]!)).toEqual(["tga_md", "memory", "environment", "skills"]);
 		expect(sectionsOf(requests[2]!).get("tga_md")).toBe(tagged("## 做事规范\n先说结论。\n"));
-		expect(systemCount(client, 1)).toBe(3);
+		expect(systemCount(client, worker)).toBe(3);
 
-		await ask(client, 1, "第 4 个问题", 4);
+		await ask(client, worker, "第 4 个问题", 4);
 		expect(sectionsOf(requests[3]!)).toEqual(sectionsOf(requests[2]!));
-		expect(systemCount(client, 1)).toBe(3);
+		expect(systemCount(client, worker)).toBe(3);
 
 		await rm(path);
-		await ask(client, 1, "第 5 个问题", 5);
+		await ask(client, worker, "第 5 个问题", 5);
 		expect(sectionKeys(requests[4]!)).toEqual(["memory", "environment", "skills"]);
 		expect(lastSystemKeys(requests[4]!)).toEqual(["tga_md"]);
-		expect(systemCount(client, 1)).toBe(4);
+		expect(systemCount(client, worker)).toBe(4);
 	});
 
 	it("读不了时沿用这个对话已经显示的内容（还没显示过就不放），后端日志记一行，回答照常进行", async () => {
@@ -237,35 +239,38 @@ describe("注入", () => {
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses(recordAll(requests, 3));
 		const client = await connect();
-		await watch(client, 1);
+		const worker = await create(client);
+		await watch(client, worker);
 		const reports = () => logs.filter((line) => line.startsWith("后台报告 extension_error"));
 
 		// 被换成了文件夹，这个对话还没显示过 TGA.md：不放这个片段。
 		await mkdir(path);
-		await ask(client, 1, "第 1 个问题", 1);
+		await ask(client, worker, "第 1 个问题", 1);
 		expect(sectionKeys(requests[0]!)).toEqual(["memory", "environment", "skills"]);
 		expect(reports()).toHaveLength(1);
 
 		await rm(path, { recursive: true });
 		await writeFile(path, "## 用户\n称呼：小林\n");
-		await ask(client, 1, "第 2 个问题", 2);
+		await ask(client, worker, "第 2 个问题", 2);
 		const shown = tagged("## 用户\n称呼：小林\n");
 		expect(sectionsOf(requests[1]!).get("tga_md")).toBe(shown);
-		const count = systemCount(client, 1);
+		const count = systemCount(client, worker);
 
 		// 显示过以后又读不了：沿用显示过的内容，不写 pi.system。
 		await rm(path);
 		await mkdir(path);
-		await ask(client, 1, "第 3 个问题", 3);
+		await ask(client, worker, "第 3 个问题", 3);
 		expect(sectionKeys(requests[2]!)).toEqual(["tga_md", "memory", "environment", "skills"]);
 		expect(sectionsOf(requests[2]!).get("tga_md")).toBe(shown);
-		expect(systemCount(client, 1)).toBe(count);
+		expect(systemCount(client, worker)).toBe(count);
 		expect(reports()).toHaveLength(2);
 		for (const line of reports()) {
-			expect(line).toMatch(/^后台报告 extension_error（任务 \d+：pi\.generation，对话 1；扩展 tga）：/);
+			expect(line).toMatch(
+				new RegExp(`^后台报告 extension_error（任务 \\d+：pi\\.generation，对话 ${worker}；扩展 tga）：`),
+			);
 			expect(line).toContain("EISDIR");
 		}
-		expect(answers(client.views.get(1)).map((answer) => answer.text)).toEqual([
+		expect(answers(client.views.get(worker)).map((answer) => answer.text)).toEqual([
 			"第 1 条回答",
 			"第 2 条回答",
 			"第 3 条回答",
@@ -525,11 +530,12 @@ describe("经过后端", () => {
 			},
 		]);
 		const client = await connect();
-		await watch(client, 1);
-		await ask(client, 1, "记住，我喜欢简短的回答", 2);
+		const worker = await create(client);
+		await watch(client, worker);
+		await ask(client, worker, "记住，我喜欢简短的回答", 2);
 
 		expect(await readFile(path, "utf8")).toBe("## 用户\n称呼：小林\n喜欢简短的回答\n");
-		const results = entriesOf(client.views.get(1), "pi.tool-result").map(
+		const results = entriesOf(client.views.get(worker), "pi.tool-result").map(
 			(entry) => entry.model?.[0] as unknown as ResultMessage,
 		);
 		expect(results).toHaveLength(1);
@@ -552,10 +558,11 @@ describe("经过后端", () => {
 			fauxAssistantMessage("没改成"),
 		]);
 		const client = await connect();
-		await watch(client, 1);
-		await ask(client, 1, "改一下", 2);
+		const worker = await create(client);
+		await watch(client, worker);
+		await ask(client, worker, "改一下", 2);
 
-		const results = entriesOf(client.views.get(1), "pi.tool-result").map(
+		const results = entriesOf(client.views.get(worker), "pi.tool-result").map(
 			(entry) => entry.model?.[0] as unknown as ResultMessage,
 		);
 		expect(results).toHaveLength(1);

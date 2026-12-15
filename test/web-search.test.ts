@@ -7,6 +7,7 @@ import type { Result } from "../src/protocol/messages.ts";
 import { EXTERNAL_CONTENT_NOTICE } from "../src/server/extension.ts";
 import { createWebSearchTool, describeFailure, ExaConnection, type ExaOptions } from "../src/server/web/web-search.ts";
 import { counts, EXA_RESULTS, startFakeExa, toolCalls } from "./fixtures/fake-exa.ts";
+import { createWorker } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, entriesOf, isIdle } from "./fixtures/view.ts";
 
@@ -263,14 +264,15 @@ describe("经过后端", () => {
 			fauxAssistantMessage("搜完了"),
 		]);
 		const client = await connect();
-		okValue(await client.request({ type: "watch", conversationId: 1 }));
-		okValue(await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "搜一下" }));
+		const worker = await createWorker(client);
+		okValue(await client.request({ type: "watch", conversationId: worker }));
+		okValue(await client.request({ type: "submit", conversationId: worker, requestId: "r-1", text: "搜一下" }));
 		await client.waitFor(() => {
-			const view = client.views.get(1);
+			const view = client.views.get(worker);
 			return isIdle(view) && answers(view).at(-1)?.text === "搜完了" ? true : undefined;
 		});
 		// 结果按完成的先后写入，参数不对的那个先完成，所以按是否出错来找。
-		const results = entriesOf(client.views.get(1), "pi.tool-result").map(
+		const results = entriesOf(client.views.get(worker), "pi.tool-result").map(
 			(entry) => entry.model?.[0] as unknown as ResultMessage,
 		);
 		expect(results).toHaveLength(2);

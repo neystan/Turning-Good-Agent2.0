@@ -1,15 +1,26 @@
 // B-10：所有主对话共用一个整理模型和一份后台调度。进度按对话编号分开，和客户端当前看的对话无关。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineTask, type Harness, type ModelRef, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import {
+	defineExtension,
+	defineTask,
+	type Extension,
+	type Harness,
+	hook,
+	type ModelRef,
+	ROOT_CONVERSATION_ID,
+	type ToolRegistration,
+} from "@earendil-works/pi-durable";
 import { latestEntries } from "../memory/history.ts";
 import { nextRun, SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
 import { errorCode } from "../text-file.ts";
-import { type Checkpoint, type Hooks, runDreaming } from "./run.ts";
+import { type Checkpoint, type Hooks, runDreaming, type Services } from "./run.ts";
 import { DreamingDoc } from "./state.ts";
 export { DreamingDoc };
 
 /** 整理任务的种类名。 */
 const DREAMING_KIND = "tga.dreaming";
+/** 记忆整理的扩展名。 */
+export const DREAMING_EXTENSION = "tga-dreaming";
 
 /** 按系统时区找严格晚于给定时刻的下一个凌晨 3 点。 */
 function nextWake(after: number): number {
@@ -61,6 +72,19 @@ export const dreamingTask = defineTask<{ firstDue: number }, Checkpoint, null, H
 	abort: (_task, runtime, context) =>
 		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
 });
+
+/**
+ * 记忆整理的扩展 tga-dreaming：整理任务和给它后端服务的钩子。整理任务建在 #1 上，任务按它所在的对话选用的扩展找钩子；
+ * #1 是 Router，只选用 Router 的扩展和这一个（harness.ts 的 ROUTER_SELECTION，阶段文档 C-1）。
+ * services 在 Harness 打开以后才拿得到，整理任务醒来时才调用它。
+ */
+export function dreamingExtension(services: () => Services): Extension<ToolRegistration> {
+	return defineExtension<ToolRegistration>({
+		name: DREAMING_EXTENSION,
+		tasks: [dreamingTask],
+		hooks: [hook(dreamingTask, { services })],
+	});
+}
 
 /**
  * 首次启用时在同一次提交里记下起点、创建后台任务、保存模型。关闭后保留唯一任务，重新启用只重设起点。

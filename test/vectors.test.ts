@@ -40,6 +40,17 @@ function recorded(requests: (readonly Message[])[], answer: AssistantMessage) {
 }
 
 /** 在还没启动后端的数据目录里写笔记文件（每条是手写的一行）。name 是 memory/ 下的文件名。 */
+/**
+ * 在 dataDir 上先启动一次后端、拿到《日常》的编号再关掉：测试在《日常》里提问，它的笔记文件要在启动前写好，
+ * 启动时才会补算向量。重新启动以后《日常》还是这一个。
+ */
+async function dailyIdOf(dataDir: string): Promise<number> {
+	const { server } = await start(dataDir);
+	const id = server.daily.id;
+	await server.close();
+	return id;
+}
+
 async function writeNotes(dataDir: string, name: string, title: string, notes: readonly string[]): Promise<void> {
 	const path = join(dataDir, "memory", name);
 	await mkdir(join(path, ".."), { recursive: true });
@@ -104,8 +115,8 @@ describe("自动附上（向量）", () => {
 			recorded(requests, fauxAssistantMessage("好的")),
 			recorded(requests, fauxAssistantMessage("好的")),
 		]);
-		await ask(server.root, CAR.paraphrase);
-		await ask(server.root, CAR.unrelated);
+		await ask(server.daily, CAR.paraphrase);
+		await ask(server.daily, CAR.unrelated);
 
 		expect(attachedContents(userTexts(requests[0] ?? [])[0] ?? "")).toEqual([CAR.insurance]);
 		// "到期"两个字对得上两条，但向量都不像：关键词分太低，不附（B-5 的做法两条都会附上）。
@@ -115,8 +126,10 @@ describe("自动附上（向量）", () => {
 
 	it("只附全局和本对话的；上下文里已经附过的不再附", async () => {
 		const dataDir = await tempDataDir();
+		const dailyId = await dailyIdOf(dataDir);
+		expect(dailyId).not.toBe(2);
 		await writeNotes(dataDir, "global.md", "全局笔记", [CAR.insurance]);
-		await writeNotes(dataDir, "conversations/1.md", "对话 1 的笔记", ["车险报价：A 公司 4200 元"]);
+		await writeNotes(dataDir, `conversations/${dailyId}.md`, `对话 ${dailyId} 的笔记`, ["车险报价：A 公司 4200 元"]);
 		await writeNotes(dataDir, "conversations/2.md", "对话 2 的笔记", ["车险到期前要比价"]);
 		const fake = fakeVectorizer({
 			[`passage: ${CAR.insurance}`]: [1, 0],
@@ -127,14 +140,14 @@ describe("自动附上（向量）", () => {
 		});
 		const { server, faux } = await start(dataDir, {}, async () => fake);
 		await server.memory.vectorsIdle();
-		expect(server.root.id).toBe(1);
+		expect(server.daily.id).toBe(dailyId);
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses([
 			recorded(requests, fauxAssistantMessage("好的")),
 			recorded(requests, fauxAssistantMessage("好的")),
 		]);
-		await ask(server.root, CAR.paraphrase);
-		await ask(server.root, "保单还有什么要注意的？");
+		await ask(server.daily, CAR.paraphrase);
+		await ask(server.daily, "保单还有什么要注意的？");
 
 		expect(attachedContents(userTexts(requests[0] ?? [])[0] ?? "").sort()).toEqual(
 			[CAR.insurance, "车险报价：A 公司 4200 元"].sort(),
@@ -208,7 +221,9 @@ describe("记一条后列出相似的（向量）", () => {
 			"房贷每月 15 号扣款",
 			"苏晴不喜欢吃辣",
 		]);
-		await writeNotes(dataDir, "conversations/1.md", "对话 1 的笔记", [piano]);
+		const dailyId = await dailyIdOf(dataDir);
+		expect(dailyId).not.toBe(2);
+		await writeNotes(dataDir, `conversations/${dailyId}.md`, `对话 ${dailyId} 的笔记`, [piano]);
 		await writeNotes(dataDir, "conversations/2.md", "对话 2 的笔记", [`${piano}，在二楼`]);
 		const fake = fakeVectorizer({
 			[`passage: ${piano}。`]: [1, 0],
@@ -225,9 +240,9 @@ describe("记一条后列出相似的（向量）", () => {
 			calls(["note", { action: "add", scope: "global", content: added }]),
 			fauxAssistantMessage("好的"),
 		]);
-		await ask(server.root, "钢琴课改时间了，记一下");
+		await ask(server.daily, "钢琴课改时间了，记一下");
 
-		const [result] = await results(server.root);
+		const [result] = await results(server.daily);
 		const lines = result?.text.split("\n") ?? [];
 		expect(lines[1]).toBe("这几条可能说的是同一件事；是的话，把旧的改掉或删掉；不是就不用理会，也不用告诉用户：");
 		const listed = lines.slice(2).map((line) => line.replace(/^- /, "").replace(/（[^（]+）$/, ""));
@@ -251,7 +266,7 @@ describe("记一条后列出相似的（向量）", () => {
 		await server.memory.vectorsIdle();
 
 		const outcome = await server.memory.addNote("global", added, "n1", {
-			conversationId: server.root.id,
+			conversationId: server.daily.id,
 			time: Date.now(),
 		});
 		expect(outcome.kind === "added" ? outcome.similar.length : -1).toBe(3);
@@ -264,7 +279,7 @@ describe("向量跟着笔记走", () => {
 		const fake = fakeVectorizer({});
 		const { server } = await start(dataDir, {}, async () => fake);
 		await server.memory.vectorsIdle();
-		const writer = { conversationId: server.root.id, time: Date.now() };
+		const writer = { conversationId: server.daily.id, time: Date.now() };
 
 		await server.memory.addNote("global", CAR.insurance, "n1", writer);
 		expect(fake.calls).toContain(`passage: ${CAR.insurance}`);
@@ -300,7 +315,7 @@ describe("向量跟着笔记走", () => {
 		const fake = fakeVectorizer({});
 		const { server } = await start(dataDir, {}, async () => fake);
 		await server.memory.vectorsIdle();
-		await server.memory.addNote("global", CAR.insurance, "n1", { conversationId: server.root.id, time: Date.now() });
+		await server.memory.addNote("global", CAR.insurance, "n1", { conversationId: server.daily.id, time: Date.now() });
 
 		// 只改内容那一行，编号和来源那一行不动；长度也变了，后端一定看得出文件变了
 		const path = join(dataDir, "memory", "global.md");
@@ -320,7 +335,7 @@ describe("向量跟着笔记走", () => {
 		});
 		const { server, logs } = await start(dataDir, {}, async () => fake);
 		await server.memory.vectorsIdle();
-		const writer = { conversationId: server.root.id, time: Date.now() };
+		const writer = { conversationId: server.daily.id, time: Date.now() };
 		await server.memory.addNote("global", CAR.insurance, "n1", writer);
 		expect((await server.memory.searchNotes(CAR.paraphrase, ["global"], 5)).map((note) => note.id)).toEqual(["n1"]);
 
@@ -347,7 +362,7 @@ describe("向量跟着笔记走", () => {
 
 		const [cat] = await server.memory.searchNotes("橘猫", ["global"], 5);
 		await server.memory.editNote(cat?.id ?? "", "团子是一只狸花猫", {
-			conversationId: server.root.id,
+			conversationId: server.daily.id,
 			time: Date.now(),
 		});
 		release();
@@ -414,7 +429,7 @@ describe("兜底", () => {
 		expect(logs).toContain("向量模型用不了，这次运行照关键词找笔记：下载 model_quantized.onnx 失败：ECONNREFUSED");
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses([recorded(requests, fauxAssistantMessage("好的"))]);
-		await ask(server.root, "我的车险快到期了");
+		await ask(server.daily, "我的车险快到期了");
 		expect(attachedContents(userTexts(requests[0] ?? [])[0] ?? "")).toEqual([CAR.insurance]);
 	});
 
@@ -433,7 +448,7 @@ describe("兜底", () => {
 			recorded(requests, fauxAssistantMessage("好的")),
 		]);
 		fake.failOn = "保单";
-		await ask(server.root, CAR.paraphrase);
+		await ask(server.daily, CAR.paraphrase);
 		fake.failOn = undefined;
 		const conversation = await newConversation(server);
 		await ask(conversation, CAR.paraphrase);

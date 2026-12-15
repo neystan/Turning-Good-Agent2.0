@@ -795,9 +795,12 @@ describe("新建、列出和切换对话", () => {
 		expect(probe.connection.state.error).toBe("没有连上后端，无法读取对话列表");
 		expect(probe.connection.state.conversationId).toBe(1);
 
-		// 后端里确实没有多出对话。
+		// 后端里确实没有多出对话：只有 #1 和后端启动时建的《日常》。
 		const result = await (await connectDirectly()).request({ type: "list" });
-		expect(result).toMatchObject({ ok: true, value: { items: [{ conversationId: 1 }] } });
+		expect(result).toMatchObject({
+			ok: true,
+			value: { items: [{ conversationId: server.daily.id }, { conversationId: 1 }] },
+		});
 	});
 
 	it("新建还没完成时，再新建或切换都不做，提示正在切换对话；完成后又能切换（简易后端）", async () => {
@@ -926,8 +929,10 @@ describe("新建、列出和切换对话", () => {
 		await probe.waitFor(finishedWith("收到"));
 
 		const items = await probe.connection.list();
+		// 还没有消息的按对话编号排，后端启动时建的《日常》比 #1 新。
 		expect(items?.map((item) => [item.conversationId, item.title, item.busy])).toEqual([
 			[created, "新对话里的问题", false],
+			[server.daily.id, "", false],
 			[1, "", false],
 		]);
 		expect(probe.connection.state.error).toBeUndefined();

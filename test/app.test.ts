@@ -8,6 +8,7 @@ import { type Connection, type ConnectionState, type NewProvider, openConnection
 import { AddProviderBox } from "../src/cli/ui/add-provider.ts";
 import { type App, startApp } from "../src/cli/ui/app.ts";
 import type { ConversationSummary, ModelRef, ResultValue } from "../src/protocol/messages.ts";
+import type { Server } from "../src/server/serve.ts";
 import { startFakeExa } from "./fixtures/fake-exa.ts";
 import { startFakeSite, webOptions } from "./fixtures/fake-site.ts";
 import { FakeTerminal } from "./fixtures/fake-terminal.ts";
@@ -128,16 +129,16 @@ function open(state: ConnectionState) {
 }
 
 /**
- * 在假终端上打开界面并连上 port 上的后端，和 tga cli 一样把连接的状态变化交给界面。
+ * 在假终端上打开界面并连上 port 上的后端，和 tga cli 一样把连接的状态变化交给界面。看的是 conversationId，默认 #1。
  * 等到状态栏显示 ready（比如"已连接 · #1 · 空闲 · faux/faux-1"）再返回。
  */
-async function openConnected(port: number, token: string, ready: string): Promise<FakeTerminal> {
+async function openConnected(port: number, token: string, ready: string, conversationId = 1): Promise<FakeTerminal> {
 	const terminal = new FakeTerminal();
 	let app: App | undefined;
 	const connection = openConnection({
 		url: `ws://127.0.0.1:${port}`,
 		token,
-		conversationId: 1,
+		conversationId,
 		onChange: (state) => app?.update(state),
 	});
 	app = startApp(terminal, connection);
@@ -147,6 +148,15 @@ async function openConnected(port: number, token: string, ready: string): Promis
 	});
 	await vi.waitFor(() => expect(screen(terminal)).toContain(ready), { timeout: 10_000 });
 	return terminal;
+}
+
+/**
+ * 在假终端上打开界面，连上后端的《日常》：#1 是 Router，只有工具 worker（阶段文档 C-1），要让模型调用 TGA 的工具时用它。
+ * 等到显示已连接再返回。
+ */
+function openDaily(server: Server): Promise<FakeTerminal> {
+	const { id } = server.daily;
+	return openConnected(server.port, server.token, `已连接 · #${id} · 空闲 · faux/faux-1`, id);
 }
 
 /** 启动用假模型的后端，在假终端上打开界面并连上它。等到显示已连接再返回。 */
@@ -458,7 +468,8 @@ describe("工具调用", () => {
 	});
 
 	it("接上真实的后端：模型调用 bash，界面显示调用行和输出；命令失败时显示红色的原因", async () => {
-		const { terminal, faux } = await openWithServer();
+		const { server, faux } = await startTestServer();
+		const terminal = await openDaily(server);
 		faux.setResponses([
 			fauxAssistantMessage([fauxToolCall("bash", { command: "echo 工具的输出" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage([fauxToolCall("bash", { command: "exit 3" })], { stopReason: "toolUse" }),
@@ -478,7 +489,7 @@ describe("工具调用", () => {
 		const exa = await startFakeExa();
 		const site = await startFakeSite();
 		const { server, faux } = await startTestServer({ web: { exa: { url: exa.url }, fetch: webOptions(site) } });
-		const terminal = await openConnected(server.port, server.token, "已连接 · #1 · 空闲 · faux/faux-1");
+		const terminal = await openDaily(server);
 		faux.setResponses([
 			fauxAssistantMessage(
 				[
@@ -508,7 +519,7 @@ describe("工具调用", () => {
 	it("接上真实的后端：模型调用 edit_tga_md，界面显示删掉和加上的行；对不上原文时显示红色的原因", async () => {
 		const { server, faux, dataDir } = await startTestServer();
 		await writeFile(join(dataDir, "TGA.md"), "## 用户\n称呼：小林\n\n## 做事规范\n先说结论。\n");
-		const terminal = await openConnected(server.port, server.token, "已连接 · #1 · 空闲 · faux/faux-1");
+		const terminal = await openDaily(server);
 		faux.setResponses([
 			fauxAssistantMessage(
 				[
@@ -535,7 +546,7 @@ describe("工具调用", () => {
 
 	it("接上真实的后端：note 的调用行和结果行；下一条消息附上了这条笔记，消息下面显示附上了几条、每条的编号和内容", async () => {
 		const { server, faux } = await startTestServer();
-		const terminal = await openConnected(server.port, server.token, "已连接 · #1 · 空闲 · faux/faux-1");
+		const terminal = await openDaily(server);
 		faux.setResponses([
 			fauxAssistantMessage(
 				[fauxToolCall("note", { action: "add", scope: "global", content: "用户的车险 2027-03-15 到期" })],

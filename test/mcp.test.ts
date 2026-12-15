@@ -82,9 +82,9 @@ describe("HTTP MCP 配置和发现", () => {
 		});
 		await vi.waitFor(() => expect(logs.join("\n")).toContain("mcp.json 有问题"));
 		expect(logs.join("\n")).not.toContain(SECRET);
-		await offered(server.root, 0);
+		await offered(server.daily, 0);
 		faux.setResponses([fauxAssistantMessage("你好")]);
-		await ask(server.root, "你好");
+		await ask(server.daily, "你好");
 		expect(weather.requests).toHaveLength(0);
 	});
 
@@ -106,7 +106,7 @@ describe("HTTP MCP 配置和发现", () => {
 				wrong: { ...common, enabledTools: ["never"] },
 			}),
 		});
-		const tools = await offered(server.root, 4);
+		const tools = await offered(server.daily, 4);
 		await vi.waitFor(() => {
 			expect(logs.join("\n")).toContain("未找到工具 never");
 			expect(logs.join("\n")).toContain("未找到工具 unknown");
@@ -138,17 +138,17 @@ describe("HTTP MCP 配置和发现", () => {
 			call("mcp__only__forecast"),
 			fauxAssistantMessage("查完了"),
 		]);
-		await ask(server.root, "明天带伞吗");
+		await ask(server.daily, "明天带伞吗");
 		expect(requests[0]).toContain("mcp__only__forecast");
 		expect(requests[0]).not.toContain("mcp__only__subscribe");
 		expect(requests[1]).toContain(MCP_CONTENT_NOTICE);
 		expect(weather.calls()).toEqual(Array(2).fill({ name: "forecast", arguments: { city: "示例城" } }));
-		const found = await results(server.root);
+		const found = await results(server.daily);
 		expect(found.map((r) => r.isError)).toEqual([false, false, true, true, true, true]);
 		expect(found[0]?.text).toBe(`${MCP_CONTENT_NOTICE}B 明天晴`);
 		expect(found[1]?.text).toBe(`${MCP_CONTENT_NOTICE}A 明天晴`);
 		for (const denied of found.slice(2)) expect(denied.text).not.toContain("[外部内容]");
-		expect(JSON.stringify([logs, requests, await entries(server.root)])).not.toContain(SECRET);
+		expect(JSON.stringify([logs, requests, await entries(server.daily)])).not.toContain(SECRET);
 		await server.close();
 		expect(weather.requests.filter((r) => r.method === "DELETE")).toHaveLength(5);
 		expect(weather.requests.every((r) => r.headers.authorization === `Bearer ${SECRET}`)).toBe(true);
@@ -169,13 +169,13 @@ describe("HTTP MCP 配置和发现", () => {
 		const { server, faux, logs } = await startTestServer({
 			prepare: config({ catalog: { type: "http", url: site.url } }),
 		});
-		const tools = await offered(server.root, names.length);
+		const tools = await offered(server.daily, names.length);
 		expect(new Set(tools.map((t) => t.name)).size).toBe(4);
 		for (const tool of tools) expect(tool.name).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
 		faux.setResponses([...tools.map((t) => call(t.name)), fauxAssistantMessage("完成")]);
-		await ask(server.root, "查看目录");
+		await ask(server.daily, "查看目录");
 		expect(site.calls().map((c) => c?.name)).toEqual(names);
-		const found = await results(server.root);
+		const found = await results(server.daily);
 		expect(found[0]?.text).toContain('"value": 12');
 		expect(found[1]).toMatchObject({ isError: true, details: { mcpPreview: "找不到商品…" } });
 		expect(found[1]?.text).toContain(`${MCP_CONTENT_NOTICE}找不到商品`);
@@ -183,7 +183,7 @@ describe("HTTP MCP 配置和发现", () => {
 		expect(found[2]?.text).not.toContain(MCP_CONTENT_NOTICE);
 		expect(found[3]?.text.startsWith(MCP_CONTENT_NOTICE)).toBe(true);
 		expect(found[3]?.text).not.toContain("不应看到的结尾");
-		expect(JSON.stringify([logs, await entries(server.root)])).not.toContain(SECRET);
+		expect(JSON.stringify([logs, await entries(server.daily)])).not.toContain(SECRET);
 	});
 
 	it("改名和截短后若与另一个原名冲突，撤下整个服务的工具，其他服务不变", async () => {
@@ -197,12 +197,12 @@ describe("HTTP MCP 配置和发现", () => {
 			}),
 		});
 		const client = await connect();
-		const [original] = await offered(server.root, 2);
+		const [original] = await offered(server.daily, 2);
 		// 从实际清单取适配后的名字，不依赖摘要算法或截短长度。
 		offeredNames.push(original!.name.slice("mcp__catalog__".length));
 		const reloaded = await reload(client);
 		expect(reloaded.items[0]).toMatchObject({ connected: true, tools: 0, problems: ["工具名冲突，未启用该服务"] });
-		expect((await offered(server.root, 1))[0]!.name).toBe("mcp__weather__forecast");
+		expect((await offered(server.daily, 1))[0]!.name).toBe("mcp__weather__forecast");
 		await expect(original!.execute({}, undefined as never, BACKGROUND_CONTEXT)).rejects.toThrow("连接已关闭");
 		expect(site.calls()).toHaveLength(0);
 	});
@@ -227,7 +227,7 @@ describe("HTTP MCP 配置和发现", () => {
 			prepare: config({ duplicate: { type: "http", url: duplicate.url }, site: { type: "http", url: site.url } }),
 		});
 		await vi.waitFor(() => expect(logs.join("\n")).toContain("工具原名重复"));
-		const tools = await offered(server.root, 2);
+		const tools = await offered(server.daily, 2);
 		expect(tools.map((tool) => tool.name)).toEqual(["mcp__site__subscribe", "mcp__site__forecast"]);
 		expect(logs.join("\n")).toContain("参数结构无效");
 		faux.setResponses([
@@ -235,12 +235,12 @@ describe("HTTP MCP 配置和发现", () => {
 			call("mcp__site__forecast", { city: "示例城" }),
 			fauxAssistantMessage("完成"),
 		]);
-		await ask(server.root, "查天气");
-		const found = await results(server.root);
+		await ask(server.daily, "查天气");
+		const found = await results(server.daily);
 		expect(found.map((r) => r.isError)).toEqual([true, false]);
 		expect(found[0]?.text).not.toContain(MCP_CONTENT_NOTICE);
 		expect(found[1]?.text).toContain("明天晴");
-		expect(JSON.stringify([logs, await entries(server.root)])).not.toContain(SECRET);
+		expect(JSON.stringify([logs, await entries(server.daily)])).not.toContain(SECRET);
 	});
 
 	it("清单里有一项不合协议（inputSchema 是 null）：整份清单作废，这个服务不开放任何工具；别的服务照常", async () => {
@@ -256,7 +256,7 @@ describe("HTTP MCP 配置和发现", () => {
 			}),
 		});
 		const client = await connect();
-		expect((await offered(server.root, 1)).map((tool) => tool.name)).toEqual(["mcp__weather__forecast"]);
+		expect((await offered(server.daily, 1)).map((tool) => tool.name)).toEqual(["mcp__weather__forecast"]);
 		const reloaded = await reload(client);
 		expect(reloaded.items).toMatchObject([
 			{ name: "catalog", connected: false, tools: 0, problems: [expect.stringMatching(/^MCP 协议错误（-?\d+）$/)] },
@@ -280,7 +280,7 @@ describe("HTTP MCP 配置和发现", () => {
 				slow: { type: "http", url: slow.url },
 			}),
 		});
-		await offered(server.root, 1);
+		await offered(server.daily, 1);
 		await vi.waitFor(() => {
 			expect(logs.join("\n")).toContain("HTTP 403");
 			expect(logs.join("\n")).toContain("MCP redirect");
@@ -289,7 +289,7 @@ describe("HTTP MCP 配置和发现", () => {
 		expect(redirectTarget.requests).toHaveLength(0);
 		expect(logs.join("\n")).not.toContain(SECRET);
 		faux.setResponses([fauxAssistantMessage("你好")]);
-		await ask(server.root, "你好");
+		await ask(server.daily, "你好");
 		await server.close();
 		expect(slow.requests.at(-1)?.method).toBe("DELETE");
 	});
@@ -360,12 +360,12 @@ describe("所有对话共用的 MCP 重载", () => {
 		const weather = { type: "http", url: site.url, headers: { Authorization: SECRET } };
 		const { server, logs, dataDir, connect } = await startTestServer({ prepare: config({ weather }) });
 		const client = await connect();
-		const [before] = await offered(server.root, 1);
+		const [before] = await offered(server.daily, 1);
 		const status = { name: "weather", type: "http", connected: true, tools: 1, problems: [] };
 		tools = [subscribe];
 		await config({ weather: { headers: weather.headers, url: site.url, type: "http" } })(dataDir);
 		expect(await reload(client)).toEqual({ items: [status] });
-		expect((await offered(server.root, 1))[0]!.name).toBe("mcp__weather__subscribe");
+		expect((await offered(server.daily, 1))[0]!.name).toBe("mcp__weather__subscribe");
 		await expect(before!.execute({ city: "示例城" }, undefined as never, BACKGROUND_CONTEXT)).rejects.toThrow(
 			"连接已关闭",
 		);
@@ -382,7 +382,7 @@ describe("所有对话共用的 MCP 重载", () => {
 		expect(typo.items).toEqual([status]);
 		expect(typo.problems?.length).toBeGreaterThan(0);
 		expect(site.requests.filter((r) => r.method === "tools/list")).toHaveLength(2);
-		expect((await offered(server.root, 1))[0]!.name).toBe("mcp__weather__subscribe");
+		expect((await offered(server.daily, 1))[0]!.name).toBe("mcp__weather__subscribe");
 
 		await config({ weather: { ...weather, url: replacement.url, enabledTools: ["subscribe", "typo"] } })(dataDir);
 		const failed = await reload(client);
@@ -390,14 +390,14 @@ describe("所有对话共用的 MCP 重载", () => {
 			items: [{ ...status, connected: false, tools: 0, problems: ["MCP 服务返回 HTTP 403"] }],
 		});
 		expect(site.requests.at(-1)?.method).toBe("DELETE");
-		await offered(server.root, 0);
+		await offered(server.daily, 0);
 		unavailable = false;
 		expect(await reload(client)).toEqual({ items: [{ ...status, problems: ["未找到工具 typo"] }] });
 		expect(replacement.requests.filter((r) => r.method === "initialize")).toHaveLength(2);
-		await offered(server.root, 1);
+		await offered(server.daily, 1);
 		expect(JSON.stringify([invalid, typo, failed, logs, client.messages])).not.toContain(SECRET);
 		expect(JSON.stringify(client.messages)).not.toContain(site.url);
-		expect(await entries(server.root)).toEqual([]);
+		expect(await entries(server.daily)).toEqual([]);
 	});
 
 	it("甲已发出的调用正常返回，乙拿旧清单调用和已取出的旧工具都不能在撤权后再发请求", async () => {
@@ -413,7 +413,7 @@ describe("所有对话共用的 MCP 重载", () => {
 		const { server, faux, dataDir, connect } = await startTestServer({ prepare: config({ weather }) });
 		const client = await connect();
 		const other = await newConversation(server);
-		const [previous] = await offered(server.root, 1);
+		const [previous] = await offered(server.daily, 1);
 		const name = previous!.name;
 		const seen: boolean[] = [];
 		faux.setResponses([
@@ -430,7 +430,7 @@ describe("所有对话共用的 MCP 重载", () => {
 			},
 			fauxAssistantMessage("甲已结束"),
 		]);
-		const first = ask(server.root, "甲订阅");
+		const first = ask(server.daily, "甲订阅");
 		await vi.waitFor(() => expect(site.calls()).toHaveLength(1));
 		const second = ask(other, "乙订阅");
 		await modelReady.promise;
@@ -439,7 +439,7 @@ describe("所有对话共用的 MCP 重载", () => {
 			expect(await reload(client)).toEqual({
 				items: [{ name: "weather", type: "http", connected: true, tools: 0, problems: [] }],
 			});
-			await offered(server.root, 0);
+			await offered(server.daily, 0);
 			await offered(other, 0);
 			await expect(previous!.execute({}, undefined as never, BACKGROUND_CONTEXT)).rejects.toThrow("连接已关闭");
 			resume.resolve();
@@ -454,12 +454,12 @@ describe("所有对话共用的 MCP 重载", () => {
 			await Promise.all([first, second]);
 		}
 		await vi.waitFor(() => expect(site.requests.filter((r) => r.method === "DELETE")).toHaveLength(1));
-		expect((await results(server.root))[0]?.text).toBe(`${MCP_CONTENT_NOTICE}甲已订阅`);
-		const history = await entries(server.root);
+		expect((await results(server.daily))[0]?.text).toBe(`${MCP_CONTENT_NOTICE}甲已订阅`);
+		const history = await entries(server.daily);
 		await config({})(dataDir);
 		expect(await reload(client)).toEqual({ items: [] });
 		expect(site.requests.filter((r) => r.method === "DELETE")).toHaveLength(2);
-		expect(await entries(server.root)).toEqual(history);
+		expect(await entries(server.daily)).toEqual(history);
 		expect(site.calls()).toHaveLength(1);
 	}, 15000);
 
@@ -524,16 +524,16 @@ describe("所有对话共用的 MCP 重载", () => {
 			prepare: config({ weather: { type: "http", url: site.url } }),
 		});
 		const client = await connect();
-		await offered(server.root, 1);
+		await offered(server.daily, 1);
 		faux.setResponses([call("mcp__weather__subscribe"), fauxAssistantMessage("完成")]);
-		await ask(server.root, "订阅");
-		expect((await results(server.root))[0]?.isError).toBe(true);
-		await offered(server.root, 0);
+		await ask(server.daily, "订阅");
+		expect((await results(server.daily))[0]?.isError).toBe(true);
+		await offered(server.daily, 0);
 		expect((await reload(client)).items[0]).toMatchObject({ connected: true, tools: 1 });
-		await offered(server.root, 1);
+		await offered(server.daily, 1);
 		expect(site.requests.filter((r) => r.method === "initialize")).toHaveLength(2);
 		expect(site.calls()).toHaveLength(1);
-		expect(JSON.stringify([logs, client.messages, await entries(server.root)])).not.toContain(SECRET);
+		expect(JSON.stringify([logs, client.messages, await entries(server.daily)])).not.toContain(SECRET);
 	});
 
 	it("两个客户端同时重载时依次读取，慢服务不阻塞聊天，较早的清单不会覆盖新的", async () => {
@@ -555,15 +555,15 @@ describe("所有对话共用的 MCP 重载", () => {
 		const second = reload(b);
 		try {
 			faux.setResponses([fauxAssistantMessage("你好")]);
-			await ask(server.root, "你好");
+			await ask(server.daily, "你好");
 			expect(b.messages.some((message) => message.type === "result")).toBe(false);
-			await offered(server.root, 0);
+			await offered(server.daily, 0);
 		} finally {
 			finish.resolve();
 		}
 		expect((await first).items[0]).toMatchObject({ name: "slow", connected: true, tools: 1 });
 		expect(await second).toEqual({ items: [] });
-		await offered(server.root, 0);
+		await offered(server.daily, 0);
 		expect(slow.requests.at(-1)?.method).toBe("DELETE");
 	});
 });
@@ -590,23 +590,23 @@ describe("stdio MCP 服务", () => {
 		};
 		const { server, connect, dataDir, faux } = await startTestServer({ prepare: config({ catalog }) });
 		const client = await connect();
-		await offered(server.root, 1);
+		await offered(server.daily, 1);
 		faux.setResponses([
 			call("mcp__catalog__lookup"),
 			fauxAssistantMessage("第一次"),
 			call("mcp__catalog__lookup"),
 			fauxAssistantMessage("第二次"),
 		]);
-		await ask(server.root, "先查");
+		await ask(server.daily, "先查");
 		expect(await reload(client)).toEqual({
 			items: [{ name: "catalog", type: "stdio", connected: true, tools: 1, problems: [] }],
 		});
-		await ask(server.root, "再查");
-		const [first, second] = (await results(server.root)).map((r) => readLookup(r.text));
+		await ask(server.daily, "再查");
+		const [first, second] = (await results(server.daily)).map((r) => readLookup(r.text));
 		expect(second).toMatchObject({ pid: first.pid, calls: ["lookup", "lookup"] });
 		await config({})(dataDir);
 		expect(await reload(client)).toEqual({ items: [] });
-		await offered(server.root, 0);
+		await offered(server.daily, 0);
 		expectExited(first.pid);
 	}, 15000);
 
@@ -654,7 +654,7 @@ describe("stdio MCP 服务", () => {
 				broken: { command: "tga-no-such-mcp-program", args: [SECRET] },
 			}),
 		});
-		const tools = await offered(server.root, 5);
+		const tools = await offered(server.daily, 5);
 		expect(tools.map((t) => t.name)).toEqual([
 			"mcp__a__lookup",
 			"mcp__b__lookup",
@@ -674,8 +674,8 @@ describe("stdio MCP 服务", () => {
 			},
 			fauxAssistantMessage("完成"),
 		]);
-		await ask(server.root, "查询");
-		const found = await results(server.root);
+		await ask(server.daily, "查询");
+		const found = await results(server.daily);
 		expect(found.map((r) => r.isError)).toEqual([true, false, false, true]);
 		const a = readLookup(found[1]!.text);
 		const b = readLookup(found[2]!.text);
@@ -688,10 +688,10 @@ describe("stdio MCP 服务", () => {
 		});
 		expect(b).toMatchObject({ credential: "B", args: [], parentLeaked: false });
 		expect(a.pid).not.toBe(b.pid);
-		const remaining = await offered(server.root, 2);
+		const remaining = await offered(server.daily, 2);
 		expect(remaining.map((t) => t.name)).toEqual(["mcp__a__lookup", "mcp__weather__forecast"]);
 		expectExited(b.pid);
-		const history = await entries(server.root);
+		const history = await entries(server.daily);
 		await server.close();
 		expectExited(a.pid);
 		const visible = JSON.stringify([logs, messages, history]);
@@ -777,15 +777,15 @@ describe("stdio MCP 服务", () => {
 			expect(JSON.stringify(transport.options)).not.toContain(SECRET);
 			expect(JSON.stringify(transport.options)).not.toContain("/example/only");
 			const { server, faux, logs } = await startTestServer({ sandbox: box.name, prepare: config({ local }) });
-			await offered(server.root, 1);
+			await offered(server.daily, 1);
 			faux.setResponses([call("mcp__local__lookup"), fauxAssistantMessage("完成")]);
-			await ask(server.root, "查询");
-			const [result] = await results(server.root);
+			await ask(server.daily, "查询");
+			const [result] = await results(server.daily);
 			const info = readLookup(result!.text);
 			expect(info).toMatchObject({ container: true, credential: "A", args: SAMPLE_ARGS, parentLeaked: false });
 			expect(info.pid).toBeGreaterThan(1);
 			expect(info.child).toBeGreaterThan(1);
-			expect(JSON.stringify([logs, await entries(server.root)])).not.toContain(SECRET);
+			expect(JSON.stringify([logs, await entries(server.daily)])).not.toContain(SECRET);
 			const check = 'test -z "$TGA_EXAMPLE_A" && test -d /proc/$1 && test -d /proc/$2';
 			await run("podman", ["exec", box.name, "sh", "-c", check, "sh", String(info.pid), String(info.child)]);
 			await server.close();
@@ -813,7 +813,7 @@ describe("stdio MCP 服务", () => {
 			await vi.waitFor(() => expect(failed.logs.join("\n")).toMatch(/MCP unavailable：.*检查容器状态/), {
 				timeout: 5000,
 			});
-			await offered(failed.server.root, 0);
+			await offered(failed.server.daily, 0);
 			await failed.server.close();
 			await expect(readFile(join(failed.dataDir, "pid"))).rejects.toMatchObject({ code: "ENOENT" });
 		},

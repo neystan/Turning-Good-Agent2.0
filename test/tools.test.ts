@@ -13,7 +13,7 @@ import type { Result } from "../src/protocol/messages.ts";
 import { openExecution, UNAVAILABLE } from "../src/server/execution-env.ts";
 import { tgaExtension } from "../src/server/extension.ts";
 import { ExaConnection } from "../src/server/web/web-search.ts";
-import type { TestClient } from "./fixtures/test-client.ts";
+import { createWorker, type TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, isIdle, live, toolResults } from "./fixtures/view.ts";
 
@@ -56,12 +56,13 @@ describe("工作文件夹", () => {
 	it("第一次写文件或执行命令时才有文件夹；读、写、编辑和 bash 都在对话自己的工作文件夹里", async () => {
 		const { faux, connect, dataDir } = await startTestServer();
 		const client = await connect();
+		const worker = await createWorker(client);
 		const other = okValue<{ conversationId: number }>(
 			await client.request({ type: "create", modelFrom: 1 }),
 		).conversationId;
-		await watch(client, 1);
+		await watch(client, worker);
 		await watch(client, other);
-		const first = join(dataDir, "workspace", "1");
+		const first = join(dataDir, "workspace", String(worker));
 		const second = join(dataDir, "workspace", String(other));
 		expect(existsSync(first)).toBe(false);
 		expect(existsSync(second)).toBe(false);
@@ -77,15 +78,15 @@ describe("工作文件夹", () => {
 			fauxAssistantMessage("第二个对话做完了"),
 		]);
 		// 不调用工具的请求不建文件夹：建执行环境时不做任何读写（B-2 起），写文件、执行命令时才建。
-		await submit(client, 1, "你好");
-		await waitForFinal(client, 1, "你好");
+		await submit(client, worker, "你好");
+		await waitForFinal(client, worker, "你好");
 		expect(existsSync(first)).toBe(false);
 		expect(existsSync(second)).toBe(false);
 
-		await submit(client, 1, "在工作文件夹里读写文件");
-		await waitForFinal(client, 1, "第一个对话做完了");
+		await submit(client, worker, "在工作文件夹里读写文件");
+		await waitForFinal(client, worker, "第一个对话做完了");
 		expect(await readFile(join(first, "notes", "hello.txt"), "utf8")).toBe("你好，世界");
-		const results = toolResults(client.views.get(1));
+		const results = toolResults(client.views.get(worker));
 		expect(results.map((result) => [result.name, result.isError])).toEqual([
 			["write", false],
 			["edit", false],
@@ -107,12 +108,13 @@ describe("普通的出错", () => {
 	it('读不存在的文件：出错说明是找不到文件，不会写成"执行环境不可用"', async () => {
 		const { faux, connect } = await startTestServer();
 		const client = await connect();
-		await watch(client, 1);
+		const worker = await createWorker(client);
+		await watch(client, worker);
 		faux.setResponses([callTools(["read", { path: "no-such-file.txt" }]), fauxAssistantMessage("读过了")]);
-		await submit(client, 1, "读一个不存在的文件");
-		await waitForFinal(client, 1, "读过了");
+		await submit(client, worker, "读一个不存在的文件");
+		await waitForFinal(client, worker, "读过了");
 
-		const [result] = toolResults(client.views.get(1));
+		const [result] = toolResults(client.views.get(worker));
 		expect(result).toMatchObject({ name: "read", isError: true });
 		// 守护进程连得上，只是文件不存在：这不是执行环境的问题，说明不能被改写。
 		expect(result!.text).toContain("ENOENT");
@@ -138,11 +140,12 @@ describe("环境变量", () => {
 		// 用 bash 内置的 export -p 列出变量，不用 env：PATH 里可能有同名的脚本挡住它（比如 uv 放在 ~/.local/bin 里的 env）。
 		faux.setResponses([callTools(["bash", { command: "export -p" }]), fauxAssistantMessage("看完了")]);
 		const client = await connect();
-		await watch(client, 1);
-		await submit(client, 1, "列出环境变量");
-		await waitForFinal(client, 1, "看完了");
+		const worker = await createWorker(client);
+		await watch(client, worker);
+		await submit(client, worker, "列出环境变量");
+		await waitForFinal(client, worker, "看完了");
 
-		const [result] = toolResults(client.views.get(1));
+		const [result] = toolResults(client.views.get(worker));
 		expect(result!.isError).toBe(false);
 		expect(result!.text).toMatch(/^declare -x TGA_TEST_PLAIN="visible"\r?$/m);
 		expect(result!.text).toMatch(/^declare -x PATH=/m);
@@ -194,20 +197,21 @@ describe("执行顺序", () => {
 			fauxAssistantMessage("按顺序做完了"),
 		]);
 		const client = await connect();
-		await watch(client, 1);
+		const worker = await createWorker(client);
+		await watch(client, worker);
 		// 记下这一轮调用的状态变化。
 		const states = new Set<string>();
 		const done = client.waitFor(() => {
-			const view = client.views.get(1);
+			const view = client.views.get(worker);
 			const tools = live(view).tools;
 			if (tools !== undefined) states.add(tools.map((tool) => `${tool.name}:${tool.status}`).join(" "));
 			return isIdle(view) && answers(view).at(-1)?.text === "按顺序做完了" ? true : undefined;
 		});
-		await submit(client, 1, "先运行命令再读文件");
+		await submit(client, worker, "先运行命令再读文件");
 		await done;
 
 		expect(states).toContain("bash:running read:pending");
-		const results = toolResults(client.views.get(1));
+		const results = toolResults(client.views.get(worker));
 		expect(results.map((result) => [result.name, result.isError])).toEqual([
 			["bash", false],
 			["read", false],
@@ -217,7 +221,8 @@ describe("执行顺序", () => {
 
 	it("写、编辑、bash、edit_tga_md、note、schedule、subagent 标成按顺序执行，recall 同时执行，读和两个网页工具保持 pi 的默认（只有它们的一轮同时执行）；两个网页工具和 recall 声明可以重跑", async () => {
 		const { server } = await startTestServer();
-		const agent = await server.root.agent(BACKGROUND_CONTEXT);
+		// worker 用的工具（#1 是 Router，只有工具 worker）。
+		const agent = await server.daily.agent(BACKGROUND_CONTEXT);
 		// 新的工具排在最后：之前建的对话，pi-durable 只是加上新的，已有的工具不动。
 		expect(agent.tools.map((tool) => tool.name)).toEqual([
 			"read",
@@ -305,16 +310,17 @@ describe("bash 的超时", () => {
 			fauxAssistantMessage("超时了"),
 		]);
 		const client = await connect();
-		await watch(client, 1);
-		await submit(client, 1, "运行一个会超时的命令");
-		await waitForFinal(client, 1, "超时了");
+		const worker = await createWorker(client);
+		await watch(client, worker);
+		await submit(client, worker, "运行一个会超时的命令");
+		await waitForFinal(client, worker, "超时了");
 
-		const [result] = toolResults(client.views.get(1));
+		const [result] = toolResults(client.views.get(worker));
 		expect(result).toMatchObject({ name: "bash", isError: true });
 		expect(result!.text).toContain("Command timed out after 1 seconds");
 		// 命令要是还在运行，开始 2 秒后会写出 late.txt。
 		await sleep(2_500);
-		expect(existsSync(join(dataDir, "workspace", "1", "late.txt"))).toBe(false);
+		expect(existsSync(join(dataDir, "workspace", String(worker), "late.txt"))).toBe(false);
 	}, 20_000);
 });
 
@@ -326,19 +332,20 @@ describe("中止", () => {
 			fauxAssistantMessage("不会用到"),
 		]);
 		const client = await connect();
-		await watch(client, 1);
-		await submit(client, 1, "运行一个长命令");
+		const worker = await createWorker(client);
+		await watch(client, worker);
+		await submit(client, worker, "运行一个长命令");
 		// 等命令真的开始运行（已经有输出），再中止。
 		await client.waitFor(() =>
-			live(client.views.get(1)).tools?.[0]?.output?.includes("started") ? true : undefined,
+			live(client.views.get(worker)).tools?.[0]?.output?.includes("started") ? true : undefined,
 		);
-		okValue(await client.request({ type: "abort", conversationId: 1 }));
-		await client.waitFor(() => (isIdle(client.views.get(1)) ? true : undefined));
+		okValue(await client.request({ type: "abort", conversationId: worker }));
+		await client.waitFor(() => (isIdle(client.views.get(worker)) ? true : undefined));
 
-		const [result] = toolResults(client.views.get(1));
+		const [result] = toolResults(client.views.get(worker));
 		expect(result).toMatchObject({ name: "bash", isError: true });
 		// 命令要是还在运行，开始 2 秒后会写出 late.txt。
 		await sleep(2_500);
-		expect(existsSync(join(dataDir, "workspace", "1", "late.txt"))).toBe(false);
+		expect(existsSync(join(dataDir, "workspace", String(worker), "late.txt"))).toBe(false);
 	}, 20_000);
 });

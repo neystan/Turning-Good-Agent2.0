@@ -118,3 +118,13 @@ export function handshakeStatus(port: number, headers: Record<string, string>): 
 		socket.on("error", reject);
 	});
 }
+
+/**
+ * 经网关新建一个 worker（没有归属的对话，模型照 #1 的），返回它的编号。#1 是 Router，只有工具 worker（阶段文档 C-1）；
+ * 要直接和 TGA 对话、用它的工具的测试，在 worker 里进行。
+ */
+export async function createWorker(client: TestClient): Promise<number> {
+	const result = await client.request({ type: "create", modelFrom: 1 });
+	if (!result.ok) throw new Error(`新建对话失败：${result.error.code} ${result.error.message}`);
+	return (result.value as { conversationId: number }).conversationId;
+}

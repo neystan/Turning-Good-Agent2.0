@@ -59,10 +59,10 @@ async function setup() {
 	expect(await client.request({ type: "setDreamModel", model: dream })).toMatchObject({ ok: true });
 	await asleep(server, day(13));
 	faux.setResponses([fauxAssistantMessage("订单准备好了")]);
-	await ask(server.root, "青禾演示改为20日，用30条订单");
-	const [user] = await userEntryIds(server.root);
-	const answer = (await entries(server.root)).find((e) => e.kind === "pi.assistant")!.id;
-	const writer = { conversationId: server.root.id, entryId: user, time: clock.now };
+	await ask(server.daily, "青禾演示改为20日，用30条订单");
+	const [user] = await userEntryIds(server.daily);
+	const answer = (await entries(server.daily)).find((e) => e.kind === "pi.assistant")!.id;
+	const writer = { conversationId: server.daily.id, entryId: user, time: clock.now };
 	return { dir, clock, server, faux, logs, client, writer, user, answer, memory: server.memory };
 }
 
@@ -316,7 +316,7 @@ describe("定时整理和恢复", () => {
 	it("准备写笔记失败仍处理后续批次，累计三次放弃该批，简报记用量，原话和文件不变", async () => {
 		const { server, dir, clock, faux, user, logs, memory } = await setup();
 		const path = join(dir, "memory", "global.md");
-		const before = await entries(server.root);
+		const before = await entries(server.daily);
 		const candidates = Array.from({ length: 4 }, (_, i) => ({ entryIds: [user], content: `示例候选${i}` }));
 		// 文件一开始就读不了时，整理在读相关笔记时就停下（见下一条）。要走到准备写入才失败，得让它在模型判断期间坏掉：
 		// 给出方案的那一刻写坏，下一次读相关笔记之前（下一批、第二天）当作已经修好。
@@ -343,7 +343,7 @@ describe("定时整理和恢复", () => {
 		expect(logs.join(" ")).toContain("ERR_ENCODING_INVALID_ENCODED_DATA");
 		expect(JSON.stringify(await reports(dir))).not.toContain("ERR_ENCODING");
 		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending).toBeUndefined();
-		expect(await entries(server.root)).toEqual(before);
+		expect(await entries(server.daily)).toEqual(before);
 		expect(await readFile(path)).toEqual(Buffer.from([255]));
 	});
 
@@ -389,8 +389,8 @@ describe("定时整理和恢复", () => {
 			await asleep(server, day(n + 1));
 		}
 		faux.setResponses([fauxAssistantMessage("明白")]);
-		await ask(server.root, "演示用蓝色");
-		const [, next] = await userEntryIds(server.root);
+		await ask(server.daily, "演示用蓝色");
+		const [, next] = await userEntryIds(server.daily);
 		const proposals = { candidates: [{ entryIds: [next], content: "演示用蓝色" }] };
 		faux.setResponses([
 			json({}),
@@ -461,7 +461,7 @@ describe("定时整理和恢复", () => {
 
 	it("全局与独享同时互换，合并两个手写来源后再拆分，写后编号、来源和索引均可重读", async () => {
 		const { server, dir, clock, user, answer, writer, memory, faux } = await setup();
-		const id = server.root.id;
+		const id = server.daily.id;
 		await memory.addNote("global", "青禾演示海报甲", "n31", writer);
 		await memory.addNote(id, "青禾演示海报乙", "n32", writer);
 		await appendFile(join(dir, "memory", "global.md"), "- 青禾演示海报丙\n- 青禾演示海报丁\n");
@@ -501,7 +501,7 @@ describe("定时整理和恢复", () => {
 		const source = join(dir, "memory", "global.md");
 		await appendFile(source, "其他说明\n- 偏好简短回答\n");
 		const hand = (await memory.searchNotes("偏好简短回答", ["global"], 1))[0];
-		const before = await entries(server.root);
+		const before = await entries(server.daily);
 		faux.setResponses([
 			json({
 				candidates: [
@@ -522,13 +522,13 @@ describe("定时整理和恢复", () => {
 		]);
 		await clock.advanceTo(day(13));
 		await asleep(server, day(14));
-		expect(await entries(server.root)).toEqual(before);
+		expect(await entries(server.daily)).toEqual(before);
 		expect(await readFile(tga, "utf8")).toBe("\uFEFF## 用户\r\n偏好中文\r\n偏好简短回答\r\n## TGA\r\n保留身份\r\n");
 		if (process.platform !== "win32") expect((await stat(tga)).mode & 0o777).toBe(0o640);
 		const global = await readFile(source, "utf8");
 		expect(global).toContain("其他说明");
 		expect(global).not.toMatch(/18日|偏好简短回答|n21/);
-		const local = await memory.searchNotes("青禾演示", [server.root.id], 10);
+		const local = await memory.searchNotes("青禾演示", [server.daily.id], 10);
 		expect(local).toHaveLength(2);
 		expect(local.find((n) => n.id === "n21")?.content).toBe("青禾演示日期为20日");
 		const order = local.find((n) => n.id !== "n21")!;
@@ -556,7 +556,7 @@ describe("定时整理和恢复", () => {
 		expect(next.faux.state.callCount).toBe(0);
 		expect((await reports(dir)).map((r) => r.status)).toEqual(["completed", "idle"]);
 		expect(await next.server.memory.searchNotes("青禾演示", ["global"], 10)).toEqual([]);
-		expect(await next.server.memory.searchNotes("青禾演示", [server.root.id], 10)).toContainEqual(order);
+		expect(await next.server.memory.searchNotes("青禾演示", [server.daily.id], 10)).toContainEqual(order);
 	});
 
 	it("第二批失败仍写第三批，第二晚只重做失败批次。纠正、重试用量独立累计", async () => {
@@ -599,8 +599,8 @@ describe("定时整理和恢复", () => {
 		await clock.advanceTo(day(13));
 		await asleep(server, day(14));
 		faux.setResponses([fauxAssistantMessage("已知悉")]);
-		await ask(server.root, "演示时间定在上午");
-		const [, second] = await userEntryIds(server.root);
+		await ask(server.daily, "演示时间定在上午");
+		const [, second] = await userEntryIds(server.daily);
 		faux.setResponses([save, json({ candidates: [{ entryIds: [second], content: "演示时间" }] }), save]);
 		await clock.advanceTo(day(14));
 		await asleep(server, day(15));
@@ -621,8 +621,8 @@ describe("定时整理和恢复", () => {
 		await server.close();
 		const next = await start(dir, {}, undefined, clock.options);
 		next.faux.setResponses([fauxAssistantMessage("知道了")]);
-		await ask(next.server.root, "新的演示要求");
-		const [, entry] = await userEntryIds(next.server.root);
+		await ask(next.server.daily, "新的演示要求");
+		const [, entry] = await userEntryIds(next.server.daily);
 		next.faux.setResponses([json({ candidates: [{ entryIds: [entry], content: "演示要求" }] }), add]);
 		await clock.advanceTo(day(14));
 		await asleep(next.server, day(15));
@@ -661,7 +661,7 @@ describe("定时整理和恢复", () => {
 		try {
 			await setDreamModel(server.harness, { provider: "faux", modelId: "faux-1" }, clock.options.now);
 			await memory.editNote("n13", "青禾演示修改后", writer);
-			await ask(server.root, "本轮之后");
+			await ask(server.daily, "本轮之后");
 		} finally {
 			release.resolve();
 		}
@@ -711,7 +711,7 @@ describe("定时整理和恢复", () => {
 		]);
 		await clock.advanceTo(day(13));
 		await asleep(server, day(14));
-		expect(await memory.searchNotes("青禾演示封面", [server.root.id], 1)).toMatchObject([{ id: "n14" }]);
+		expect(await memory.searchNotes("青禾演示封面", [server.daily.id], 1)).toMatchObject([{ id: "n14" }]);
 		expect(await memory.attachedNotes(other.id, ids)).toEqual([]);
 	});
 
@@ -725,8 +725,8 @@ describe("定时整理和恢复", () => {
 		await clock.advanceTo(day(13));
 		await asleep(server, day(14));
 		faux.setResponses([fauxAssistantMessage("好的")]);
-		await ask(server.root, "简明改成详细");
-		const [, next] = await userEntryIds(server.root);
+		await ask(server.daily, "简明改成详细");
+		const [, next] = await userEntryIds(server.daily);
 		faux.setResponses([
 			json({ candidates: [{ content: "详细", entryIds: [next] }] }),
 			json({
@@ -751,8 +751,8 @@ describe("定时整理和恢复", () => {
 		]);
 		expect(parts.map((p) => p.sources.length)).toEqual([1, 2, 1, 2, 1]);
 		faux.setResponses([fauxAssistantMessage("明白")]);
-		await ask(server.root, "先说结论即可");
-		const [, , last] = await userEntryIds(server.root);
+		await ask(server.daily, "先说结论即可");
+		const [, , last] = await userEntryIds(server.daily);
 		faux.setResponses([
 			json({ candidates: [{ content: "先说结论即可", entryIds: [last] }] }),
 			json({ ...empty, tgaMdEdits: [{ oldText: "详细说明，先说", newText: "先说", from: ["c1"] }] }),
@@ -795,8 +795,8 @@ describe("定时整理和恢复", () => {
 			b = "- 先给结论";
 		await change(13, user, "", `## 用户\n${a}\n- 喜欢简短`);
 		faux.setResponses([fauxAssistantMessage("好的")]);
-		await ask(server.root, "今后先给结论");
-		const [, second] = await userEntryIds(server.root);
+		await ask(server.daily, "今后先给结论");
+		const [, second] = await userEntryIds(server.daily);
 		const tail = direction === "之间" ? "\n- 喜欢简短" : "";
 		await change(14, second, a + tail, direction === "前" ? `${b}\n${a}` : `${a}\n${b}${tail}`);
 		await check("- 喜欢简短", user);
@@ -806,8 +806,8 @@ describe("定时整理和恢复", () => {
 			calls(["edit_tga_md", { edits: [{ oldText: "## 用户", newText: "## 用户\n- 使用公制" }] }]),
 			fauxAssistantMessage("已更新"),
 		]);
-		await ask(server.root, "增加公制，移除简短要求");
-		const [, , third] = await userEntryIds(server.root);
+		await ask(server.daily, "增加公制，移除简短要求");
+		const [, , third] = await userEntryIds(server.daily);
 		expect(await readFile(path, "utf8")).toContain("使用公制");
 		await change(15, third, "- 喜欢简短\n", "");
 		await check(a, user);
@@ -816,8 +816,8 @@ describe("定时整理和恢复", () => {
 		// 手工复制后两处相同，不能把一处来源猜给两行。
 		await appendFile(path, `${a}\n`);
 		faux.setResponses([fauxAssistantMessage("收到")]);
-		await ask(server.root, "用米表示长度");
-		await change(16, (await userEntryIds(server.root))[3], "使用公制", "长度用米");
+		await ask(server.daily, "用米表示长度");
+		await change(16, (await userEntryIds(server.daily))[3], "使用公制", "长度用米");
 		await check(b, second);
 		const spans = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;
 		const text = await readFile(path, "utf8");
@@ -837,13 +837,13 @@ describe("定时整理和恢复", () => {
 		}
 		await change(13, user, [{ oldText: "", newText: "## 用户\n- 喜欢简短\n- 😀中文" }]);
 		faux.setResponses([fauxAssistantMessage("记下了")]);
-		await ask(server.root, "临时偏好");
-		const [, temporary] = await userEntryIds(server.root);
+		await ask(server.daily, "临时偏好");
+		const [, temporary] = await userEntryIds(server.daily);
 		const old = "- 是\n- 喜欢简短";
 		await change(14, temporary, [{ oldText: "- 喜欢简短", newText: old }]);
 		faux.setResponses([fauxAssistantMessage("已修改")]);
-		await ask(server.root, "撤销临时偏好并修改用语");
-		const [, , updated] = await userEntryIds(server.root);
+		await ask(server.daily, "撤销临时偏好并修改用语");
+		const [, , updated] = await userEntryIds(server.daily);
 		await change(15, updated, [
 			{ oldText: old, newText: "- 喜欢简短" },
 			{ oldText: "- 😀中文", newText: "- 😃英文" },
@@ -866,8 +866,8 @@ describe("定时整理和恢复", () => {
 
 		// 两个表情的第一个 UTF-16 码元相同。带着换行定位时也必须在两个完整码点之间切开。
 		faux.setResponses([fauxAssistantMessage("已更新")]);
-		await ask(server.root, "再加一个表情");
-		const extra = (await userEntryIds(server.root)).at(-1)!;
+		await ask(server.daily, "再加一个表情");
+		const extra = (await userEntryIds(server.daily)).at(-1)!;
 		await change(16, extra, [{ oldText: "- 😃英文\n", newText: "- 😀😃英文\n" }]);
 		const after = await readFile(join(dir, "TGA.md"), "utf8");
 		const next = (await server.harness.snapshot(DreamingDoc, ctx))!.profile!.spans;

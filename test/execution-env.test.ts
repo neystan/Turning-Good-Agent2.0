@@ -12,7 +12,7 @@ import { type Execution, logOutput, lostReason, openExecution, UNAVAILABLE } fro
 import { killChild, spawnServer } from "./fixtures/child-server.ts";
 import { startFakeExa } from "./fixtures/fake-exa.ts";
 import { startFakeSite, webOptions } from "./fixtures/fake-site.ts";
-import { connect } from "./fixtures/test-client.ts";
+import { connect, createWorker } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, isIdle, live, toolResults } from "./fixtures/view.ts";
 
@@ -221,13 +221,14 @@ describe("后端和执行环境", () => {
 			fauxAssistantMessage("做完了"),
 		]);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
-		await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "运行一条命令" });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
+		await client.request({ type: "submit", conversationId: worker, requestId: "r-1", text: "运行一条命令" });
 		await client.waitFor(() => {
-			const view = client.views.get(1);
+			const view = client.views.get(worker);
 			return isIdle(view) && answers(view).at(-1)?.text === "做完了" ? true : undefined;
 		});
-		expect(toolResults(client.views.get(1)).map((result) => result.isError)).toEqual([false]);
+		expect(toolResults(client.views.get(worker)).map((result) => result.isError)).toEqual([false]);
 
 		const { pid } = (await info.mock.results[0]!.value) as RemoteInfo;
 		expect(alive(pid)).toBe(true);
@@ -260,14 +261,15 @@ describe("后端和执行环境", () => {
 			fauxAssistantMessage("做完了"),
 		]);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
-		await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "把工具都用一遍" });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
+		await client.request({ type: "submit", conversationId: worker, requestId: "r-1", text: "把工具都用一遍" });
 		await client.waitFor(() => {
-			const view = client.views.get(1);
+			const view = client.views.get(worker);
 			return isIdle(view) && answers(view).at(-1)?.text === "做完了" ? true : undefined;
 		}, 20_000);
 
-		const results = toolResults(client.views.get(1));
+		const results = toolResults(client.views.get(worker));
 		expect(results.map((result) => [result.name, result.isError])).toEqual([
 			["bash", true],
 			["read", true],
@@ -280,8 +282,8 @@ describe("后端和执行环境", () => {
 		for (const result of results.slice(0, 4)) expect(result.text).toContain(UNAVAILABLE);
 		expect(results[4]!.text).toContain(`全文没能保存：${UNAVAILABLE}`);
 		expect(await readFile(join(dataDir, "TGA.md"), "utf8")).toContain("测试用户");
-		// 没有退回到在本机执行：数据目录里没有建出对话 1 的工作文件夹（workspace/ 里只有启动时写进的内置 skill）。
-		expect(existsSync(join(dataDir, "workspace", "1"))).toBe(false);
+		// 没有退回到在本机执行：数据目录里没有建出这个对话的工作文件夹（workspace/ 里只有启动时写进的内置 skill）。
+		expect(existsSync(join(dataDir, "workspace", String(worker)))).toBe(false);
 	}, 30_000);
 
 	it("后端被强行结束后，正在执行的命令也被结束", async () => {
@@ -296,15 +298,16 @@ describe("后端和执行环境", () => {
 		});
 		expect(spawned.port).toBeDefined();
 		const client = await connect(spawned.port!, await readFile(join(dataDir, "token"), "utf8"));
-		await client.request({ type: "watch", conversationId: 1 });
-		await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "运行一个长命令" });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
+		await client.request({ type: "submit", conversationId: worker, requestId: "r-1", text: "运行一个长命令" });
 		// 等命令真的开始运行（已经有输出），再强行结束后端。
 		await client.waitFor(() =>
-			live(client.views.get(1)).tools?.[0]?.output?.includes("started") ? true : undefined,
+			live(client.views.get(worker)).tools?.[0]?.output?.includes("started") ? true : undefined,
 		);
 		await killChild(spawned.child);
 		// 命令要是还在运行，开始 2 秒后会写出 late.txt。
 		await sleep(2_500);
-		expect(existsSync(join(dataDir, "workspace", "1", "late.txt"))).toBe(false);
+		expect(existsSync(join(dataDir, "workspace", String(worker), "late.txt"))).toBe(false);
 	}, 30_000);
 });

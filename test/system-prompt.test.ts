@@ -15,7 +15,7 @@ import {
 } from "../src/server/extension.ts";
 import { Skills } from "../src/server/skills/catalog.ts";
 import { ExaConnection } from "../src/server/web/web-search.ts";
-import type { TestClient } from "./fixtures/test-client.ts";
+import { createWorker, type TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, entriesOf, isIdle, messageText, userTexts } from "./fixtures/view.ts";
 
@@ -33,17 +33,19 @@ function okValue<T>(result: Result): T {
 
 let nextRequest = 0;
 
-/** 看根对话，之后在里面发消息。 */
-async function watchRoot(client: TestClient): Promise<void> {
-	okValue(await client.request({ type: "watch", conversationId: 1 }));
+/** 新建一个 worker 并开始看它，返回编号（#1 是 Router，TGA 的系统提示在 worker 里，阶段文档 C-1）。 */
+async function watchWorker(client: TestClient): Promise<number> {
+	const worker = await createWorker(client);
+	okValue(await client.request({ type: "watch", conversationId: worker }));
+	return worker;
 }
 
-/** 在根对话里发一条消息，等到对话空闲、一共有 count 条回答。 */
-async function ask(client: TestClient, text: string, count: number): Promise<void> {
+/** 在一个对话里发一条消息，等到对话空闲、一共有 count 条回答。 */
+async function ask(client: TestClient, conversationId: number, text: string, count: number): Promise<void> {
 	nextRequest++;
-	okValue(await client.request({ type: "submit", conversationId: 1, requestId: `r-${nextRequest}`, text }));
+	okValue(await client.request({ type: "submit", conversationId, requestId: `r-${nextRequest}`, text }));
 	await client.waitFor(() => {
-		const view = client.views.get(1);
+		const view = client.views.get(conversationId);
 		return answers(view).length === count && isIdle(view) ? true : undefined;
 	});
 }
@@ -235,19 +237,19 @@ describe("发给模型的请求", () => {
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses([recordTo(requests, "第一条回答"), recordTo(requests, "第二条回答")]);
 		const client = await connect();
-		await watchRoot(client);
-		await ask(client, "第一个问题", 1);
-		await ask(client, "第二个问题", 2);
+		const worker = await watchWorker(client);
+		await ask(client, worker, "第一个问题", 1);
+		await ask(client, worker, "第二个问题", 2);
 
 		const expected = environmentText({
 			platform: process.platform,
-			workspace: join(dataDir, "workspace", "1"),
+			workspace: join(dataDir, "workspace", String(worker)),
 			dataDir,
 			timeZone: systemZone,
 		});
 		const tagged = `<environment>\n${expected}\n</environment>`;
 		expect(requests.map(environmentOf)).toEqual([tagged, tagged]);
-		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(1);
+		expect(entriesOf(client.views.get(worker), "pi.system")).toHaveLength(1);
 	});
 
 	it("片段 skills 一直有，内置的两本在里面；放进一个 skill 以后，下一次请求的目录就有它、多一条 pi.system；只改正文不多", async () => {
@@ -255,31 +257,31 @@ describe("发给模型的请求", () => {
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses([recordTo(requests, "一"), recordTo(requests, "二"), recordTo(requests, "三")]);
 		const client = await connect();
-		await watchRoot(client);
+		const worker = await watchWorker(client);
 		const root = localSkillsRoot(process.platform, dataDir);
 
-		await ask(client, "第一个问题", 1);
+		await ask(client, worker, "第一个问题", 1);
 		const first = sectionOf(requests[0]!, "skills");
 		expect(first).toMatch(/^<skills>\nskill 是针对某类任务的操作手册。/);
 		for (const name of ["tga-skill-creator", "tga-skill-installer"]) {
 			expect(first).toContain(`\n- ${name}（${root}/${name}/SKILL.md）\n  `);
 		}
 		expect(first).not.toContain("pdf（");
-		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(1);
+		expect(entriesOf(client.views.get(worker), "pi.system")).toHaveLength(1);
 
 		// 不重启后端，直接放进一本。
 		const path = join(dataDir, "workspace", "skills", "pdf", "SKILL.md");
 		await mkdir(dirname(path), { recursive: true });
 		await writeFile(path, "---\nname: pdf\ndescription: 处理 PDF。\n---\n\n# 做法\n");
-		await ask(client, "第二个问题", 2);
+		await ask(client, worker, "第二个问题", 2);
 		const second = sectionOf(requests[1]!, "skills");
 		expect(second).toContain(`\n- pdf（${root}/pdf/SKILL.md）\n  处理 PDF。\n`);
-		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(2);
+		expect(entriesOf(client.views.get(worker), "pi.system")).toHaveLength(2);
 
 		await writeFile(path, "---\nname: pdf\ndescription: 处理 PDF。\n---\n\n# 新的做法\n\n先看页数。\n");
-		await ask(client, "第三个问题", 3);
+		await ask(client, worker, "第三个问题", 3);
 		expect(sectionOf(requests[2]!, "skills")).toBe(second);
-		expect(entriesOf(client.views.get(1), "pi.system")).toHaveLength(2);
+		expect(entriesOf(client.views.get(worker), "pi.system")).toHaveLength(2);
 	});
 
 	it("用户消息开头带发送时间；存下来的消息和对话列表的标题都不带", async () => {
@@ -287,11 +289,11 @@ describe("发给模型的请求", () => {
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses([recordTo(requests, "现在是下午"), recordTo(requests, "不客气")]);
 		const client = await connect();
-		await watchRoot(client);
+		const worker = await watchWorker(client);
 		const before = Date.now();
-		await ask(client, "现在几点？", 1);
+		await ask(client, worker, "现在几点？", 1);
 		const after = Date.now();
-		await ask(client, "谢谢", 2);
+		await ask(client, worker, "谢谢", 2);
 
 		const [first, second] = requests.map(userMessages);
 		// 时间是消息放进对话的时刻，按系统时区写。
@@ -306,9 +308,9 @@ describe("发给模型的请求", () => {
 		]);
 
 		// 存储不变，所以 CLI 显示的内容也不带标记。
-		expect(userTexts(client.views.get(1))).toEqual(["现在几点？", "谢谢"]);
+		expect(userTexts(client.views.get(worker))).toEqual(["现在几点？", "谢谢"]);
 		const { items } = okValue<{ items: ConversationSummary[] }>(await client.request({ type: "list" }));
-		expect(items.find((item) => item.conversationId === 1)?.title).toBe("现在几点？");
+		expect(items.find((item) => item.conversationId === worker)?.title).toBe("现在几点？");
 	});
 
 	it("压缩摘要不带时间标记，之后的用户消息照常带", async () => {
@@ -323,16 +325,16 @@ describe("发给模型的请求", () => {
 			}),
 		);
 		const client = await connect();
-		await watchRoot(client);
+		const worker = await watchWorker(client);
 
 		const long = "这是一条很长的消息。".repeat(4200);
 		let turns = 0;
-		while (entriesOf(client.views.get(1), "pi.compaction").length === 0 && turns < 6) {
+		while (entriesOf(client.views.get(worker), "pi.compaction").length === 0 && turns < 6) {
 			turns++;
-			await ask(client, `第 ${turns} 条：${long}`, turns);
+			await ask(client, worker, `第 ${turns} 条：${long}`, turns);
 		}
-		expect(entriesOf(client.views.get(1), "pi.compaction").length).toBeGreaterThan(0);
-		await ask(client, "压缩之后还能接着聊吗？", turns + 1);
+		expect(entriesOf(client.views.get(worker), "pi.compaction").length).toBeGreaterThan(0);
+		await ask(client, worker, "压缩之后还能接着聊吗？", turns + 1);
 
 		const summary = afterCompaction?.find(isSummary);
 		expect(summary).toBeDefined();

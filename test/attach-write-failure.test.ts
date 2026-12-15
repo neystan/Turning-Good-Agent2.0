@@ -38,26 +38,26 @@ it("删笔记时写不了附上记录：删除照常完成，这条笔记不再�
 		return fauxAssistantMessage("好的");
 	};
 	faux.setResponses([answer, answer, answer]);
-	await ask(server.root, "猫叫什么");
+	await ask(server.daily, "猫叫什么");
 	expect(firstUserText(requests[0] ?? [])).toContain("用户的猫叫豆豆");
-	const [cat] = await userEntryIds(server.root);
-	const [attached] = await server.memory.attachedNotes(server.root.id, [cat ?? 0]);
-	const records = join(dataDir, "memory", "attached", `${server.root.id}.jsonl`);
+	const [cat] = await userEntryIds(server.daily);
+	const [attached] = await server.memory.attachedNotes(server.daily.id, [cat ?? 0]);
+	const records = join(dataDir, "memory", "attached", `${server.daily.id}.jsonl`);
 
 	failRename.enabled = true;
 	try {
 		expect((await server.memory.deleteNote(attached?.notes[0]?.id ?? "")).content).toBe("用户的猫叫豆豆");
 		expect(logs).toContain(`写不了附上记录 ${records}（EIO），没能清掉删掉的笔记`);
 		expect(await readFile(records, "utf8")).toContain("豆豆");
-		await ask(server.root, "今天星期几");
+		await ask(server.daily, "今天星期几");
 		expect(firstUserText(requests[1] ?? [])).not.toContain("豆豆");
-		expect(await server.memory.attachedNotes(server.root.id, [cat ?? 0])).toEqual([]);
+		expect(await server.memory.attachedNotes(server.daily.id, [cat ?? 0])).toEqual([]);
 		expect(await readFile(records, "utf8")).toContain("豆豆");
 	} finally {
 		failRename.enabled = false;
 	}
 
-	await ask(server.root, "明天星期几");
+	await ask(server.daily, "明天星期几");
 	expect(firstUserText(requests[2] ?? [])).not.toContain("豆豆");
 	expect(await readFile(records, "utf8")).not.toContain("豆豆");
 });

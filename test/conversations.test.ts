@@ -81,7 +81,7 @@ describe("list", () => {
 	it("每项有标题、最近活动时间和是否在回答；最近有消息的在前，新建的空对话排在消息更早的对话前面", async () => {
 		// 假模型的回答在 fauxAssistantMessage() 时就记下了时间，所以开始时间要在预设回答之前取。
 		const start = Date.now();
-		const { faux, connect } = await startTestServer();
+		const { server, faux, connect } = await startTestServer();
 		faux.setResponses([fauxAssistantMessage("答一"), fauxAssistantMessage("答二")]);
 		const client = await connect();
 
@@ -94,7 +94,8 @@ describe("list", () => {
 		await ask(client, 1, "第一个对话的问题", 1);
 
 		const items = await list(client);
-		expect(items.map((item) => item.conversationId)).toEqual([1, empty, second]);
+		// 《日常》是后端启动时建的，还没有消息，按对话编号排在最后。
+		expect(items.map((item) => item.conversationId)).toEqual([1, empty, second, server.daily.id]);
 		expect(items[0]).toMatchObject({ conversationId: 1, title: "第一个对话的问题", busy: false });
 		expect(items[1]).toEqual({ conversationId: empty, title: "", busy: false });
 		expect(items[2]).toMatchObject({ conversationId: second, title: "第二个 对话 的问题", busy: false });
@@ -118,7 +119,7 @@ describe("list", () => {
 		expect(during.find((item) => item.conversationId === other)?.busy).toBe(false);
 
 		okValue(await client.request({ type: "abort", conversationId: 1 }));
-		expect((await list(client)).map((item) => item.busy)).toEqual([false, false]);
+		expect((await list(client)).map((item) => item.busy)).toEqual([false, false, false]);
 	});
 
 	it("只读不写：列出前后，存储的提交序号和编号计数器都不变", async () => {
@@ -137,7 +138,8 @@ describe("list", () => {
 		await sleep(1100);
 		expect(counters()).toEqual(settled);
 
-		expect(await list(client)).toHaveLength(2);
+		// #1、新建的一个和《日常》。
+		expect(await list(client)).toHaveLength(3);
 		await list(client);
 		expect(counters()).toEqual(settled);
 	});

@@ -67,7 +67,7 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect(await client.request(select)).toMatchObject({ ok: true });
 		const id = await sleeping(server, atThree(12));
 		faux.setResponses([fauxAssistantMessage("旧回复"), fauxAssistantMessage("{}"), fauxAssistantMessage("{}")]);
-		await ask(server.root, "未成功的旧消息");
+		await ask(server.daily, "未成功的旧消息");
 		await clock.advanceTo(atThree(12));
 		expect(await sleeping(server, atThree(13))).toBe(id);
 		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending?.ranges).toHaveLength(1);
@@ -80,7 +80,7 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		});
 		expect((await server.harness.snapshot(DreamingDoc, ctx))?.pending).toBeUndefined();
 		faux.setResponses([fauxAssistantMessage("关闭期间回复")]);
-		await ask(server.root, "关闭期间消息");
+		await ask(server.daily, "关闭期间消息");
 		await client.close();
 		await server.close();
 		clock.jumpTo(atThree(15));
@@ -97,7 +97,7 @@ describe("记忆整理的模型、起点和唤醒", () => {
 				return fauxAssistantMessage('{"candidates":[]}');
 			},
 		]);
-		await ask(next.server.root, "新消息");
+		await ask(next.server.daily, "新消息");
 		await clock.advanceTo(atThree(16));
 		expect(await sleeping(next.server, atThree(17))).toBe(id);
 		expect(seen).toEqual(["新消息", "新回复"]);
@@ -112,7 +112,7 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect(await a.request(select)).toMatchObject({ ok: true });
 		const first = await sleeping(server, atThree(12));
 		faux.setResponses([fauxAssistantMessage("旧回复"), fauxAssistantMessage("{}"), fauxAssistantMessage("{}")]);
-		await ask(server.root, "未成功的旧消息");
+		await ask(server.daily, "未成功的旧消息");
 		await clock.advanceTo(atThree(12));
 		expect(await sleeping(server, atThree(13))).toBe(first);
 		const before = await server.harness.snapshot(DreamingDoc, ctx);
@@ -170,14 +170,16 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		const other = await newConversation(server);
 		const empty = await newConversation(server);
 		faux.setResponses([fauxAssistantMessage("甲的回答"), fauxAssistantMessage("乙的回答")]);
-		await ask(server.root, "甲的旧消息");
+		await ask(server.daily, "甲的旧消息");
 		await ask(other, "乙的旧消息");
+		// C-1 的整理还认 #1（Router）：它这时没有条目，起点是 0。C-2 以后整理只认 worker。
 		const positions = {
-			[server.root.id]: (await entries(server.root)).at(-1)?.id,
+			[server.root.id]: 0,
+			[server.daily.id]: (await entries(server.daily)).at(-1)?.id,
 			[other.id]: (await entries(other)).at(-1)?.id,
 			[empty.id]: 0,
 		};
-		await server.root.commit(async (tx) => {
+		await server.daily.commit(async (tx) => {
 			const anchor = await tx.createTask(anchorTask, null, {
 				ownership: { kind: "conversation" },
 				background: true,
@@ -229,7 +231,8 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect(await client.request(select)).toMatchObject({ ok: true });
 		await sleeping(server, atThree(13));
 		const state = await server.harness.snapshot(DreamingDoc, ctx);
-		expect(Object.keys(state!.positions)).toHaveLength(102);
+		// 建的 100 个、最后一个，加上 #1（Router）和《日常》。
+		expect(Object.keys(state!.positions)).toHaveLength(103);
 		expect(state!.positions[last.id]).toBe((await entries(last)).at(-1)?.id);
 	});
 
@@ -240,23 +243,23 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		const client = await connect(server.port, server.token);
 		expect(await client.request(select)).toMatchObject({ ok: true });
 		const id = await sleeping(server, atThree(12));
-		const initial = { model: dream, positions: { [server.root.id]: 0 } };
+		const initial = { model: dream, positions: { [server.root.id]: 0, [server.daily.id]: 0 } };
 		faux.setResponses([
 			fauxAssistantMessage("启用后的回复"),
 			fauxAssistantMessage('{"candidates":[]}'),
 			fauxAssistantMessage("不应被调用"),
 		]);
-		await ask(server.root, "待提取");
-		const before = await entries(server.root);
-		expect(await client.request({ type: "abort", conversationId: server.root.id })).toMatchObject({ ok: true });
+		await ask(server.daily, "待提取");
+		const before = await entries(server.daily);
+		expect(await client.request({ type: "abort", conversationId: server.daily.id })).toMatchObject({ ok: true });
 		expect(await client.request({ type: "tasks" })).toMatchObject({ ok: true, value: { groups: [] } });
 		expect(await sleeping(server, atThree(12))).toBe(id);
 		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual(initial);
 		await clock.advanceTo(atThree(12));
-		initial.positions[server.root.id] = before.at(-1)!.id;
+		initial.positions[server.daily.id] = before.at(-1)!.id;
 		expect(await sleeping(server, atThree(13))).toBe(id);
 		expect(await server.harness.snapshot(DreamingDoc, ctx)).toEqual(initial);
-		expect(await entries(server.root)).toEqual(before);
+		expect(await entries(server.daily)).toEqual(before);
 		expect(faux.getPendingResponseCount()).toBe(1);
 		await client.close();
 		await server.close();
@@ -265,7 +268,7 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		const { server: restarted } = await start(dir, {}, undefined, clock.options);
 		expect(await sleeping(restarted, atThree(17))).toBe(id);
 		expect(await restarted.harness.snapshot(DreamingDoc, ctx)).toEqual(initial);
-		expect(await entries(restarted.root)).toEqual(before);
+		expect(await entries(restarted.daily)).toEqual(before);
 		const reopened = await connect(restarted.port, restarted.token);
 		expect(await reopened.request({ type: "models" })).toMatchObject({ ok: true, value: { dreamModel: dream } });
 		// 让正在运行的后端一次跨过三个唤醒点，逐次记录睡眠，防止逐日追跑后最终时间也恰好正确。

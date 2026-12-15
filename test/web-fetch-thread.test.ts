@@ -7,6 +7,7 @@ import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import { createWebFetchTool, type WebFetchOptions } from "../src/server/web/web-fetch.ts";
 import { type FakeSite, startFakeSite, webOptions } from "./fixtures/fake-site.ts";
+import { createWorker } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, isIdle } from "./fixtures/view.ts";
 
@@ -48,10 +49,11 @@ describe("web_fetch 在线程里提取正文时出错", () => {
 			fauxAssistantMessage("读完了"),
 		]);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
-		await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "读网页" });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
+		await client.request({ type: "submit", conversationId: worker, requestId: "r-1", text: "读网页" });
 		await client.waitFor(() => {
-			const view = client.views.get(1);
+			const view = client.views.get(worker);
 			return isIdle(view) && answers(view).at(-1)?.text === "读完了" ? true : undefined;
 		});
 		expect(logs.filter((line) => line.includes("提取正文出错，改用 Jina Reader"))).toHaveLength(1);
@@ -114,9 +116,10 @@ describe("web_fetch 的正文提取卡住", () => {
 			fauxAssistantMessage("读完了"),
 		]);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
 		const submitted = Date.now();
-		await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "读网页" });
+		await client.request({ type: "submit", conversationId: worker, requestId: "r-1", text: "读网页" });
 		await vi.waitFor(() => expect(site.requests).toContain("/deep"));
 		// 等下载完、线程开好（第一次约 0.3 秒）、提取开始。
 		await sleep(500);
@@ -124,11 +127,11 @@ describe("web_fetch 的正文提取卡住", () => {
 		const asked = Date.now();
 		expect(await client.request({ type: "list" })).toMatchObject({ ok: true });
 		expect(Date.now() - asked).toBeLessThan(1_000);
-		expect(await client.request({ type: "abort", conversationId: 1 })).toMatchObject({ ok: true });
-		await client.waitFor(() => (isIdle(client.views.get(1)) ? true : undefined));
+		expect(await client.request({ type: "abort", conversationId: worker })).toMatchObject({ ok: true });
+		await client.waitFor(() => (isIdle(client.views.get(worker)) ? true : undefined));
 		// 提取在主线程上时，十几秒的提取跑完才轮到上面的请求，这次 run 也会读完网页、正常结束。
 		expect(Date.now() - submitted).toBeLessThan(5_000);
-		expect(answers(client.views.get(1)).map((answer) => answer.text)).not.toContain("读完了");
+		expect(answers(client.views.get(worker)).map((answer) => answer.text)).not.toContain("读完了");
 		expect(jinaRequests(site)).toEqual([]);
 	}, 20_000);
 });

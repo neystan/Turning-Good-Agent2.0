@@ -27,8 +27,10 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
       │     note 和 recall 用；发请求前的钩子给用户消息附上笔记
       │     对话的索引：经只读提交读 tga.db 的条目，补进 index.db（启动后在后台补，搜对话前补）
       │  extension 里的任务：定时任务 server/schedule、后台命令 server/background、子 agent server/subagent 和送信 server/relay
-      │     记忆整理 server/dreaming：所有主对话共用一份模型选择和一个定时唤醒任务
       │  extension 里的 skill 目录：server/skills ⇄ <数据目录>/workspace/skills/（每次准备请求时看一遍，只读每个 SKILL.md 的开头那段；启动时写进内置的两个）
+      │  独立扩展 tga-dreaming 里的记忆整理 server/dreaming：所有主对话共用一份模型选择和一个定时唤醒任务（任务建在 #1 上）
+      │  独立扩展 tga-router 里的 Router server/router：工具 worker 建 worker、派活；请求前附上各 worker 的情况 ⇄ <数据目录>/router/cards.jsonl
+      │     片段读 <数据目录>/TGA-Router.md。#1 只选用 tga-router 和 tga-dreaming，别的对话用其余的扩展
       ├─ 每次准备请求、调用工具时建执行环境 → server/execution-env
       │     ⇅ 一条 pi-env 连接（守护进程的标准输入输出），所有对话共用
       │  pi-env 的守护进程 → 工作文件夹、bash（Windows 上是 Git Bash）
@@ -39,7 +41,8 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
   tga.db（SQLite，所有对话）
 ```
 
-- 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、工具调用、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面，以及工具的执行环境、系统提示、时间标记、两个网页工具、TGA.md 和笔记。
+- 内核是 pi-durable 1.5.0：对话、条目、run、排队、中止、自动压缩、工具调用、重启后接着做，都由它完成。TGA 只做外围：进程和数据目录、模型配置、网络、界面，以及工具的执行环境、系统提示、时间标记、两个网页工具、TGA.md 和笔记，还有 Router 的分发（`server/router/`）。
+- 对话选用哪些扩展：Router（#1）只选用 `tga-router` 和 `tga-dreaming`（`harness.ts` 的 `ROUTER_SELECTION`）；别的对话（worker 和子 agent 的子对话）用默认选用的，就是装上的其余扩展：CodingTools、`tga` 和 `tga-mcp`（`defaultSettings()`）。
 - 读、写、编辑、bash 用 pi 自带的 CodingTools，TGA 自己的扩展 `tga` 用 `wrapTool` 改装其中三个。网页工具 `web_search`、`web_fetch` 由 TGA 自己实现（`server/web/`），也装在这个扩展里：搜索用 pi-mcp 连 Exa 的公开 MCP，抓取用自己的受检查下载，必要时经 Jina Reader。TGA.md 也由这个扩展接入（`server/tga-md`）：片段 `tga_md` 每次请求前读文件，工具 `edit_tga_md` 修改它。笔记也是（`server/memory/`）：后端启动时建一个 `Memory`（笔记文件、全文索引、附上记录、对话的索引和两个队列），工具 `note`、`recall` 经它读写，发请求前的钩子经它给用户消息附上笔记，片段 `memory` 是一段固定的说明；网关经它回答 `attachedNotes`、推送 `notes.attached`。搜对话用的消息从 tga.db 的条目派生：后端开始监听以后在后台补一次，每次搜对话前再补上新的。skill 的目录也是（`server/skills/`）：后端启动时建一个 `Skills`，片段 `skills` 每次准备请求时经它看一遍 `workspace/skills/`，路径按这次请求的执行环境写；手册的全文和脚本由模型用读和 bash 经执行环境去碰，后端只读每个 SKILL.md 的开头那段。执行环境由 `server/execution-env` 按对话建：读、写、编辑、bash 的文件读写和命令都交给 pi-env 的守护进程，后端自己不替模型打开文件、不起命令。片段 `environment` 要写的东西从执行环境对象上取，工作文件夹由守护进程建。守护进程在本机启动（本机模式）还是在 Podman 容器里启动（容器模式，`tga serve --sandbox`），只在 `openExecution()` 里有分别；容器的创建、启动、资源上限和网络限制不归后端管（`deploy/sandbox/`）。
 - 同步用 pi-durable 为远程客户端设计的 watch：后端把对话视图（最近的条目窗口和状态文档）和之后的增量原样转发；CLI 用 chord 的 `applyImmutable` 维护本地副本，再交给 pi-durable 的 `ConversationTranscript` 拼出完整的对话。断线后从断开处重新 watch，缺口用 `entries` 补。
 - CLI 同一时间只 watch 一个对话，就是当前对话。切换时先退订旧对话，再 watch 新对话；当前对话记在 CLI 的 config.json 里，后端不记。
@@ -62,6 +65,7 @@ src/
 │                      write.ts  report.ts
 │            background/command.ts  background/bash.ts
 │            subagent/child.ts  subagent/text.ts  subagent/tool.ts
+│            router/worker.ts  router/prompt.ts  router/dispatch.ts  router/cards.ts  router/tool.ts  router/extension.ts
 │            skills/catalog.ts  skills/builtin.ts  skills/builtin/<名字>/SKILL.md
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/info-panel.ts  ui/usage-panel.ts  ui/tasks-panel.ts  ui/mcp-panel.ts  ui/render.ts
@@ -85,13 +89,14 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 - `serve-command.ts`：`serveCommand()` 是 `tga serve`：解析参数，参数没问题时才用动态 import 加载 `serve.ts`，交给 `runServer()`。它只用 Node 自带的模块，所以 `tga serve --help` 和参数出错时不加载后端（pi-durable、pi-mcp 等），马上就有输出。`--sandbox` 由 `sandboxProblem()` 检查：不是 Linux、容器名不合规时给出原因。容器名会成为 `podman` 的一个参数，所以不能以减号开头；它导出给测试用，平台作为参数传入，哪个系统上都测得到两种情况。
 - `serve.ts`：
-  - `startServer()` 按顺序启动后端，返回端口、Harness、`Memory`（测试用它等后台的向量工作）、根对话、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。数据目录用 0o700 建；拿到单实例锁以后先清理 models.json 和 TGA.md 残留的临时文件（`removeLeftoverTemps()`）。网关开始监听以后才在后台调用 `McpServices.reload()` 发现工具，随即调 `harness.resume()`，然后用 `memory.startBackfill()` 在后台补对话的索引（读条目用 `harness.commit()` 的只读提交，不等它补完），给了 `embedder` 时再用 `memory.startVectors()` 在后台准备向量器（`tga serve` 给 `prepareEmbedder()`；测试给假的，或者不给，不给就不用向量）；启动失败时按 `closer()` 的顺序释放已经拿到的网关、Harness、Exa 和 MCP 服务的连接、执行环境、全文索引和锁。
+  - `startServer()` 按顺序启动后端，返回端口、Harness、`Memory`（测试用它等后台的向量工作）、根对话（Router）、《日常》（`daily`，测试在它里面和 TGA 对话）、令牌、`failed`（存储出错时完成）和 `close()`。`tga serve` 和测试都用它。数据目录用 0o700 建；拿到单实例锁以后先清理 models.json 和 TGA.md 残留的临时文件（`removeLeftoverTemps()`）。网关开始监听以后才在后台调用 `McpServices.reload()` 发现工具，随即调 `harness.resume()`，然后用 `memory.startBackfill()` 在后台补对话的索引（读条目用 `harness.commit()` 的只读提交，不等它补完），给了 `embedder` 时再用 `memory.startVectors()` 在后台准备向量器（`tga serve` 给 `prepareEmbedder()`；测试给假的，或者不给，不给就不用向量）；启动失败时按 `closer()` 的顺序释放已经拿到的网关、Harness、Exa 和 MCP 服务的连接、执行环境、全文索引和锁。
   - 模型配置：读 models.json 启动时用 `fileModelConfig()`；测试直接传入假模型时用 `fixedModelConfig()`，不读也不写文件。建好的配置交给 Harness（取当前的 Models）和网关（请求处理）。
   - 建一个 `ExaConnection`（不联网），和只给测试用的 web_fetch 参数、写日志的函数一起交给 `openHarness()`。`ServerOptions.web` 是只给测试用的网页工具参数，分 `fetch`、`exa` 两组，`tga serve` 不传。启动失败时也断开 Exa 的连接。
   - 用 `openExecution()` 建工具的执行环境（这时不启动守护进程，也不检查容器），把它的 `env` 函数交给 `openHarness()`。执行环境和 `McpServices` 使用同一个 `ServerOptions.sandbox`。指定容器名就进入容器模式。
   - 用 `Memory.open()` 打开笔记和全文索引（`server/memory/memory.ts`），交给 `openHarness()`。启动失败时也关掉全文索引。
   - 打开 Harness 之前用 `writeBuiltinSkills()`（`server/skills/builtin.ts`）写进内置的 skill，它不抛错；再建一个 `Skills`（`server/skills/catalog.ts`，这时不读文件夹），交给 `openHarness()`。
-  - `ServerOptions.clock` 是只给测试用的 Harness 时钟（`now` 和 `setTimer`），原样交给 `openHarness()`。`tga serve` 不传。网关也拿它的 `now`（没给时是 `Date.now`），用于 `tasks` 回应和计算记忆整理首次唤醒的时间。
+  - 交给 `openHarness()` 的应用扩展有三个，按这个顺序：TGA 扩展（`tgaExtension()`）、记忆整理的扩展（`dreaming/task.ts` 的 `dreamingExtension()`：整理任务要的 Harness、提交记录的查询、`Memory` 和数据目录经它交过去，任务醒来时才取）和 Router 的扩展（`router/extension.ts` 的 `routerExtension()`：卡片要读 tga.db，也是用到时才取 Harness）。打开以后先 `ensureRootConversation()`，再用 `router/worker.ts` 的 `ensureDaily()` 确保《日常》存在。
+  - `ServerOptions.clock` 是只给测试用的 Harness 时钟（`now` 和 `setTimer`），原样交给 `openHarness()`。`tga serve` 不传。网关和 Router 的卡片也拿它的 `now`（没给时是 `Date.now`），用于 `tasks` 回应、计算记忆整理首次唤醒的时间和卡片上的"当天"。
   - `close()` 由 `closer()` 生成，重复调用返回同一个结果。顺序：停止接受新连接，停下后台补对话的索引和笔记的向量（`memory.stopBackground()`：补完正在补的那一批，中止模型文件的下载，补算完正在算的那一条，再释放向量器），关闭 Harness，同时断开 Exa 和配置的 MCP 服务的连接，断开执行环境的连接，关掉全文索引，关闭所有连接，释放锁。
   - `runServer()` 是 `tga serve` 解析完参数以后的部分：启动后端，打印启动信息（最后一行写明工具在哪里执行，按 `startServer()` 实际收到、记在 `Server.sandbox` 上的容器名写，不按命令行参数写：参数没传到后端时，这一行就对不上），等 Ctrl+C 或存储出错，然后关闭。
   - `reportLine()` 把 pi-durable 的后台报告写成一行日志：种类，报告里有的任务、没有任务时的对话、扩展名、原因、重启次数、出错的宿主回调，最后是错误。导出给测试用。
@@ -113,10 +118,11 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`shared/atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
   - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
-  - `openHarness()` 先建注册表，依次装上 pi 的 `CodingTools` 和 `serve.ts` 传入的扩展工厂生成的 TGA 扩展。工厂接收 `abortTask`，具体功能和依赖由调用方组装。注册表一并交给 `startServer()`，供 `McpServices` 在工具就绪时装上 `tga-mcp`。对话不另外选择扩展，所有对话共用这些工具。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`，经 `subagent/child.ts` 的 `subagentEnv()` 包一层：异步，读对话上的 `tga.subagent`，子对话填上 `parent`）、`onReport` 和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`），其余设置用默认值。不调 `resume()`，由 `startServer()` 在开始监听以后调。
+  - `openHarness()` 先建注册表，装上 pi 的 `CodingTools`，再按顺序装上 `serve.ts` 传入的工厂生成的应用扩展（TGA 扩展、记忆整理、Router）。工厂接收 `abortTask`，具体功能和依赖由调用方组装。注册表一并交给 `startServer()`，供 `McpServices` 在工具就绪时装上 `tga-mcp`。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`，经 `subagent/child.ts` 的 `subagentEnv()` 包一层：异步，读对话上的 `tga.subagent`，子对话填上 `parent`）、`onReport`、设置和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`）。不调 `resume()`，由 `startServer()` 在开始监听以后调。
+  - 设置是函数 `() => defaultSettings(registry)`，Harness 每次用到时现算默认选用的扩展：注册表里装了的，去掉 `ROUTER_SELECTION`（`tga-router`、`tga-dreaming`），按安装的先后。所以后装的 `tga-mcp` 一装上，worker 下一次请求就有它的工具，Router 没有。其余设置用 pi-durable 的默认值。
   - `abortTask` 是给 `schedule` 取消定时任务用的函数：工具接口里没有能中止别人的任务的操作，要用 `Harness.abortTask()`，可扩展要在 Harness 打开之前装好。所以先交给扩展一个函数，`Harness.open()` 成功以后才接上打开的 Harness；在那之前调用（正常不会发生）抛错。
   - 传给 Harness 的 `models` 是函数（pi-durable 的 `HarnessOptions.models` 接受 `Models | (() => Models)`），每次用到模型时取当前的 Models，换了配置不用重新打开 Harness。
-  - `ensureRootConversation()` 调用 `harness.root()`。根对话已存在时，pi-durable 忽略传入的模型。
+  - `ensureRootConversation(harness, registry, model)` 调用 `harness.root()`，再用 `configure({ extensions })` 让 #1 只选用 `ROUTER_SELECTION` 里的扩展（从注册表按名字取）。每次启动都配置一遍，已经是这样时 pi-durable 不写任何东西。根对话已存在时，pi-durable 忽略传入的模型。
 - `execution-env.ts`：工具的执行环境。
   - `openExecution({ dataDir, sandbox, log })` 建后端的执行环境 `Execution`，`startServer()` 调用一次。`sandboxExec()` 给 pi-env 和 stdio MCP 生成相同的 `podman exec --interactive` 命令前缀。
 
@@ -139,13 +145,12 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
       - 本机模式下再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上前一条的变量和调用方传的，用 `inheritEnv: false` 交给父类；调用方本来就不继承时不加副本。本机的守护进程带着后端的全部环境变量，所以不能让命令继承它；容器里的守护进程只有容器自己的，照常继承，前一条的变量叠加在上面。
   - `EnvConnection` 是 pi-env 的 `Connection` 的子类，只改出错说明：`info()`、`session()`、`request()` 抛出连接类的失败（`isConnectionLost()`）时，换成"执行环境不可用：<原因>"。执行环境的每个操作都经过这三个方法，所以读、写、编辑、bash 的说明一起变。`lostReason()` 从 pi-env 的说明里取出一行原因，导出给测试用；它认 pi-env 1.5.0 在启动命令的输出前面加的那一行 `remote stderr:`。
   - `logOutput()` 把 pi-env 交出的诊断输出逐行写进后端日志：去掉控制序列和控制字符，开头加"执行环境："，截到 200 个字符。
-- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, skills, abortTask)` 生成。片段、时间标记、定时任务、后台命令和记忆整理共用 `schedule/cron.ts` 在后端启动时读到的系统时区。
-  - 记忆整理的任务定义 `dreamingTask` 放在扩展的 `tasks` 里。只有客户端选定整理模型才创建任务，不给模型添加工具。
+- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, skills, abortTask)` 生成。worker 和子对话选用它，Router 不选用（`harness.ts`）。片段、时间标记、定时任务和后台命令共用 `schedule/cron.ts` 在后端启动时读到的系统时区。
   - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)`、`createEditTgaMdTool(dataDir)`、`createNoteTool(memory)`、`createRecallTool(memory)`、`createScheduleTool(schedule, timeZone, abortTask)` 和 `createSubagentTool(relay)`，按这个顺序。CodingTools 先装，新加的工具都排在工具清单的最后，pi-durable 对已有的对话只是加上它们。
   - 任务：定时任务的定义 `scheduleTask(timeZone)`（`schedule/task.ts`）和后台命令的定义 `backgroundTask(timeZone)`（`background/command.ts`）放在扩展的 `tasks` 里，还有送信任务 `relayTask(subagentReport)`（`relay.ts`，送回的消息按 `subagent/text.ts` 写）和锚任务 `anchorTask`（`subagent/child.ts`），pi-durable 按名字 `tga.schedule`、`tga.bg-command`、`tga.relay`、`tga.subagent-anchor` 找到它们；同一个定义也交给建任务的工具用（`schedule` 工具、改装后的 bash、`subagent` 工具）。后台命令的定义两种系统都装：Windows 上的 bash 不建这种任务，但打开 Linux 上建的 tga.db 时留下的任务照常能结束。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()` 在网页工具成功时给 `output` 加上 `EXTERNAL_CONTENT_NOTICE`。`mcp__` 开头的工具只要带回服务原文就加上 `MCP_CONTENT_NOTICE`，包括服务给出的工具错误。本地诊断和其他工具结果保持原样。
   - 提示词片段 `tga_md`、`memory`、`environment` 和 `skills`，按这个顺序。`tga_md` 每次渲染时用 `readTgaMd()` 读文件、`tgaMdSection()` 拼出内容，没有内容时不放；`memory` 是固定的 `MEMORY_SECTION`（`memory/tools.ts`）；`environment` 由 `environmentSection()` 从这次请求的执行环境（pi-durable 交给片段的 `env`，就是 `Execution.env()` 建的 `WorkspaceEnv`）取工作文件夹和 `place`：本机模式由 `environmentText()` 按系统、工作文件夹、数据目录和时区拼出，容器模式由 `sandboxEnvironmentText()` 按工作文件夹和时区拼出；子对话另给 `mainWorkspace`（`WorkspaceEnv.main`），两者都多写一句上一级是主 agent 的工作文件夹，本机模式的"不要读取"以它为界，并放过 skill 文件夹（`localSkillsRoot()`）；讲时间标记的那一句两种模式共用（`timeLine()`）。`skills` 由 `skillsSectionFor()` 先用 `Skills.catalog()` 看一遍文件夹，再交给 `skillsSection()` 拼出全文，路径按执行环境的 `place` 写：容器模式是 `SANDBOX_WORKSPACE` 下的 `skills`，本机模式是 `localSkillsRoot()`（按 `place.platform` 拼，Windows 上换成正斜杠）。`environment` 和 `skills` 拿不到 `WorkspaceEnv` 时都抛错。
-  - `GenerationTask` 的 `beforeRequest` 钩子：先交给 `memory.attach()` 附上笔记（给它一个从新到旧读这个对话条目的函数，用 pi-durable 的 `HookApi.entries`），再用 `stampMessage()` 给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `shared/time-parts.ts` 的 `timeParts()` 拆出日期、星期、时分和时差。压缩摘要靠 pi-durable 固定的开头认出来（`compaction-summary.ts`）。
+  - `GenerationTask` 的 `beforeRequest` 钩子：先交给 `memory.attach()` 附上笔记（给它一个从新到旧读这个对话条目的函数，用 pi-durable 的 `HookApi.entries`），再用 `stampMessage()`（导出，Router 的扩展也用）给用户消息加时间标记，返回新的消息，不改原来的；`timeStamp()` 用 `shared/time-parts.ts` 的 `timeParts()` 拆出日期、星期、时分和时差。压缩摘要靠 pi-durable 固定的开头认出来（`compaction-summary.ts`）。
   - `wrapTool` 改装 CodingTools 的写、编辑，标成 `executionMode: "sequential"`；bash 的改装是 `background/bash.ts` 的 `bashWrap()`，`background` 按 `process.platform === "linux"` 给。`wrapTool` 只按名字找工具，第一个参数新建的工具只用来提供名字（pi 的示例 29 也这样写）。
 - `gateway.ts`：`startGateway()` 用 `http.createServer()` 加 `ws` 的 `WebSocketServer({ noServer: true })`。
   - 在 `upgrade` 事件里做握手检查。
@@ -154,6 +159,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 用 `memory.onAttached()` 接附上记录的变化，推送 `notes.attached` 给开着这个对话的 watch 的连接（推送也用 `track()` 登记）；停止接受新连接时取消。
   - 用 `track()` 登记正在进行的工作，关闭时等它们做完，最多 5 秒。WebSocket 连接都关完以后，用 `server.closeAllConnections()` 断开还没发完 HTTP 请求的连接（升级成 WebSocket 的连接不归 HTTP 服务管，不受影响），再等 HTTP 服务关闭：`server.close()` 不断开它们，要等 Node 的请求头超时（默认 60 秒）。
 - `handlers.ts`：`handleRequest()` 处理十六种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
+  - `submit()` 拒绝以 `header-line.ts` 的 `RESERVED_REQUEST_PREFIXES` 开头的 `requestId`。发给 #1（`router/worker.ts` 的 `ROUTER_ID`）的一律用 `whenBusy: "followUp"`，别的对话照客户端给的，省略时 `steer`。
   - `usage()` 直接回 pi-durable 的 `Harness.usage()`（所有对话的 `pi.usage` 之和），只读。
   - `tasks` 交给 `tasks.ts` 的 `listTasks()`，带上上下文里的 `now`。
   - `mcp` 由 `reloadMcp()` 调用后端共用的 `McpServices.reload()`。等待结束后再次检查关停状态，关停期间回 `unavailable`，避免把已清空的连接误报为配置为空。请求只含种类和编号，正常回应只含状态和诊断。
@@ -171,7 +177,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，严格按 UTF-8 解码（`text-file.ts` 的 `readRawText()`，不合法时抛错，不换成 U+FFFD），去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
-- `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、`SUBAGENT_HEADER`（`［子 agent a`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行；子 agent 写的文字前面那行提示 `SUBAGENT_NOTICE` 也在这里；后端自己送消息时 `requestId` 用的前缀列在 `AUTOMATIC_REQUEST_PREFIXES`；`withoutHeaderLine()` 认出并去掉第一行和紧跟在下面的提示行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，前缀放这里，`HEADERS` 里加上它。
+- `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、`SUBAGENT_HEADER`（`［子 agent a`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行；子 agent 写的文字前面那行提示 `SUBAGENT_NOTICE` 也在这里；后端自己送消息时 `requestId` 用的前缀列在 `AUTOMATIC_REQUEST_PREFIXES`（整理靠它认出自动消息）；Router 派活用的 `DISPATCH_PREFIX`（`dispatch:`）放的是开发者的原话，不算自动消息，另列，两者合起来是客户端不能用的 `RESERVED_REQUEST_PREFIXES`；`withoutHeaderLine()` 认出并去掉第一行和紧跟在下面的提示行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，前缀放这里，`HEADERS` 里加上它。
 - `compaction-summary.ts`：`isCompactionSummary()` 认出 pi-durable 的压缩摘要（以一条用户消息的样子出现在请求里，开头是固定的一句英文 `SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。加时间标记、附上笔记都跳过它。
 - `text-file.ts`：给人看、也让人手工改的文本文件（TGA.md、笔记文件）共用的读写细节：`readRawText()` 严格按 UTF-8 读原文（不存在时为 `undefined`），`normalizeText()` 去掉 BOM、换行统一成 `\n`，`restoreFormat()` 写回时恢复原来的 BOM 和换行，`errorCode()` 取错误代号。
 
@@ -220,7 +226,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `state.ts` 的 `DreamingDoc` 是 pi-durable 的 session 文档 `tga.dreaming`，所有对话共用。保存模型引用和按主对话编号分开的阅读进度，以及未完成范围、批次、当前断点、整理笔记序号和档案来源。列表只读快照，未启用时不建文档。
 - `setDreamModel()` 在一次 `harness.commit()` 里检查是否首次设置。首次用 `memory/history.ts` 的 `latestEntries()` 分页取各主对话的最后条目编号，再保存模型。每次选模型都在这次提交里扫一遍 `tga.dreaming` 任务，没有还没结束、也没被要求中止的就创建一份（首次启用，或者原来的任务达到 pi 的重启上限被结束了）。启用期间再选择只更新模型。关闭时清除模型和未处理的待办，递增关闭次数。重新启用时复用后台任务，重新取各对话末尾。
 - `dreamingTask` 是根对话的后台任务 `tga.dreaming`。第一次睡到启用时算出的时间，到点用 `schedule/cron.ts` 的 `nextRun()` 算下一次。重启沿用 Harness 的 `resume()`，不另设定时器。到点交给 `run.ts`，落盘、重建索引或追加简报中断时保留原轮编号。写入重试次数记在当前清单上，与下次唤醒时间一起提交。每份清单最多按分钟重试 3 次，其后等次日恢复。
-- `harness.ts` 只返回 Harness 和分页查询历史提交的 `scanSubmissions()`。`serve.ts` 把查询函数、Harness、数据目录和记忆服务经 `extension.ts` 交给后台任务。`run.ts` 先把阅读进度和待处理范围一起提交，对失败的原话段和候选批次分别计次，最后在同一次提交里结束本轮并排好下次。
+- `harness.ts` 只返回 Harness 和分页查询历史提交的 `scanSubmissions()`。`serve.ts` 把查询函数、Harness、数据目录和记忆服务经 `dreamingExtension()`（`task.ts`，扩展 `tga-dreaming`：整理任务和给它服务的钩子）交给后台任务。任务按它所在的对话选用的扩展找钩子，所以 Router（#1）选用这个扩展（`harness.ts` 的 `ROUTER_SELECTION`）。`run.ts` 先把阅读进度和待处理范围一起提交，对失败的原话段和候选批次分别计次，最后在同一次提交里结束本轮并排好下次。
 - `source.ts` 用 `latestEntries()` 固定本轮各主对话的截止点，接到上次未处理的范围之后。按提交记录的 `requestId`（前缀在 `header-line.ts` 的 `AUTOMATIC_REQUEST_PREFIXES` 里）和 `entry` 排除自动输入；`handlers.ts` 的 `submit()` 拒绝客户端用这些前缀，所以带这些前缀的一定是后端自己送的。分段读指定范围的条目，复用 `indexedMessage()` 取原话，按系统时区标时间。
 - `input.ts` 管提取说明、窗口估算和问答分段。`extract.ts` 按指定范围提取，用 pi-schema 和本段编号校验候选，返回带来源的结果、成功和失败范围及每次响应的用量。
 - `request.ts` 供两阶段共用。用 `completeSimple()` 单独请求指定模型，收集每次用量，处理临时故障、截断和一次格式纠正。只解析正常结束的 JSON 回答，允许外包单个完整代码块。厂商未能返回响应时保留一次用量缺失记录，关停中断交还给任务恢复。 每次请求前核对本轮开始时的关闭次数，`run.ts` 保存写入清单时再核对一次，防止关闭后重开的旧请求写入。
@@ -275,6 +281,30 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `send()`：`ownChild()` 用 `api.snapshot(SubagentDoc)` 确认是这个对话派出的，在一次提交里先数（发给已经在干活的不算新的一个），再建送信任务。
   - `stop()`：`ownChild()` 以后，`api.snapshot(LiveDoc)` 看子对话在不在回答、`activeChildren()` 看有没有发给它的消息还没结果；都没有时不停，有时 `api.conversation(child).abort()`。
 - 子对话里的 bash 没有后台（`background/bash.ts`），子对话的工作文件夹在主对话的文件夹里（`execution-env.ts`），片段 `environment` 多写一句上一级（`extension.ts`），`/list` 和对话的索引跳过有归属的对话（`conversations.ts`、`memory/history.ts`）。
+
+**Router（server/router/）**
+
+C-1 在实施，下面是第 2 步做完的样子（规格 3.21）。
+
+- `worker.ts`：worker 的身份和标题。
+  - `ROUTER_ID` 是根对话 #1。`isWorker()`：除 #1 以外记录里没有 `owner` 的对话。`workerLabel()` 写 `#12《车险》`，没有标题时只写 `#12`。
+  - 文档 `WorkerDoc`（`tga.worker`，对话范围、只留最新、分叉时不带）：`{ title }`，Router 新建 worker 时写，`send` 改名时改。`RouterDoc`（`tga.router`，在 #1 上）：`{ daily }`，《日常》的编号。
+  - `storedTitle()` 用 `DocumentReader.snapshot()` 读 `tga.worker`，不在提交里读：提交里的 `tx.doc()` 遇到没有的文档会建一个，读一次标题就给 `/new` 建的 worker 写了一份空文档。`firstMessageTitle()` 在提交里从前往后找第一条 `pi.user`，用 `conversations.ts` 的 `titleOf()`。
+  - `ensureDaily()`：一次 `harness.commit()` 里读 `RouterDoc`，没有编号就建没有归属的对话、`configure()` 设模型、写标题、记编号，后端在中间退出也不会建出两个。
+- `prompt.ts`：`ROUTER_PROMPT`（片段 `router` 的全文）、`WORKER_TOOL_DESCRIPTION`（工具说明，英文）。`readRouterMd()` 用 `text-file.ts` 的 `readRawText()`、`normalizeText()`，读法和 `readTgaMd()` 一样，不存在时是空字符串；`routerMdSection()` 拼片段 `router_md`，只有空白时为 `undefined`。
+- `dispatch.ts`：派活。
+  - `carriedMessages()` 在 Router 的一次提交里读要带的话：`LiveDoc` 的 `run.first` 往后的 `pi.user`（拿不到时取最近的一条），再往前 `previous` 条（`userMessagesBefore()`）。只读，要排在这次提交的第一次写之前。
+  - `dispatchContent()` 拼放进 worker 的消息：全是文字时拼成一段，有图片时拼成内容列表；备注的说明行 `NOTES_HEAD`、两栏和提示行都在这里写。
+  - 派活任务 `dispatchTask`（`tga.dispatch`，版本 1），输入 `{ target, content }`，只有一个阶段 `deliver`：`runtime.conversation(target)` 的 `submit()`（不在提交里，`whenBusy: "steer"`，`requestId` 是 `dispatch:<任务编号>`，重跑时 pi-durable 认出同一条、返回原来的回执），`wait()` 等回执被结算，再以 completed 结束。对话不在时 `runtime.report()` 记一行；`abort` 以 aborted 结束。照送信任务（`relay.ts`）的写法，但没有截止时间、不送回。
+- `cards.ts`：卡片。
+  - `readStatuses()`：一次只读提交（`readRows()`）里扫出所有 worker，读各自的 `LiveDoc`、`InboxDoc`、最近的回答（`latestAnswer()`，从新到旧最多 `ANSWER_PAGES` 页）和后台的活（`liveSchedules()`、`runningCommands()`、`activeChildren()`，和 `/tasks` 同一套）。`pi.live`、`pi.inbox` 是每个对话建好时就有的，用 `tx.doc()` 读不会新建。标题在提交外用 `storedTitle()` 读，没有的再开一次只读提交取第一条用户消息。
+  - `statusLine()`、`answerLines()`、`cardText()` 写文字，纯函数，测试直接测；`list` 也用 `statusLine()`。没答成的原因用 `relay.ts` 的 `unansweredText()`，回答的文字用它的 `assistantText()`。
+  - `CardRecords` 是 `router/cards.jsonl`，照 `memory/recall.ts` 的 `AttachedRecords`：第一次用到时读进内存（按消息的时间），认不出的行跳过；之后只往末尾加行，加行排成一队。
+  - `Cards.attach()` 是 Router 的 `beforeRequest` 钩子调用的：最后一条用户消息（`compaction-summary.ts` 认出的压缩摘要不算）有留底就照原样附上，没有就 `readStatuses()` 现拼、留底再附上。读 tga.db 用 `harness.commit()`（钩子的 `HookApi` 没有提交），读文档用 `HookApi.snapshot()`。
+- `tool.ts`：`createWorkerTool(timeZone)` 建 `worker`：参数用 pi-schema 写成一层，`prepareArguments` 把数字的 `id` 转成文字；按顺序执行，不声明可以重跑；结果和出错用中文，`details` 留给第 4 步的 CLI。
+  - `create()`、`send()`：先在提交外检查参数、读 Router 的模型（`api.agent()`）和标题（`storedTitle()`），再在一次 `api.commit()` 里先读（`checkedTitle()`、`carriedMessages()`）、后写（建对话、`configure()`、`WorkerDoc`、`tx.createTask(dispatchTask)`，属于 #1、标成后台）。消息由派活任务放：一次提交只能放一条消息，而且要排在第一次写表之前（阶段文档 9.1）。
+  - `stop()`：在只读提交里读 `LiveDoc`、`InboxDoc` 判断忙不忙，忙时 `api.conversation(id).abort()`。`list()` 用 `readStatuses()` 和 `statusLine()`。
+- `extension.ts`：`routerExtension({ dataDir, log, now, harness })` 生成扩展 `tga-router`：片段 `router`、`router_md`，工具 `worker`，任务 `dispatchTask`，`GenerationTask` 的 `beforeRequest` 钩子先 `Cards.attach()`、再用 `extension.ts` 的 `stampMessage()` 加时间标记。`harness` 是函数：扩展在 Harness 打开之前装，卡片用到时才取。
 
 **skill（server/skills/）**
 
@@ -464,6 +494,8 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - 任务里的 `runtime.commit()` 把回调的返回值当成任务的新状态：只读东西的提交，回调不返回值，读到的用变量带出来（后台命令、送信任务都这样做）。在提交里读表要排在第一次表写入（包括 `submit(tx)`、`createTask`）之前。
 - 后端送进对话的消息（定时任务、后台命令、子 agent）都带 `requestId`，崩溃以后重跑那一步也只送一次；送回子 agent 的回答按回答的条目编号去重。新加这类消息时，开头那行的前缀放进 `header-line.ts`。
 - 认出子对话只靠文档 `tga.subagent`（执行环境的工厂、`subagent` 工具），列表和对话的索引只看对话记录有没有 `owner`。以后有了别的有归属的对话，要重新看这两处。
+- 对话选用的扩展：Router（#1）只选用 `ROUTER_SELECTION`，别的对话用 `defaultSettings()` 现算的默认清单。新加的应用扩展默认给 worker 和子对话；要给 Router 的（比如任务建在 #1 上、要在 #1 选用的扩展里找钩子），加进 `ROUTER_SELECTION`。设置不能改成固定的对象：`tga-mcp` 是 Harness 打开以后才装的。
+- 读别的对话的 TGA 文档（比如 worker 的标题）用 `snapshot()`，不在提交里用 `tx.doc()`：它遇到没有的文档会建一个，只读的提交就变成了写。`pi.live`、`pi.inbox` 这类每个对话建好时就有的文档不受影响。
 - CLI 重发消息时 `requestId` 不变，由 pi-durable 去重。CLI 只在切换对话时发 `unwatch`，退出时直接断开。
 - CLI 只处理当前对话的推送：
   - 推送按 `conversationId` 过滤；
@@ -533,7 +565,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `fake-mcp.ts` 用回环地址上的 Streamable HTTP 服务记录请求头、分页、实际调用和中止，也提供经网关重载的 `reload()`。`mcp.test.ts` 用它配合假模型验证白名单、工具调用、结果、异常和关闭。`stdio-mcp.mjs` 是本机和测试容器共用的假服务，能模拟无回应、意外退出和不响应终止信号。`mcp.test.ts` 还会暂停工具调用、模型回答和清单发现，核对重载的顺序、实际调用次数与连接释放。`render.test.ts` 测 CLI 预览，`mcp-panel.test.ts` 和 `app.test.ts` 测重载面板和按键。
   - `mcp-lifecycle.test.ts` 用同一个子对话和同一个周期任务核对权限变动，检查换凭据、进程退出后重连和关停时的连接释放。另在子进程里发起工具调用，服务收到以后强行结束后端，从原数据目录重启，核对服务收到的次数和模型看到的中断结果。
   - `fake-exa.ts`：本机的最小 MCP 服务（streamable HTTP，回应用 JSON），处理 initialize、通知、`tools/call` 和 DELETE，记下每个请求；可以设成返回会话过期、429、协议错误、工具报错、空结果，断开连接，或者不回应；initialize 可以晚回应，也可以回一次指定的 HTTP 状态；之后的 initialized 通知可以一直不回应。
-  - `test-client.ts`：协议测试用的 WebSocket 客户端，按请求编号配对回应，用 `applyImmutable` 维护本地视图。
+  - `test-client.ts`：协议测试用的 WebSocket 客户端，按请求编号配对回应，用 `applyImmutable` 维护本地视图。`createWorker()` 经网关新建一个 worker（模型照 #1 的），返回编号。
   - `child-server.ts`、`start-server.ts`：在子进程里启动后端，给需要强行结束进程的用例（单实例、崩溃重启、强行结束时正在执行的命令）用。可以预设假模型的回答，也可以让它先用 bash 执行一条命令或调用指定的 MCP 工具。
   - `tcp-proxy.ts`：CLI 和后端之间的 TCP 代理。可以切断连接、拒绝新连接、丢掉一个方向的数据，或者暂停读取后端发来的数据（模拟客户端不读数据）。
   - `emit-sigint.ts`：在 Windows 上，Node 给子进程发 SIGINT 等于强行结束它。所以子进程用 `node --import` 预先加载这个文件：标准输入每收到一行 `SIGINT`，就触发一次 SIGINT 事件。
@@ -543,6 +575,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `memory-server.ts`：笔记和定时任务的测试共用：在临时数据目录上用假模型启动后端（`start()`，可以给向量器和假时钟），发消息，读条目、工具结果和笔记文件。
   - `usage.ts`：用量账本（`pi.usage`）里的一项，就是 pi-ai 的 `Usage`，分项的费用填 0，只填合计。
   - `fake-clock.ts`：Harness 的假时钟 `FakeClock`（pi-durable 没有现成的）。`now` 返回一个变量；`setTimer` 记下回调和到期时间，挂上时就到期的在事件循环的下一轮调用，其余的等测试拨钟（`advanceTo()`）；只用来释放内存的后台定时器直接拒绝（pi-durable 允许）。`jumpTo()` 不调用回调直接拨钟，模拟停机期间时间过去了。
+- 和 TGA 对话、用它的工具和片段的测试，在《日常》（`server.daily`）或者用 `createWorker()` 新建的 worker 里说话：#1 是 Router，只有工具 `worker`。`router.test.ts` 测 Router：假模型按消息里的指令应答，Router 这边一行 `路由:` 开头的 JSON 是要调的 `worker`，`卡住路由:`、`卡住:` 让 Router、worker 的回答停住等测试放行，`模型出错` 让 worker 的这一轮出错；解析前先去掉卡片和时间标记。
 - 几种不好测的情况：
   - 心跳：后端的心跳用 vitest 的假定时器，只替换 `setInterval`。CLI 的心跳超时只替换 `setTimeout`、`clearTimeout`，配合一个从不 ping 的简易后端。握手卡住也这样测：简易后端前面加 TCP 代理，丢掉后端发来的数据，101 到不了 CLI。不为测试加配置项。
   - 断线时停掉 watch：网关只把 watch 记在连接上，从外面看不到。用 `vi.spyOn` 盯住 pi-durable 对话实现类原型上的 `watch()`（从 `server.root` 取原型），拿到网关打开的句柄，断开连接以后看它的 `closed` 是不是以 `stopped` 结束。

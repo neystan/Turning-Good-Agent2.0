@@ -24,6 +24,7 @@ import {
 	WIDE_TEXT,
 	webOptions,
 } from "./fixtures/fake-site.ts";
+import { createWorker } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, entriesOf, isIdle } from "./fixtures/view.ts";
 
@@ -475,18 +476,22 @@ function allText(message: ResultMessage): string {
 	return message.content.map((block) => block.text ?? "").join("\n");
 }
 
-/** 启动接着假网站的后端，让假模型依次给出 responses，在根对话里发一条消息，等到回答 final。返回工具结果条目和数据目录。 */
+/**
+ * 启动接着假网站的后端，让假模型依次给出 responses，在新建的 worker 里发一条消息，等到回答 final。返回工具结果条目、数据目录和
+ * worker 的编号（#1 是 Router，没有网页工具）。
+ */
 async function runWithModel(site: FakeSite, responses: ReturnType<typeof fauxAssistantMessage>[], final: string) {
 	const { faux, connect, dataDir } = await startTestServer({ web: { fetch: webOptions(site) } });
 	faux.setResponses(responses);
 	const client = await connect();
-	okValue(await client.request({ type: "watch", conversationId: 1 }));
-	okValue(await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "读网页" }));
+	const worker = await createWorker(client);
+	okValue(await client.request({ type: "watch", conversationId: worker }));
+	okValue(await client.request({ type: "submit", conversationId: worker, requestId: "r-1", text: "读网页" }));
 	await client.waitFor(() => {
-		const view = client.views.get(1);
+		const view = client.views.get(worker);
 		return isIdle(view) && answers(view).at(-1)?.text === final ? true : undefined;
 	});
-	return { results: entriesOf(client.views.get(1), "pi.tool-result").map(resultOf), dataDir };
+	return { results: entriesOf(client.views.get(worker), "pi.tool-result").map(resultOf), dataDir, worker };
 }
 
 describe("外部内容提示和端到端", () => {
@@ -540,7 +545,7 @@ describe("外部内容提示和端到端", () => {
 
 	it("长网页经过 Harness：结果里没有 Harness 的截断诊断，全文存在对话工作文件夹的 web/ 里", async () => {
 		const site = await startFakeSite();
-		const { results, dataDir } = await runWithModel(
+		const { results, dataDir, worker } = await runWithModel(
 			site,
 			[callTools(["web_fetch", { url: `${site.base}/long` }]), fauxAssistantMessage("读完了")],
 			"读完了",
@@ -552,7 +557,7 @@ describe("外部内容提示和端到端", () => {
 		expect(text).toContain("第 2000 行");
 		const name = /全文在工作文件夹的 web\/(\d+-site\.test\.md)，用 read 从第 2003 行接着读。/.exec(text)?.[1];
 		expect(name).toBeDefined();
-		const file = join(dataDir, "workspace", "1", "web", name!);
+		const file = join(dataDir, "workspace", String(worker), "web", name!);
 		expect(existsSync(file)).toBe(true);
 		expect((await readFile(file, "utf8")).split("\n").slice(2, -1)).toEqual(LONG_TEXT.split("\n"));
 	}, 20_000);

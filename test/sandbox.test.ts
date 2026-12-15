@@ -12,7 +12,7 @@ import { sandboxEnvironmentText } from "../src/server/extension.ts";
 import { startFakeExa } from "./fixtures/fake-exa.ts";
 import { LONG_TEXT, startFakeSite, webOptions } from "./fixtures/fake-site.ts";
 import { createSandbox, type Sandbox } from "./fixtures/sandbox.ts";
-import type { TestClient } from "./fixtures/test-client.ts";
+import { createWorker, type TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, isIdle, toolResults } from "./fixtures/view.ts";
 
@@ -38,8 +38,8 @@ function callTools(...calls: [name: string, args: Parameters<typeof fauxToolCall
 
 let nextRequest = 0;
 
-/** 在一个对话（默认根对话）里发一条消息，等到对话空闲、最后一条回答是 final。 */
-async function ask(client: TestClient, text: string, final: string, conversationId = 1): Promise<void> {
+/** 在一个对话里发一条消息，等到对话空闲、最后一条回答是 final。 */
+async function ask(client: TestClient, conversationId: number, text: string, final: string): Promise<void> {
 	nextRequest++;
 	okValue(await client.request({ type: "submit", conversationId, requestId: `r-${nextRequest}`, text }));
 	await client.waitFor(() => {
@@ -92,10 +92,11 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 			fauxAssistantMessage("做完了"),
 		]);
 		const client = await connect();
-		okValue(await client.request({ type: "watch", conversationId: 1 }));
-		await ask(client, "在容器里读写文件", "做完了");
+		const worker = await createWorker(client);
+		okValue(await client.request({ type: "watch", conversationId: worker }));
+		await ask(client, worker, "在容器里读写文件", "做完了");
 
-		const results = toolResults(client.views.get(1));
+		const results = toolResults(client.views.get(worker));
 		expect(results.map((result) => [result.name, result.isError])).toEqual([
 			["write", false],
 			["edit", false],
@@ -104,11 +105,11 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 		]);
 		expect(results[2]!.text).toContain("你好，世界");
 		// 容器里是 root，系统是镜像里的 Ubuntu。
-		expect(results[3]!.text).toMatch(/^\/workspace\/1\n0\n你好，世界\n/);
+		expect(results[3]!.text.startsWith(`/workspace/${worker}\n0\n你好，世界\n`)).toBe(true);
 		expect(results[3]!.text).toContain("Ubuntu");
-		expect(await readFile(join(sandbox.workspace, "1", "notes", "hello.txt"), "utf8")).toBe("你好，世界");
-		// 后端自己没有在数据目录里建对话 1 的工作文件夹（workspace/ 里只有启动时写进的内置 skill）。
-		expect(existsSync(join(dataDir, "workspace", "1"))).toBe(false);
+		expect(await readFile(join(sandbox.workspace, String(worker), "notes", "hello.txt"), "utf8")).toBe("你好，世界");
+		// 后端自己没有在数据目录里建这个对话的工作文件夹（workspace/ 里只有启动时写进的内置 skill）。
+		expect(existsSync(join(dataDir, "workspace", String(worker)))).toBe(false);
 	}, 60_000);
 
 	it("容器里读不到后端的数据目录，看不到后端的进程和环境变量", async () => {
@@ -130,10 +131,11 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 			fauxAssistantMessage("看完了"),
 		]);
 		const client = await connect();
-		okValue(await client.request({ type: "watch", conversationId: 1 }));
-		await ask(client, "试着读后端的文件", "看完了");
+		const worker = await createWorker(client);
+		okValue(await client.request({ type: "watch", conversationId: worker }));
+		await ask(client, worker, "试着读后端的文件", "看完了");
 
-		const [models, database, files, processes] = toolResults(client.views.get(1));
+		const [models, database, files, processes] = toolResults(client.views.get(worker));
 		expect(models).toMatchObject({ name: "read", isError: true });
 		expect(database).toMatchObject({ name: "read", isError: true });
 		expect(files!.text).toContain("No such file or directory");
@@ -157,12 +159,13 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 			},
 		]);
 		const client = await connect();
-		okValue(await client.request({ type: "watch", conversationId: 1 }));
-		await ask(client, "你好", "你好");
+		const worker = await createWorker(client);
+		okValue(await client.request({ type: "watch", conversationId: worker }));
+		await ask(client, worker, "你好", "你好");
 
 		const system = request.find((message) => message.role === "system");
 		const section = system?.role === "system" ? system.sections?.environment : undefined;
-		const expected = sandboxEnvironmentText({ workspace: "/workspace/1", timeZone: systemZone });
+		const expected = sandboxEnvironmentText({ workspace: `/workspace/${worker}`, timeZone: systemZone });
 		expect(section).toBe(`<environment>\n${expected}\n</environment>`);
 	}, 60_000);
 
@@ -193,15 +196,16 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 			fauxAssistantMessage("打过招呼了"),
 		]);
 		const client = await connect();
-		okValue(await client.request({ type: "watch", conversationId: 1 }));
-		await ask(client, "用 hello 打个招呼", "打过招呼了");
+		const worker = await createWorker(client);
+		okValue(await client.request({ type: "watch", conversationId: worker }));
+		await ask(client, worker, "用 hello 打个招呼", "打过招呼了");
 
 		const system = request.find((message) => message.role === "system");
 		const skills = system?.role === "system" ? system.sections?.skills : undefined;
 		expect(skills).toContain("skill 是针对某类任务的操作手册。/workspace/skills/ 下每个文件夹是一个 skill");
 		expect(skills).toContain("- hello（/workspace/skills/hello/SKILL.md）\n  打招呼。");
 		expect(skills).toContain("- tga-skill-installer（/workspace/skills/tga-skill-installer/SKILL.md）");
-		const [read, bash, builtin] = toolResults(client.views.get(1));
+		const [read, bash, builtin] = toolResults(client.views.get(worker));
 		expect(read).toMatchObject({ name: "read", isError: false });
 		expect(read!.text).toContain("运行 scripts/hello.sh 加上名字。");
 		expect(bash).toMatchObject({ name: "bash", isError: false });
@@ -225,17 +229,18 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 			fauxAssistantMessage("乙看完了"),
 		]);
 		const client = await connect();
+		const worker = await createWorker(client);
 		const second = okValue<{ conversationId: number }>(
 			await client.request({ type: "create", modelFrom: 1 }),
 		).conversationId;
-		okValue(await client.request({ type: "watch", conversationId: 1 }));
+		okValue(await client.request({ type: "watch", conversationId: worker }));
 		okValue(await client.request({ type: "watch", conversationId: second }));
-		await ask(client, "打开甲", "甲开好了");
-		await ask(client, "打开乙", "乙开好了", second);
-		await ask(client, "看甲的标题", "甲看完了");
-		await ask(client, "看乙的标题", "乙看完了", second);
+		await ask(client, worker, "打开甲", "甲开好了");
+		await ask(client, second, "打开乙", "乙开好了");
+		await ask(client, worker, "看甲的标题", "甲看完了");
+		await ask(client, second, "看乙的标题", "乙看完了");
 
-		const [openedA, titleA] = toolResults(client.views.get(1));
+		const [openedA, titleA] = toolResults(client.views.get(worker));
 		const [openedB, titleB] = toolResults(client.views.get(second));
 		for (const result of [openedA, titleA, openedB, titleB]) {
 			expect(result).toMatchObject({ name: "bash", isError: false });
@@ -261,14 +266,15 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 			fauxAssistantMessage("读完了"),
 		]);
 		const client = await connect();
-		okValue(await client.request({ type: "watch", conversationId: 1 }));
-		await ask(client, "读一个长网页，再运行一个输出很长的命令", "读完了");
+		const worker = await createWorker(client);
+		okValue(await client.request({ type: "watch", conversationId: worker }));
+		await ask(client, worker, "读一个长网页，再运行一个输出很长的命令", "读完了");
 
-		const [fetched, rest, , full] = toolResults(client.views.get(1));
+		const [fetched, rest, , full] = toolResults(client.views.get(worker));
 		expect(fetched).toMatchObject({ name: "web_fetch", isError: false });
 		const name = /全文在工作文件夹的 web\/(\d+-site\.test\.md)/.exec(fetched!.text)?.[1];
 		// 全文在挂进容器的工作文件夹里；文件第 1 行是来源、第 2 行空着，所以第 2003 行是正文的第 2001 行。
-		const file = await readFile(join(sandbox.workspace, "1", "web", name!), "utf8");
+		const file = await readFile(join(sandbox.workspace, String(worker), "web", name!), "utf8");
 		expect(file).toBe(`来源：${site.base}/long\n\n${LONG_TEXT}\n`);
 		expect(rest).toMatchObject({ name: "read", isError: false });
 		expect(rest!.text).toMatch(/^第 2001 行\n/);
@@ -295,27 +301,28 @@ describe.skipIf(process.platform !== "linux")("容器模式", () => {
 			fauxAssistantMessage("容器回来了"),
 		]);
 		const client = await connect();
-		okValue(await client.request({ type: "watch", conversationId: 1 }));
-		await ask(client, "先运行一条命令", "连上了");
-		expect(toolResults(client.views.get(1)).at(-1)).toMatchObject({ name: "bash", isError: false });
+		const worker = await createWorker(client);
+		okValue(await client.request({ type: "watch", conversationId: worker }));
+		await ask(client, worker, "先运行一条命令", "连上了");
+		expect(toolResults(client.views.get(worker)).at(-1)).toMatchObject({ name: "bash", isError: false });
 		expect(logs.filter((line) => line.startsWith("执行环境："))).toEqual([]);
 
 		// 守护进程已经在容器里运行时把容器停掉。
 		await sandbox.stop();
-		await ask(client, "容器停了以后再试", "容器停着");
-		const [, bash, read, write, search] = toolResults(client.views.get(1));
+		await ask(client, worker, "容器停了以后再试", "容器停着");
+		const [, bash, read, write, search] = toolResults(client.views.get(worker));
 		for (const result of [bash, read, write]) {
 			expect(result!.isError).toBe(true);
 			expect(result!.text).toContain(UNAVAILABLE);
 		}
 		// 没有退回到在宿主上执行。
-		expect(existsSync(join(sandbox.workspace, "1", "a.txt"))).toBe(false);
+		expect(existsSync(join(sandbox.workspace, String(worker), "a.txt"))).toBe(false);
 		expect(search).toMatchObject({ name: "web_search", isError: false });
 		expect(logs.some((line) => line.startsWith("执行环境：Error:"))).toBe(true);
 
 		await sandbox.start();
-		await ask(client, "容器回来以后再试", "容器回来了");
-		const last = toolResults(client.views.get(1)).at(-1);
+		await ask(client, worker, "容器回来以后再试", "容器回来了");
+		const last = toolResults(client.views.get(worker)).at(-1);
 		expect(last).toMatchObject({ name: "bash", isError: false });
 		expect(last!.text).toContain("back");
 	}, 90_000);

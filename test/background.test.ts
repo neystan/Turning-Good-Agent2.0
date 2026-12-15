@@ -11,7 +11,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { backgroundDir } from "../src/server/background/command.ts";
 import { killChild, spawnServer } from "./fixtures/child-server.ts";
 import { ask, calls, entries, newConversation, results, start, tempDataDir } from "./fixtures/memory-server.ts";
-import { connect } from "./fixtures/test-client.ts";
+import { connect, createWorker } from "./fixtures/test-client.ts";
 
 const ctx = BACKGROUND_CONTEXT;
 const linux = process.platform === "linux";
@@ -403,14 +403,16 @@ describe.runIf(linux)("后台命令遇到后端重启", () => {
 		onTestFinished(() => killChild(spawned.child));
 		expect(spawned.port).toBeDefined();
 		const client = await connect(spawned.port!, readFileSync(join(dataDir, "token"), "utf8"));
-		await client.request({ type: "watch", conversationId: 1 });
-		await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "起一条" });
-		const runs = join(workspace(dataDir, 1), "runs.txt");
+		// #1 是 Router，没有 bash：在新建的 worker 里起命令。
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
+		await client.request({ type: "submit", conversationId: worker, requestId: "r-1", text: "起一条" });
+		const runs = join(workspace(dataDir, worker), "runs.txt");
 		await vi.waitFor(() => expect(existsSync(runs) && readFileSync(runs, "utf8")).toBe("run\n"), { timeout: 10_000 });
 		await killChild(spawned.child);
 		const second = await start(dataDir);
 		second.faux.setResponses([fauxAssistantMessage("知道了")]);
-		const conversation = (await second.server.harness.conversation(1 as ConversationId, ctx))!;
+		const conversation = (await second.server.harness.conversation(worker as ConversationId, ctx))!;
 		const [report] = await waitForReports(conversation);
 		expect(report).toMatch(/^［后台命令 b\d+ 没跑完：后端重启时被结束了，可能已经跑了一部分］\n/u);
 		expect(report?.endsWith("最后一段：\nstarted")).toBe(true);

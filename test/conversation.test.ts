@@ -1,28 +1,30 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import type { TestClient } from "./fixtures/test-client.ts";
+import { createWorker, type TestClient } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, entriesOf, inboxIds, isIdle, live, liveText, messageText, userTexts } from "./fixtures/view.ts";
 
 type ModelMessage = { role: string; content: unknown };
 
-/** 根对话（编号 1）的本地视图。 */
-function rootView(client: TestClient): ConversationView | undefined {
-	return client.views.get(1);
+// #1 是 Router（阶段文档 C-1），这里测的是对话本身的机制，每个测试都在新建的 worker 里进行。
+
+/** 一个对话的本地视图。 */
+function viewOf(client: TestClient, conversationId: number): ConversationView | undefined {
+	return client.views.get(conversationId);
 }
 
-/** 提交一条消息，返回提交编号。 */
-async function submit(client: TestClient, requestId: string, text: string): Promise<number> {
-	const result = await client.request({ type: "submit", conversationId: 1, requestId, text });
+/** 在一个对话里提交一条消息，返回提交编号。 */
+async function submit(client: TestClient, conversationId: number, requestId: string, text: string): Promise<number> {
+	const result = await client.request({ type: "submit", conversationId, requestId, text });
 	if (!result.ok) throw new Error(`提交失败：${result.error.message}`);
 	return (result.value as { submissionId: number }).submissionId;
 }
 
 /** 等到对话空闲，并且已经有 count 条回答。 */
-function waitForAnswers(client: TestClient, count: number): Promise<true> {
+function waitForAnswers(client: TestClient, conversationId: number, count: number): Promise<true> {
 	return client.waitFor(() => {
-		const view = rootView(client);
+		const view = viewOf(client, conversationId);
 		return answers(view).length === count && isIdle(view) ? true : undefined;
 	});
 }
@@ -66,28 +68,29 @@ describe("连续对话", () => {
 			},
 		]);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
 
-		await submit(client, "r-1", "第一个问题");
+		await submit(client, worker, "r-1", "第一个问题");
 		const partials = new Set<string>();
 		await client.waitFor(() => {
-			const view = rootView(client);
+			const view = viewOf(client, worker);
 			const text = liveText(view);
 			if (text !== "") partials.add(text);
 			return answers(view).length === 1 && isIdle(view) ? true : undefined;
 		});
 		// 完整的回答出来之前，看到过还没生成完的部分。
 		expect([...partials].some((text) => text.length < first.length && first.startsWith(text))).toBe(true);
-		expect(answers(rootView(client))).toEqual([{ text: first, stopReason: "stop" }]);
+		expect(answers(viewOf(client, worker))).toEqual([{ text: first, stopReason: "stop" }]);
 
-		await submit(client, "r-2", "第二个问题");
-		await waitForAnswers(client, 2);
+		await submit(client, worker, "r-2", "第二个问题");
+		await waitForAnswers(client, worker, 2);
 		expect(dialogue(secondRequest)).toEqual([
 			["user", "第一个问题"],
 			["assistant", first],
 			["user", "第二个问题"],
 		]);
-		expect(answers(rootView(client)).map((answer) => answer.text)).toEqual([first, "这是第二轮的回答"]);
+		expect(answers(viewOf(client, worker)).map((answer) => answer.text)).toEqual([first, "这是第二轮的回答"]);
 	});
 });
 
@@ -96,23 +99,24 @@ describe("去重", () => {
 		const { faux, connect } = await startTestServer();
 		faux.setResponses([fauxAssistantMessage("好的")]);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
 
 		// 两次同时发出。
 		const [a, b] = await Promise.all([
-			submit(client, "r-same", "这条消息只该出现一次"),
-			submit(client, "r-same", "这条消息只该出现一次"),
+			submit(client, worker, "r-same", "这条消息只该出现一次"),
+			submit(client, worker, "r-same", "这条消息只该出现一次"),
 		]);
 		expect(b).toBe(a);
-		await waitForAnswers(client, 1);
+		await waitForAnswers(client, worker, 1);
 		// 回答完之后再发一次，仍是同一个提交，也不会开始新的回答。
-		expect(await submit(client, "r-same", "这条消息只该出现一次")).toBe(a);
+		expect(await submit(client, worker, "r-same", "这条消息只该出现一次")).toBe(a);
 
-		const page = await client.request({ type: "entries", conversationId: 1, query: {}, limit: 50 });
+		const page = await client.request({ type: "entries", conversationId: worker, query: {}, limit: 50 });
 		const kinds = (page as { value: { items: { kind: string }[] } }).value.items.map((entry) => entry.kind);
 		expect(kinds.filter((kind) => kind === "pi.user")).toHaveLength(1);
 		expect(kinds.filter((kind) => kind === "pi.assistant")).toHaveLength(1);
-		expect(userTexts(rootView(client))).toEqual(["这条消息只该出现一次"]);
+		expect(userTexts(viewOf(client, worker))).toEqual(["这条消息只该出现一次"]);
 	});
 });
 
@@ -131,14 +135,15 @@ describe("忙时与中止", () => {
 			},
 		]);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
 
 		// 从现在起记下看到过的收件箱、各个 run 的输入，以及第一条回答完之后有没有空闲过。
 		const queued = new Set<number>();
 		const runInputs: string[] = [];
 		let idleBetween = false;
 		const done = client.waitFor(() => {
-			const view = rootView(client);
+			const view = viewOf(client, worker);
 			for (const id of inboxIds(view)) queued.add(id);
 			const run = live(view).run;
 			const inputs = JSON.stringify(run?.inputs);
@@ -147,15 +152,15 @@ describe("忙时与中止", () => {
 			return answers(view).length === 2 && isIdle(view) ? true : undefined;
 		});
 
-		const a = await submit(client, "r-a", "第一条消息");
-		await client.waitFor(() => (liveText(rootView(client)) !== "" ? true : undefined));
-		const b = await submit(client, "r-b", "第二条消息");
+		const a = await submit(client, worker, "r-a", "第一条消息");
+		await client.waitFor(() => (liveText(viewOf(client, worker)) !== "" ? true : undefined));
+		const b = await submit(client, worker, "r-b", "第二条消息");
 		await done;
 
 		expect(queued.has(b)).toBe(true);
 		expect(runInputs).toEqual([JSON.stringify([a]), JSON.stringify([b])]);
 		expect(idleBetween).toBe(false);
-		expect(answers(rootView(client)).map((answer) => answer.text)).toEqual([first, "这是第二条消息的回答"]);
+		expect(answers(viewOf(client, worker)).map((answer) => answer.text)).toEqual([first, "这是第二条消息的回答"]);
 		expect(dialogue(secondRequest)).toEqual([
 			["user", "第一条消息"],
 			["assistant", first],
@@ -168,14 +173,15 @@ describe("忙时与中止", () => {
 		const long = "这段回答很长，会在中途被打断。".repeat(40);
 		faux.setResponses([fauxAssistantMessage(long)]);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
 
-		await submit(client, "r-1", "请说一段很长的话");
-		await client.waitFor(() => (liveText(rootView(client)) !== "" ? true : undefined));
-		expect(await client.request({ type: "abort", conversationId: 1 })).toMatchObject({ ok: true, value: null });
+		await submit(client, worker, "r-1", "请说一段很长的话");
+		await client.waitFor(() => (liveText(viewOf(client, worker)) !== "" ? true : undefined));
+		expect(await client.request({ type: "abort", conversationId: worker })).toMatchObject({ ok: true, value: null });
 
-		await waitForAnswers(client, 1);
-		const [aborted] = answers(rootView(client));
+		await waitForAnswers(client, worker, 1);
+		const [aborted] = answers(viewOf(client, worker));
 		expect(aborted!.stopReason).toBe("aborted");
 		expect(aborted!.text.length).toBeGreaterThan(0);
 		expect(aborted!.text.length).toBeLessThan(long.length);
@@ -196,21 +202,22 @@ describe("压缩", () => {
 			}),
 		);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
 
 		// 每条约 1 万 token（假模型按 4 个字符算 1 个 token），发到出现压缩为止。
 		const long = "这是一条很长的消息。".repeat(4200);
 		let turns = 0;
-		while (entriesOf(rootView(client), "pi.compaction").length === 0 && turns < 6) {
+		while (entriesOf(viewOf(client, worker), "pi.compaction").length === 0 && turns < 6) {
 			turns++;
-			await submit(client, `r-${turns}`, `第 ${turns} 条：${long}`);
-			await waitForAnswers(client, turns);
+			await submit(client, worker, `r-${turns}`, `第 ${turns} 条：${long}`);
+			await waitForAnswers(client, worker, turns);
 		}
-		expect(entriesOf(rootView(client), "pi.compaction").length).toBeGreaterThan(0);
+		expect(entriesOf(viewOf(client, worker), "pi.compaction").length).toBeGreaterThan(0);
 		expect(summaries).toBeGreaterThan(0);
 
-		await submit(client, "r-after", "压缩之后还能接着聊吗？");
-		await waitForAnswers(client, turns + 1);
-		expect(answers(rootView(client)).at(-1)).toEqual({ text: "收到", stopReason: "stop" });
+		await submit(client, worker, "r-after", "压缩之后还能接着聊吗？");
+		await waitForAnswers(client, worker, turns + 1);
+		expect(answers(viewOf(client, worker)).at(-1)).toEqual({ text: "收到", stopReason: "stop" });
 	}, 30_000);
 });

@@ -13,11 +13,12 @@ import {
 import type { ErrorCode, Request, Result, ResultValue, ServerMessage } from "../protocol/messages.ts";
 import { listConversations } from "./conversations.ts";
 import { DreamingDoc, setDreamModel } from "./dreaming/task.ts";
-import { AUTOMATIC_REQUEST_PREFIXES } from "./header-line.ts";
+import { RESERVED_REQUEST_PREFIXES } from "./header-line.ts";
 import type { McpServices } from "./mcp/services.ts";
 import type { Memory } from "./memory/memory.ts";
 import type { ModelConfig } from "./model-config.ts";
 import { providerForUrl, type ResolvedProvider } from "./models.ts";
+import { ROUTER_ID } from "./router/worker.ts";
 import { listTasks } from "./tasks.ts";
 
 /** 处理函数用到的后端状态。 */
@@ -211,16 +212,19 @@ async function unwatch(peer: Peer, request: UnwatchRequest): Promise<ResultValue
 /**
  * 提交一条消息。成功只表示消息已经存下，不表示已经回答。
  * 同一对话里 requestId 相同的提交，pi-durable 返回已有的那一个，不会存两次。
- * requestId 不能以后端自己送消息用的前缀开头（AUTOMATIC_REQUEST_PREFIXES），回 bad_request、不存。
+ * requestId 不能以后端自己放消息用的前缀开头（RESERVED_REQUEST_PREFIXES），回 bad_request、不存。
+ * 发给 Router（#1）的一律排队（followUp），不管客户端要不要插话：Router 每一轮正好回应开发者的一句话，
+ * 派活带的就是这一句（阶段文档 C-1 的 6.1，DECISIONS 2026-12-15）。别的对话照客户端说的，省略时插话。
  */
 async function submit(harness: Harness, request: SubmitRequest): Promise<ResultValue["submit"]> {
-	const reserved = AUTOMATIC_REQUEST_PREFIXES.find((prefix) => request.requestId.startsWith(prefix));
+	const reserved = RESERVED_REQUEST_PREFIXES.find((prefix) => request.requestId.startsWith(prefix));
 	if (reserved !== undefined) {
 		throw new RequestError("bad_request", `/requestId：不能以 ${reserved} 开头，这个前缀留给后端自己送的消息`);
 	}
 	const conversation = await findConversation(harness, request.conversationId);
+	const whenBusy = request.conversationId === ROUTER_ID ? "followUp" : (request.whenBusy ?? "steer");
 	const submission = await conversation.submit(
-		{ type: "input", content: request.text, requestId: request.requestId, whenBusy: request.whenBusy ?? "steer" },
+		{ type: "input", content: request.text, requestId: request.requestId, whenBusy },
 		BACKGROUND_CONTEXT,
 	);
 	return { submissionId: submission.id };

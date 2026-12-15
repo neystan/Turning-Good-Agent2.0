@@ -6,6 +6,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { BUILTIN_DIR, BUILTIN_SKILLS, writeBuiltinSkills } from "../src/server/skills/builtin.ts";
 import { parseSkill, skillsDir, skillsSection } from "../src/server/skills/catalog.ts";
+import { createWorker } from "./fixtures/test-client.ts";
 import { startTestServer } from "./fixtures/test-server.ts";
 import { answers, isIdle } from "./fixtures/view.ts";
 
@@ -141,10 +142,11 @@ describe("启动时写进 skill 文件夹", () => {
 
 		faux.setResponses([fauxAssistantMessage("照常回答")]);
 		const client = await connect();
-		await client.request({ type: "watch", conversationId: 1 });
-		await client.request({ type: "submit", conversationId: 1, requestId: "r-1", text: "你好" });
+		const worker = await createWorker(client);
+		await client.request({ type: "watch", conversationId: worker });
+		await client.request({ type: "submit", conversationId: worker, requestId: "r-1", text: "你好" });
 		await client.waitFor(() => {
-			const view = client.views.get(1);
+			const view = client.views.get(worker);
 			return isIdle(view) && answers(view).at(-1)?.text === "照常回答" ? true : undefined;
 		});
 		// 片段 skills 读不了 skill 文件夹时抛错，pi-durable 报告一次 extension_error，回答照常。

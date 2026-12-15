@@ -25,6 +25,18 @@ export const SUBAGENT_NOTICE =
  */
 export const AUTOMATIC_REQUEST_PREFIXES: readonly string[] = ["schedule:", "bg-command:", "relay-answer:", "relay:"];
 
+/**
+ * Router 派活时往 worker 放消息用的 requestId 前缀（阶段文档 C-1 的 6.4）。放进去的是开发者的原话，不算自动送来的消息，
+ * 所以不在 AUTOMATIC_REQUEST_PREFIXES 里，记忆整理照样读它。
+ */
+export const DISPATCH_PREFIX = "dispatch:";
+
+/**
+ * 客户端提交的 requestId 不能用的前缀（handlers.ts 的 submit()）：后端自己往对话放消息时用的。同一对话里 requestId 相同的
+ * 提交 pi-durable 只存一次，客户端占用了这些编号，后端自己的那一条就放不进去。
+ */
+export const RESERVED_REQUEST_PREFIXES: readonly string[] = [...AUTOMATIC_REQUEST_PREFIXES, DISPATCH_PREFIX];
+
 /** 认得出的开头。 */
 const HEADERS: readonly string[] = [SCHEDULE_HEADER, BACKGROUND_HEADER, SUBAGENT_HEADER];
 /** 开头那行下面可能跟着的提示，去掉开头那行时一起去掉。 */

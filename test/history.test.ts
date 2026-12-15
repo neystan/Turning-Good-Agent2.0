@@ -58,7 +58,7 @@ describe("找记忆：recall 的搜对话", () => {
 		const { server, faux } = await start(dataDir);
 		await writeFile(join(dataDir, "TGA.md"), "## 用户\n住在珊瑚礁旁边\n");
 		await writeFile(join(dataDir, "memory", "global.md"), "# 全局笔记\n\n- 用户的钥匙扣是琥珀色的\n");
-		const root = server.root;
+		const daily = server.daily;
 		const question = "我的钥匙扣是什么颜色？明天去紫金山";
 		const requests: (readonly Message[])[] = [];
 		faux.setResponses([
@@ -75,12 +75,12 @@ describe("找记忆：recall 的搜对话", () => {
 			},
 			fauxAssistantMessage("钥匙扣在银杏大道的家里"),
 		]);
-		await ask(root, question);
+		await ask(daily, question);
 		// 这几个词在请求里确实出现过：系统提示里、附上的笔记里；工具结果里也有。
 		expect(JSON.stringify(requests[0])).toContain("珊瑚礁");
 		expect(JSON.stringify(requests[0])).toContain("琥珀色");
-		expect((await results(root))[0]?.text).toContain("琥珀色");
-		const [asked, , answered] = await messageEntries(root);
+		expect((await results(daily))[0]?.text).toContain("琥珀色");
+		const [asked, , answered] = await messageEntries(daily);
 
 		const other = await newConversation(server);
 		faux.setResponses([
@@ -98,11 +98,11 @@ describe("找记忆：recall 的搜对话", () => {
 		expect(user).toEqual({
 			toolName: "recall",
 			isError: false,
-			text: `找到 1 条消息：\n1. 对话 ${root.id}「${question}」· 条目 ${asked?.id} · ${asked?.when} · 用户：${question}`,
+			text: `找到 1 条消息：\n1. 对话 ${daily.id}「${question}」· 条目 ${asked?.id} · ${asked?.when} · 用户：${question}`,
 			details: { action: "search_history", query: "紫金山", count: 1 },
 		});
 		expect(answer?.text).toBe(
-			`找到 1 条消息：\n1. 对话 ${root.id}「${question}」· 条目 ${answered?.id} · ${answered?.when} · TGA：钥匙扣在银杏大道的家里`,
+			`找到 1 条消息：\n1. 对话 ${daily.id}「${question}」· 条目 ${answered?.id} · ${answered?.when} · TGA：钥匙扣在银杏大道的家里`,
 		);
 		expect(none.map((result) => result.text)).toEqual([NOTHING, NOTHING, NOTHING]);
 		expect(none[0]?.details).toEqual({ action: "search_history", query: "琥珀色", count: 0 });
@@ -122,31 +122,31 @@ describe("找记忆：recall 的搜对话", () => {
 				return fauxAssistantMessage(summary ? "摘要：用户提到了翡翠湖。" : "收到");
 			}),
 		);
-		const root = server.root;
+		const daily = server.daily;
 		const long = "这是一条很长的消息。".repeat(4200);
 		for (let turn = 1; turn <= 6; turn++) {
-			if ((await entries(root)).some((entry) => entry.kind === "pi.compaction")) break;
-			await ask(root, `第 ${turn} 条：${long}`);
+			if ((await entries(daily)).some((entry) => entry.kind === "pi.compaction")) break;
+			await ask(daily, `第 ${turn} 条：${long}`);
 		}
-		const compaction = (await entries(root)).find((entry) => entry.kind === "pi.compaction");
+		const compaction = (await entries(daily)).find((entry) => entry.kind === "pi.compaction");
 		expect(JSON.stringify(compaction)).toContain("翡翠湖");
 		faux.setResponses([
 			calls(["recall", { action: "search_history", query: "翡翠湖" }]),
 			fauxAssistantMessage("查完了"),
 		]);
-		await ask(root, "查一下");
-		expect((await results(root)).at(-1)?.text).toBe(NOTHING);
+		await ask(daily, "查一下");
+		expect((await results(daily)).at(-1)?.text).toBe(NOTHING);
 	}, 60_000);
 
 	it("切出来的词查不到时按字面再查；本对话正在回答的这一问和它以后的不返回；可以只搜一个对话；最多 limit 条", async () => {
 		const dataDir = await tempDataDir();
 		const { server, faux } = await start(dataDir);
-		const root = server.root;
+		const daily = server.daily;
 		const other = await newConversation(server);
 		faux.setResponses([fauxAssistantMessage("好的，猫叫豆豆"), fauxAssistantMessage("记得买猫粮")]);
-		await ask(root, "家里的猫叫豆豆");
+		await ask(daily, "家里的猫叫豆豆");
 		await ask(other, "猫粮快吃完了");
-		const [rootUser, rootAnswer] = await messageEntries(root);
+		const [rootUser, rootAnswer] = await messageEntries(daily);
 		const [otherUser, otherAnswer] = await messageEntries(other);
 
 		faux.setResponses([
@@ -163,15 +163,15 @@ describe("找记忆：recall 的搜对话", () => {
 			),
 			fauxAssistantMessage("查完了"),
 		]);
-		await ask(root, "豆豆是谁，猫的事");
-		const [cat, beans, onlyOther, one, empty] = await results(root);
+		await ask(daily, "豆豆是谁，猫的事");
+		const [cat, beans, onlyOther, one, empty] = await results(daily);
 		// 单个的字切不出词，按字面查：一样多的新的在前。这一问和"我搜一下豆豆和猫"在本对话里排在后面，不返回。
 		expect(cat?.text.split("\n")).toEqual([
 			"找到 4 条消息：",
 			`1. 对话 ${other.id}「猫粮快吃完了」· 条目 ${otherAnswer?.id} · ${otherAnswer?.when} · TGA：记得买猫粮`,
 			`2. 对话 ${other.id}「猫粮快吃完了」· 条目 ${otherUser?.id} · ${otherUser?.when} · 用户：猫粮快吃完了`,
-			`3. 对话 ${root.id}「家里的猫叫豆豆」· 条目 ${rootAnswer?.id} · ${rootAnswer?.when} · TGA：好的，猫叫豆豆`,
-			`4. 对话 ${root.id}「家里的猫叫豆豆」· 条目 ${rootUser?.id} · ${rootUser?.when} · 用户：家里的猫叫豆豆`,
+			`3. 对话 ${daily.id}「家里的猫叫豆豆」· 条目 ${rootAnswer?.id} · ${rootAnswer?.when} · TGA：好的，猫叫豆豆`,
+			`4. 对话 ${daily.id}「家里的猫叫豆豆」· 条目 ${rootUser?.id} · ${rootUser?.when} · 用户：家里的猫叫豆豆`,
 		]);
 		expect(new Set(entryIdsIn(beans?.text))).toEqual(new Set([rootUser?.id, rootAnswer?.id]));
 		expect(entryIdsIn(onlyOther?.text)).toEqual([otherAnswer?.id, otherUser?.id]);
@@ -185,7 +185,7 @@ describe("找记忆：recall 的看前后文", () => {
 	it("开头写哪个对话、哪一段；往前往后数的只是用户消息和回答；起点标 ←；每条最多 3000 字；默认前后各 5 条，最多 20 条；编号不对时报错", async () => {
 		const dataDir = await tempDataDir();
 		const { server, faux } = await start(dataDir);
-		const root = server.root;
+		const daily = server.daily;
 		faux.setResponses([
 			fauxAssistantMessage("回答 1"),
 			calls(["recall", { action: "search_notes", query: "第二句" }]),
@@ -198,15 +198,15 @@ describe("找记忆：recall 的看前后文", () => {
 			fauxAssistantMessage("回答 4"),
 			...Array.from({ length: 11 }, (_, n) => fauxAssistantMessage(`回答 ${n + 5}`)),
 		]);
-		await ask(root, "第 1 句");
-		await ask(root, "第 2 句");
-		await ask(root, "第 3 句");
-		await ask(root, "长".repeat(3500));
-		for (let n = 5; n <= 15; n++) await ask(root, `第 ${n} 句`);
-		const list = await messageEntries(root);
+		await ask(daily, "第 1 句");
+		await ask(daily, "第 2 句");
+		await ask(daily, "第 3 句");
+		await ask(daily, "长".repeat(3500));
+		for (let n = 5; n <= 15; n++) await ask(daily, `第 ${n} 句`);
+		const list = await messageEntries(daily);
 		expect(list).toHaveLength(32);
 		const at = (index: number) => list[index] as Item;
-		const toolResult = (await entries(root)).find((entry) => entry.kind === "pi.tool-result")?.id ?? 0;
+		const toolResult = (await entries(daily)).find((entry) => entry.kind === "pi.tool-result")?.id ?? 0;
 		expect(toolResult).toBeGreaterThan(0);
 
 		const other = await newConversation(server);
@@ -230,7 +230,7 @@ describe("找记忆：recall 的看前后文", () => {
 			toolName: "recall",
 			isError: false,
 			text: [
-				`对话 ${root.id}「第 1 句」，条目 ${at(1).id} 到 ${at(5).id}：`,
+				`对话 ${daily.id}「第 1 句」，条目 ${at(1).id} 到 ${at(5).id}：`,
 				`[${at(1).when}] TGA（条目 ${at(1).id}）：回答 1`,
 				`[${at(2).when}] 用户（条目 ${at(2).id}）：第 2 句 ←`,
 				`[${at(3).when}] TGA（条目 ${at(3).id}）调用了 recall（结果略）`,
@@ -240,14 +240,14 @@ describe("找记忆：recall 的看前后文", () => {
 			details: {
 				action: "read_history",
 				entryId: at(2).id,
-				conversationId: root.id,
+				conversationId: daily.id,
 				from: at(1).id,
 				to: at(5).id,
 				count: 5,
 			},
 		});
 		expect(alone?.text).toBe(
-			`对话 ${root.id}「第 1 句」，条目 ${at(6).id} 到 ${at(6).id}：\n\n[${at(6).when}] TGA（条目 ${at(6).id}）：我查一下（另外调用了 recall，结果略） ←`,
+			`对话 ${daily.id}「第 1 句」，条目 ${at(6).id} 到 ${at(6).id}：\n\n[${at(6).when}] TGA（条目 ${at(6).id}）：我查一下（另外调用了 recall，结果略） ←`,
 		);
 		expect(clipped?.text.split("\n\n").slice(1)).toEqual([
 			`[${at(8).when}] 用户（条目 ${at(8).id}）：${"长".repeat(3000)}……（截断了，后面还有 500 字） ←`,
@@ -268,11 +268,11 @@ describe("找记忆：recall 的看前后文", () => {
 	it("前后的消息加起来超过 2 万字时，从离起点最远的一头少列，起点那条留着，开头写明少列了几条", async () => {
 		const dataDir = await tempDataDir();
 		const { server, faux } = await start(dataDir);
-		const root = server.root;
+		const daily = server.daily;
 		faux.setResponses(Array.from({ length: 8 }, (_, n) => fauxAssistantMessage(`回答 ${n + 1}`)));
 		// 8 条用户消息各 4000 字（每条截成 3000 字），加上 8 条短的回答，一共约 2.4 万字。
-		for (let n = 1; n <= 8; n++) await ask(root, `第 ${n} 条：${"长".repeat(4000)}`);
-		const list = await messageEntries(root);
+		for (let n = 1; n <= 8; n++) await ask(daily, `第 ${n} 条：${"长".repeat(4000)}`);
+		const list = await messageEntries(daily);
 		const startAt = list[8] as Item;
 
 		const other = await newConversation(server);
@@ -308,7 +308,7 @@ describe("对话的索引", () => {
 		const dataDir = await tempDataDir();
 		const first = await start(dataDir);
 		first.faux.setResponses([fauxAssistantMessage("加油")]);
-		await ask(first.server.root, "我在学弹吉他");
+		await ask(first.server.daily, "我在学弹吉他");
 		await first.server.close();
 		const indexPath = join(dataDir, "memory", "index.db");
 
@@ -333,7 +333,10 @@ describe("对话的索引", () => {
 		await rm(indexPath);
 		const again = await searchAfterRestart();
 		expect(again.logs).toContainEqual(expect.stringMatching(/^对话的索引补好了：收进 2 条消息，用了 \d+\.\d 秒$/));
-		expect(again.text).toMatch(/^找到 1 条消息：\n1\. 对话 1「我在学弹吉他」· 条目 \d+ · .+ · 用户：我在学弹吉他$/);
+		const daily = first.server.daily.id;
+		expect(again.text).toMatch(
+			new RegExp(`^找到 1 条消息：\\n1\\. 对话 ${daily}「我在学弹吉他」· 条目 \\d+ · .+ · 用户：我在学弹吉他$`),
+		);
 
 		await writeFile(indexPath, "坏掉的索引".repeat(100));
 		const broken = await searchAfterRestart();
