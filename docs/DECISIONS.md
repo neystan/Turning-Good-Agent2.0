@@ -982,7 +982,7 @@ Router 是什么：
 - 压缩换写法：默认的摘要格式是给写代码的助手设计的（目标、进度、下一步），会把开发者那些任务写成 Router 自己的目标。调研里 Super-agent 原型、Hermes、OpenClaw 的协调者都靠通用的压缩，没查到谁给协调者单独换摘要格式，这一条和它们不同。
 - 和同类产品不同的地方：dots、Grok Bot 的前台 agent 自己聊天、自己办小事，Claude Projects 的协调者当场回答小问题。TGA 把它拆成 Router 和《日常》，每句小话多一次 Router 的请求，换来 Router 不忙、上下文干净。
 
-调研见 docs/research/agent-router.md，细节见 docs/phases/phase-c-1.md。
+调研见 docs/research/agent-router.md，细节见 docs/phases/done/phase-c-1.md。
 
 ## 2026-12-15 发给 Router 的话一律排队（C-1）
 

@@ -990,7 +990,7 @@ skill 是针对某类任务的操作手册，格式是 Agent Skills 的 SKILL.md
 
 ### 3.21 Router
 
-阶段 C 的 C-1 做的部分（`docs/phases/phase-c-1.md`）；取舍见 DECISIONS 2026-12-15"Router 层（阶段 C）"。
+阶段 C 的 C-1 做的部分（`docs/phases/done/phase-c-1.md`）；取舍见 DECISIONS 2026-12-15"Router 层（阶段 C）"。
 
 **三种对话**
 
