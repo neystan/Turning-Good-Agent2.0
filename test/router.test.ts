@@ -84,7 +84,7 @@ function toolsOf(messages: readonly Message[]): string[] {
 /**
  * 测试里的假模型：记下每次请求，按最后一条非系统消息里的指令回答。Router 的指令：行首的路由:<JSON>（调用 worker，JSON 是参数，
  * 数组是同一次调几个）、卡住路由:<名字>（挂住，放行以后再看别的指令）、路由出错；worker 的指令：卡住:<名字>（挂住）、
- * 模型出错。工具结果原样复述，别的回答第一行。卡片和开头的时间标记不算在指令里。
+ * 模型出错、调工具（调一次 recall，让一轮里有工具调用）。工具结果原样复述，别的回答第一行。卡片和开头的时间标记不算在指令里。
  */
 class Script {
 	readonly requests: Request[] = [];
@@ -150,6 +150,8 @@ class Script {
 		if (hold !== null && (await this.#hold(hold[1]!, options)) === "aborted") return fauxAssistantMessage("被停下了");
 		const error = who === "router" ? "路由出错" : "模型出错";
 		if (body.includes(error)) return fauxAssistantMessage([], { stopReason: "error", errorMessage: "假模型出错" });
+		if (who === "worker" && body.includes("调工具"))
+			return calls(["recall", { action: "search_notes", query: "插话" }]);
 		if (who === "router") {
 			const call = /^路由:(.+)$/mu.exec(body);
 			if (call !== null) {
@@ -420,6 +422,17 @@ describe("工具 worker", () => {
 		]);
 	});
 
+	it("send：只有空白的备注当作没写；给的标题和现在的一样时不算改名", async () => {
+		const { server, router, daily } = await setup();
+		const said = `路由:{"action":"send","id":${daily.id},"title":"${DAILY_TITLE}","scope":"  ","background":" \\n "}\n要一份清单`;
+		await say(router, said);
+		await settled(server);
+		const [result] = await workerResults(router);
+		expect(result?.details).toEqual({ action: "send", id: daily.id, title: DAILY_TITLE });
+		const [entry] = await userEntryIds(router);
+		expect(await received(daily)).toEqual([`${said}\n\n${hint(entry!)}`]);
+	});
+
 	it("带图片的话：图片原样带过去，提示另起一段文字", async () => {
 		const { server, router, daily } = await setup();
 		const content: UserInput = [
@@ -509,6 +522,31 @@ describe("工具 worker", () => {
 		// 被停下的一轮：没有回答了，派活任务也不写没答成（6.5）。
 		expect(await markers(router)).toEqual([]);
 		script.release("w1");
+	});
+
+	it("stop：上一轮没答成、收件箱里还排着话时也算在做事，停下会撤掉排着的话", async () => {
+		const { server, script, router, daily } = await setup();
+		await say(router, `路由:{"action":"send","id":${daily.id}}\n卡住:w2\n模型出错`);
+		await vi.waitFor(async () => expect((await server.harness.snapshot(LiveDoc, daily.id, ctx))?.run).toBeDefined());
+		const queued = await daily.submit({ type: "input", content: "排着的话", whenBusy: "followUp" }, ctx);
+		script.release("w2");
+		// 这一轮出错以后，排着的话留在收件箱里，不会自己往下走（afterFailedRun 是 keep）。
+		await vi.waitFor(async () => {
+			const live = await server.harness.snapshot(LiveDoc, daily.id, ctx);
+			expect(live?.run).toBeUndefined();
+			expect(live?.runFailure).toBeDefined();
+		});
+		expect((await server.harness.snapshot(InboxDoc, daily.id, ctx))?.items).toHaveLength(1);
+
+		await say(router, `路由:{"action":"stop","id":${daily.id}}`);
+		expect((await workerResults(router)).at(-1)?.details).toEqual({
+			action: "stop",
+			id: daily.id,
+			title: DAILY_TITLE,
+			stopped: true,
+		});
+		expect((await server.harness.snapshot(InboxDoc, daily.id, ctx))?.items).toEqual([]);
+		expect(await queued.wait(ctx)).toMatchObject({ status: "unanswered", reason: "aborted" });
 	});
 
 	it("list：每个 worker 一行，和卡片里每段的第一行一样，按编号排", async () => {
@@ -701,6 +739,31 @@ describe("回报", () => {
 			["tga.worker-answer", "direct"],
 		]);
 		expect(found[1]?.model).toBe(`顺便再查一下\n［已发给 worker #${daily.id}《日常》］`);
+	});
+
+	it("直接说的一句插在一轮的工具调用之间：并进这一轮，照样写一条直接说的；回答了的起因按最早的那条，是 Router 派的", async () => {
+		const { server, script, router, daily } = await setup();
+		await say(router, `路由:{"action":"send","id":${daily.id}}\n卡住:w4\n调工具`);
+		await vi.waitFor(async () => expect((await server.harness.snapshot(LiveDoc, daily.id, ctx))?.run).toBeDefined());
+		const direct = await daily.submit(
+			{ type: "input", content: "顺便插一句", whenBusy: "steer", requestId: "cli-4" },
+			ctx,
+		);
+		script.release("w4");
+		expect((await direct.wait(ctx)).status).toBe("done");
+		await settled(server);
+		const found = await markers(router);
+		expect(found.map((marker) => [marker.kind, (marker.data as { cause?: string }).cause])).toEqual([
+			["tga.worker-input", undefined],
+			["tga.worker-answer", "router"],
+		]);
+		expect(found[0]?.data).toMatchObject({ worker: daily.id, text: "顺便插一句" });
+		// 两句在同一轮里：worker 先调工具，再答一次。
+		const stops = (await entries(daily)).flatMap((entry) => {
+			const message = entry.model?.[0];
+			return message?.role === "assistant" ? [message.stopReason] : [];
+		});
+		expect(stops).toEqual(["toolUse", "stop"]);
 	});
 
 	it("子对话的一轮不回报", async () => {
@@ -912,6 +975,7 @@ describe("卡片", () => {
 			"#12｜闲着，09:52 答完｜上一轮没答成：模型请求出错：boom｜有 2 条消息排着｜后台：1 个子 agent 在干、3 个定时任务在等",
 		);
 		expect(statusLine({ ...base, commands: 2 }, now, zone)).toBe("#12 车险｜还没有回答过｜后台：2 条后台命令在跑");
+		expect(statusLine({ ...base, queued: 1 }, now, zone)).toBe("#12 车险｜还没有回答过｜有 1 条消息排着");
 	});
 
 	it("最近的回答：空白合成一个空格；不超过 200 个字写全文，超过时写开头和结尾各 100 个字", () => {

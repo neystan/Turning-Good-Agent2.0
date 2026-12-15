@@ -584,7 +584,7 @@ C-1 的 Router 层（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list`
   - `memory-server.ts`：笔记和定时任务的测试共用：在临时数据目录上用假模型启动后端（`start()`，可以给向量器和假时钟），发消息，读条目、工具结果和笔记文件。
   - `usage.ts`：用量账本（`pi.usage`）里的一项，就是 pi-ai 的 `Usage`，分项的费用填 0，只填合计。
   - `fake-clock.ts`：Harness 的假时钟 `FakeClock`（pi-durable 没有现成的）。`now` 返回一个变量；`setTimer` 记下回调和到期时间，挂上时就到期的在事件循环的下一轮调用，其余的等测试拨钟（`advanceTo()`）；只用来释放内存的后台定时器直接拒绝（pi-durable 允许）。`jumpTo()` 不调用回调直接拨钟，模拟停机期间时间过去了。
-- 和 TGA 对话、用它的工具和片段的测试，在《日常》（`server.daily`）或者用 `createWorker()` 新建的 worker 里说话：#1 是 Router，只有工具 `worker`。`router.test.ts` 测 Router：假模型按消息里的指令应答，Router 这边一行 `路由:` 开头的 JSON 是要调的 `worker`，`卡住路由:`、`卡住:` 让 Router、worker 的回答停住等测试放行（放行以后再看别的指令），`路由出错`、`模型出错` 让这一轮出错；解析前先去掉卡片和时间标记；上一次回答以后有工具结果时复述它，回报的记号排在工具结果后面也不影响。worker 每答完一轮都会往 Router 写回报，所以等"都做完"要等派活任务结束、worker 也闲下来（回报写完以后 `pi.live.run` 才没有）；一个对话里问一句要等它 `waitForIdle()`，不能只等回执。
+- 和 TGA 对话、用它的工具和片段的测试，在《日常》（`server.daily`）或者用 `createWorker()` 新建的 worker 里说话：#1 是 Router，只有工具 `worker`。`router.test.ts` 测 Router：假模型按消息里的指令应答，Router 这边一行 `路由:` 开头的 JSON 是要调的 `worker`，`卡住路由:`、`卡住:` 让 Router、worker 的回答停住等测试放行（放行以后再看别的指令），`路由出错`、`模型出错` 让这一轮出错，`调工具` 让 worker 调一次 `recall`（一轮里有了工具调用，直接说的话才能插在工具调用之间）；解析前先去掉卡片和时间标记；上一次回答以后有工具结果时复述它，回报的记号排在工具结果后面也不影响。worker 每答完一轮都会往 Router 写回报，所以等"都做完"要等派活任务结束、worker 也闲下来（回报写完以后 `pi.live.run` 才没有）；一个对话里问一句要等它 `waitForIdle()`，不能只等回执。
 - 几种不好测的情况：
   - 心跳：后端的心跳用 vitest 的假定时器，只替换 `setInterval`。CLI 的心跳超时只替换 `setTimeout`、`clearTimeout`，配合一个从不 ping 的简易后端。握手卡住也这样测：简易后端前面加 TCP 代理，丢掉后端发来的数据，101 到不了 CLI。不为测试加配置项。
   - 断线时停掉 watch：网关只把 watch 记在连接上，从外面看不到。用 `vi.spyOn` 盯住 pi-durable 对话实现类原型上的 `watch()`（从 `server.root` 取原型），拿到网关打开的句柄，断开连接以后看它的 `closed` 是不是以 `stopped` 结束。
