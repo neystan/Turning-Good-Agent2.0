@@ -112,7 +112,80 @@ describe("条目的显示", () => {
 		expect(textOf(entryView(entry("pi.reset")))).toEqual(["开始了新的上下文"]);
 		expect(textOf(entryView(entry("test.note")))).toEqual(["test.note"]);
 	});
+
+	it("回报（C-1 的 6.8）：直接说的照用户消息显示，下面一行发给谁；回答是带颜色的一行，下面缩进两格按 Markdown 渲染；没答成一行红字", () => {
+		const at = Date.UTC(2026, 11, 15, 1, 52);
+		const time = timeParts(at, Intl.DateTimeFormat().resolvedOptions().timeZone).time;
+		expect(
+			textOf(
+				entryView(
+					reportEntry("tga.worker-input", { worker: 12, title: "车险", entry: 30, text: "续保\n**原样**" }, at),
+				),
+			),
+		).toEqual(["› 续保", "  **原样**", "▸ worker  发给 #12《车险》"]);
+		// 还没有标题的 worker（/new 建的，还没有消息）只写编号。
+		expect(
+			textOf(entryView(reportEntry("tga.worker-input", { worker: 15, title: "", entry: 31, text: "你好" }, at))),
+		).toEqual(["› 你好", "▸ worker  发给 #15"]);
+
+		const answer = entryView(
+			reportEntry(
+				"tga.worker-answer",
+				{ worker: 12, title: "车险", answer: 40, cause: "router", text: "**三家**都问过了\n\n- 甲\n- 乙" },
+				at,
+			),
+		);
+		expect(textOf(answer)).toEqual([`#12 车险 · ${time}`, "  三家都问过了", "", "  - 甲", "  - 乙"]);
+		expect(answer.render(40)[0]).toContain("\x1b[38;5;6m");
+		// 起因：定时任务、后台命令、子 agent 写明编号，没有编号时不写；Router 派的、直接说的不写。
+		const head = (cause: string, causeId?: string) =>
+			textOf(
+				entryView(
+					reportEntry(
+						"tga.worker-answer",
+						{
+							worker: 2,
+							title: "日常",
+							answer: 41,
+							cause,
+							...(causeId === undefined ? {} : { causeId }),
+							text: "好",
+						},
+						at,
+					),
+				),
+				60,
+			)[0];
+		expect(head("schedule", "s5200")).toBe(`#2 日常 · ${time} · 定时任务 s5200`);
+		expect(head("background", "b5300")).toBe(`#2 日常 · ${time} · 后台命令 b5300 跑完`);
+		expect(head("subagent", "a5400")).toBe(`#2 日常 · ${time} · 子 agent a5400 回来了`);
+		expect(head("subagent")).toBe(`#2 日常 · ${time} · 子 agent 回来了`);
+		expect(head("direct")).toBe(`#2 日常 · ${time}`);
+		// 没有回答文字时只有那一行；没有标题时只写编号。
+		expect(
+			textOf(
+				entryView(
+					reportEntry("tga.worker-answer", { worker: 15, title: "", answer: 42, cause: "direct", text: "" }, at),
+				),
+			),
+		).toEqual([`#15 · ${time}`]);
+
+		const failed = entryView(
+			reportEntry("tga.worker-failed", { worker: 13, title: "成都出差", reason: "模型请求出错" }, at),
+		);
+		expect(textOf(failed, 60)).toEqual([`#13 成都出差 · ${time} · 没答成：模型请求出错`]);
+		expect(failed.render(60)[0]).toContain("\x1b[38;5;1m");
+
+		// data 认不出时，和其他种类一样只显示种类名。
+		expect(textOf(entryView(reportEntry("tga.worker-answer", { title: "车险" }, at)))).toEqual(["tga.worker-answer"]);
+	});
 });
+
+/** 测试用的回报条目（C-1 的 6.5）：data 是后端写的，model 是给 Router 看的那一行，时间是 timestamp。 */
+function reportEntry(kind: string, data: unknown, timestamp: number): EntryRecord {
+	const model = [{ role: "user", content: "［给 Router 看的一行］", timestamp }];
+	return { id: nextId++, conversationId: 1, kind, data, model } as unknown as EntryRecord;
+}
 
 /** 测试用的诊断。 */
 type Diagnostic = { severity: "info" | "warn" | "error"; message: string };
@@ -555,6 +628,59 @@ describe("工具调用的显示", () => {
 		]);
 	});
 
+	it("worker（C-1 的 6.8）：调用行写新建、发给、停、列出和哪个 worker，改了标题时接改名；备注在下面每栏一行；结果不另起一行", () => {
+		const shown = (args: CallArgs, details?: unknown) =>
+			textOf(entryView(resultEntry({ name: "worker", output: ["……"], details }), argsAre(args)), 60);
+		const created = { action: "new", id: 14, title: "寿险" };
+		expect(
+			shown(
+				{ action: "new", title: "寿险", scope: " 只管寿险\n那一件 ", background: "和 #12 车险是同一家" },
+				created,
+			),
+		).toEqual(["▸ worker  新建 #14《寿险》", "  范围：只管寿险 那一件", "  背景：和 #12 车险是同一家"]);
+		expect(shown({ action: "send", id: "12" }, { action: "send", id: 12, title: "车险" })).toEqual([
+			"▸ worker  发给 #12《车险》",
+		]);
+		// 改了标题：先写原来的，再写改成的。只有空白的备注当作没写。
+		const renamed = { action: "send", id: 12, title: "成都出差", renamedFrom: "车险" };
+		expect(shown({ action: "send", id: 12, title: "成都出差", scope: "  " }, renamed)).toEqual([
+			"▸ worker  发给 #12《车险》，改名《成都出差》",
+		]);
+		// /new 建的 worker 还没有消息时没有标题，只写编号。停的不列备注。
+		expect(
+			shown({ action: "stop", id: "#15", scope: "不列" }, { action: "stop", id: 15, title: "", stopped: false }),
+		).toEqual(["▸ worker  停 #15"]);
+		expect(shown({ action: "stop", id: "12" }, { action: "stop", id: 12, title: "车险", stopped: true })).toEqual([
+			"▸ worker  停 #12《车险》",
+		]);
+		expect(shown({ action: "list" }, { action: "list", count: 3 })).toEqual(["▸ worker  列出"]);
+		expect(shown({ action: "wait" })).toEqual(["▸ worker"]);
+		// 找不到参数（回答条目还没加载）：动作和编号、标题都看结果的 details。
+		const unloaded = resultEntry({ name: "worker", details: { action: "send", id: 12, title: "车险" } });
+		expect(textOf(entryView(unloaded))).toEqual(["▸ worker  发给 #12《车险》"]);
+		// 出错：调用行只看参数，备注照列，下面一行红色的原因。
+		const failed = resultEntry({
+			name: "worker",
+			isError: true,
+			diagnostics: [{ severity: "error", message: "没有 worker #99；现有的见最后的卡片，或者用 list 查" }],
+		});
+		expect(textOf(entryView(failed, argsAre({ action: "send", id: "# 99", background: "接着上次" })), 80)).toEqual([
+			"▸ worker  发给 #99",
+			"  背景：接着上次",
+			"  出错：没有 worker #99；现有的见最后的卡片，或者用 list 查",
+		]);
+		expect(textOf(entryView(failed, argsAre({ action: "new" })), 80)[0]).toBe("▸ worker  新建");
+		// 正在运行：新建写参数里的标题，发、停写参数里的编号（给成数字的也是）。
+		const view = new LiveToolsView();
+		const calls: Record<string, CallArgs> = { c1: { action: "new", title: "寿险" }, c2: { action: "stop", id: 12 } };
+		const tools = [
+			{ callId: "c1", name: "worker", status: "running" },
+			{ callId: "c2", name: "worker", status: "pending" },
+		];
+		view.update(stateWith({ docs: { "pi.live": { tools } } }), (callId) => calls[callId]);
+		expect(textOf(view)).toEqual(["▸ worker  新建《寿险》", "  运行中", "", "▸ worker  停 #12", "  等待中"]);
+	});
+
 	it("edit_tga_md 出错和正在运行：和其他工具一样，红色的原因，灰色的运行中，调用行都不写参数", () => {
 		const reason = "第 1 处修改的 oldText 在 TGA.md 里找不到";
 		const failed = entryView(
@@ -991,6 +1117,38 @@ describe("来自后端的文字", () => {
 			"已连接 · #1",
 			"models.json 有问题，仍在用上次读成功的配置：",
 			`  ${SHOWN_LINE}`,
+		]);
+	});
+
+	it("回报条目的标题、原话、回答、起因的编号和没答成的原因，worker 调用行的标题和备注：去掉终端控制序列", () => {
+		const time = timeParts(0, Intl.DateTimeFormat().resolvedOptions().timeZone).time;
+		const input = entryView(
+			reportEntry("tga.worker-input", { worker: 12, title: HOSTILE_LINE, entry: 3, text: HOSTILE }, 0),
+		);
+		expectClean(input.render(80).join("\n"));
+		expect(textOf(input, 80)).toEqual([`› ${SHOWN_LINE}`, "  第二行", `▸ worker  发给 #12《${SHOWN_LINE}》`]);
+
+		const data = { worker: 12, title: HOSTILE, answer: 4, cause: "schedule", causeId: HOSTILE_LINE, text: HOSTILE };
+		const answer = entryView(reportEntry("tga.worker-answer", data, 0));
+		expectClean(answer.render(80).join("\n"));
+		expect(textOf(answer, 80)).toEqual([
+			`#12 ${SHOWN_LINE} 第二行 · ${time} · 定时任务 ${SHOWN_LINE}`,
+			`  ${SHOWN_LINE}`,
+			"  第二行",
+		]);
+
+		const failed = entryView(
+			reportEntry("tga.worker-failed", { worker: 13, title: HOSTILE_LINE, reason: HOSTILE }, 0),
+		);
+		expectClean(failed.render(80).join("\n"));
+		expect(textOf(failed, 80)).toEqual([`#13 ${SHOWN_LINE} · ${time} · 没答成：${SHOWN_LINE} 第二行`]);
+
+		const details = { action: "send", id: 12, title: HOSTILE_LINE, renamedFrom: HOSTILE };
+		const call = entryView(resultEntry({ name: "worker", details }), argsAre({ action: "send", scope: HOSTILE }));
+		expectClean(call.render(80).join("\n"));
+		expect(textOf(call, 80)).toEqual([
+			`▸ worker  发给 #12《${SHOWN_LINE} 第二行》，改名《${SHOWN_LINE}》`,
+			`  范围：${SHOWN_LINE} 第二行`,
 		]);
 	});
 

@@ -163,7 +163,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `handlers.ts`：`handleRequest()` 处理十六种请求，恰好回一条 `result`。它只通过 `Peer`（发送、watch 表、登记工作）接触连接，不依赖 ws。
   - `submit()` 拒绝以 `header-line.ts` 的 `RESERVED_REQUEST_PREFIXES` 开头的 `requestId`。发给 #1（`router/worker.ts` 的 `ROUTER_ID`）的一律用 `whenBusy: "followUp"`，别的对话照客户端给的，省略时 `steer`。
   - `usage()` 直接回 pi-durable 的 `Harness.usage()`（所有对话的 `pi.usage` 之和），只读。
-  - `tasks` 交给 `tasks.ts` 的 `listTasks()`，带上上下文里的 `now`。
+  - `list` 交给 `conversations.ts` 的 `listConversations()`，`tasks` 交给 `tasks.ts` 的 `listTasks()`（带上上下文里的 `now`）；两者回来以后，标题和组头再按 `router/worker.ts` 的 `shownTitle()` 换一遍（#1 写 Router，worker 用 Router 起的标题）。换标题在那次只读提交之后，用 `snapshot()` 读，不在提交里读 worker 的文档。
   - `mcp` 由 `reloadMcp()` 调用后端共用的 `McpServices.reload()`。等待结束后再次检查关停状态，关停期间回 `unavailable`，避免把已清空的连接误报为配置为空。请求只含种类和编号，正常回应只含状态和诊断。
   - `watch()` 负责推送的顺序。
   - `create()` 用 `Conversation.agent()` 读出来源对话的模型，再用 `harness.createConversation()` 建一个无归属的对话。
@@ -172,7 +172,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `attachedNotes()` 先确认对话存在，再从 `Memory.attachedNotes()` 取附上记录。
 - `conversations.ts`：`listConversations()` 列出对话，在一次只读的 `harness.commit()` 里完成。
   - 用 `scanConversations` 分页读出所有对话，跳过有归属的（记录里有 `owner`：子 agent 的子对话）；每个对话读 `pi.live`（`LiveDoc`）、从前往后第一条用户消息、从后往前第一条消息，再排序。
-  - `summarizeConversation()` 读一个对话的摘要和排序用的编号，`/list` 和 `/tasks` 的组头（`tasks.ts`）都用它，所以两处的标题和先后一样。
+  - `summarizeConversation()` 读一个对话的摘要和排序用的编号，`/list` 和 `/tasks` 的组头（`tasks.ts`）都用它，再经 `handlers.ts` 一起换标题，所以两处的标题和先后一样。这里的标题只是第一条用户消息的开头。
   - `titleOf()` 把用户消息变成标题。
 - `tasks.ts`：`listTasks(harness, now)` 是 `tasks` 请求的处理，在一次只读的 `harness.commit()` 里读出三种还没做完的任务：定时任务用 `schedule/tool.ts` 的 `liveSchedules()`，后台命令用 `background/bash.ts` 的 `runningCommands()`，子 agent 用 `subagent/tool.ts` 的 `activeChildren()`（不给对话编号，查所有对话）。读法都在各自的模块里，工具的列出、上限也用；这里只按所属的对话分组（送信任务归收回答的主对话）、排序，用 `summarizeConversation()` 取组头的标题和先后，`preview()` 把内容、命令、消息合成一行、只留前 `PREVIEW_LIMIT`（200）个字。
 - `tga-md.ts`：TGA.md，所有对话共用的用户画像、TGA 的人设和做事规范。
@@ -286,12 +286,13 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 **Router（server/router/）**
 
-C-1 在实施，下面是第 3 步做完的样子（规格 3.21）。
+C-1 在实施，下面是第 4 步做完的样子（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list` 的标题见 `handlers.ts`）。
 
 - `worker.ts`：worker 的身份和标题。
   - `ROUTER_ID` 是根对话 #1。`isWorker()`：除 #1 以外记录里没有 `owner` 的对话。`workerLabel()` 写 `#12《车险》`，没有标题时只写 `#12`。
   - 文档 `WorkerDoc`（`tga.worker`，对话范围、只留最新、分叉时不带）：`{ title }`，Router 新建 worker 时写，`send` 改名时改。`RouterDoc`（`tga.router`，在 #1 上）：`{ daily }`，《日常》的编号。
   - `storedTitle()` 用 `DocumentReader.snapshot()` 读 `tga.worker`，不在提交里读：提交里的 `tx.doc()` 遇到没有的文档会建一个，读一次标题就给 `/new` 建的 worker 写了一份空文档。`firstMessageTitle()` 在提交里从前往后找第一条 `pi.user`，用 `conversations.ts` 的 `titleOf()`。
+  - `shownTitle()`：`/list` 和 `/tasks` 组头上的标题，#1 是 `ROUTER_TITLE`（"Router"），有 `tga.worker` 标题的用它，其余用传进来的第一条用户消息的开头。放在这里而不是 `conversations.ts`：`conversations.ts` 要是引用这里，两个模块就互相引用了（这里用它的 `titleOf()`）。
   - `ensureDaily()`：一次 `harness.commit()` 里读 `RouterDoc`，没有编号就建没有归属的对话、`configure()` 设模型、写标题、记编号，后端在中间退出也不会建出两个。
   - `taskTitle()`：派活任务、回报任务在任务里读标题：先 `snapshot()`，没有时开一次只读的 `runtime.commit()`（回调不返回值）取第一条用户消息。
 - `prompt.ts`：`ROUTER_PROMPT`（片段 `router` 的全文）、`WORKER_TOOL_DESCRIPTION`（工具说明，英文）。`readRouterMd()` 用 `text-file.ts` 的 `readRawText()`、`normalizeText()`，读法和 `readTgaMd()` 一样，不存在时是空字符串；`routerMdSection()` 拼片段 `router_md`，只有空白时为 `undefined`。
@@ -409,8 +410,9 @@ C-1 在实施，下面是第 3 步做完的样子（规格 3.21）。
 - `ui/usage-panel.ts`：`usageLines()` 把当前对话的账本和所有对话的合计写成 `/usage` 面板的各行：两块，每块按模型（和有用量的工具）一行，名字、输入（缓存命中率）、输出、费用四列一起对齐（`padColumn()`）；`USAGE_NOTE` 是面板最后一行说明的前半句。token 和费用的写法用 `render.ts` 的。
 - `ui/mcp-panel.ts` 的 `mcpLines()` 先列配置未生效的警告，再按服务显示连接状态、工具数和问题。服务名和诊断先去掉控制序列和换行。
 - `ui/render.ts`：显示规则，只把数据变成 pi-tui 的组件或文字，不碰终端。
-  - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`，参数由 `callArgument()` 取：各工具按顺序取哪几个参数记在 `CALL_ARGUMENTS`，记成 `null` 的工具不显示参数，`edit_tga_md` 就是这样；`recall` 没有关键词时写"条目 N 前后"；`schedule` 由 `scheduleArgument()` 按动作取：建时是 cron 加内容、列出时是"列出"、取消时是编号；`subagent` 由 `subagentArgument()` 按动作取，编号用结果 `details` 里的（`subagentId()`），所以 `callLine()` 也收结果的 `details`；bash 在后台跑时（`inBackground()`：参数里设了 `run_in_background`，或者 `details.background`）工具名后面标"后台"）、bash 输出的最后几行（`tailLines()`；在后台跑的成功时只写"后台命令 bN 开始跑了"）、成功时的结果行（`doneLines()`：读、写、编辑写"完成"，网页工具从 `details` 取结果条数、标题、经 Jina、全文文件，`edit_tga_md` 由 `tgaMdChangeLines()` 列出删掉和加上的行，`note`、`recall` 由 `noteLine()`、`recallLine()` 写一行，范围按结果条目所在的对话说"本对话"；`schedule` 由 `scheduleLine()` 写一行，建的下次时间用 `shared/time-parts.ts` 按这台电脑的时区 `LOCAL_TIME_ZONE` 写；`subagent` 由 `subagentLine()` 写一行）或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
+  - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`，参数由 `callArgument()` 取：各工具按顺序取哪几个参数记在 `CALL_ARGUMENTS`，记成 `null` 的工具不显示参数，`edit_tga_md` 就是这样；`recall` 没有关键词时写"条目 N 前后"；`schedule` 由 `scheduleArgument()` 按动作取：建时是 cron 加内容、列出时是"列出"、取消时是编号；`subagent` 由 `subagentArgument()` 按动作取，编号用结果 `details` 里的（`subagentId()`），所以 `callLine()` 也收结果的 `details`；`worker` 由 `workerArgument()` 按动作取，编号和标题用 `details` 里的（`workerName()` 写 `#12《车险》`），没有 `details` 时用参数（`workerIdArgument()` 把编号写成 `#12`），新建、发时的备注由 `workerNoteLines()` 列在调用行下面，没有别的结果行；bash 在后台跑时（`inBackground()`：参数里设了 `run_in_background`，或者 `details.background`）工具名后面标"后台"）、bash 输出的最后几行（`tailLines()`；在后台跑的成功时只写"后台命令 bN 开始跑了"）、成功时的结果行（`doneLines()`：读、写、编辑写"完成"，网页工具从 `details` 取结果条数、标题、经 Jina、全文文件，`edit_tga_md` 由 `tgaMdChangeLines()` 列出删掉和加上的行，`note`、`recall` 由 `noteLine()`、`recallLine()` 写一行，范围按结果条目所在的对话说"本对话"；`schedule` 由 `scheduleLine()` 写一行，建的下次时间用 `shared/time-parts.ts` 按这台电脑的时区 `LOCAL_TIME_ZONE` 写；`subagent` 由 `subagentLine()` 写一行）或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
   - MCP 工具的调用行只写工具名。`toolResultView()` 取 `details.mcpPreview` 经 `oneLine()` 过滤后显示，缺少预览的本地错误走通常的诊断显示逻辑。
+  - 回报的三种条目（`tga.worker-input`、`tga.worker-answer`、`tga.worker-failed`）交给 `reportView()`，按后端写的 `data` 显示：直接说的话用 `UserText` 加一行"▸ worker  发给 …"；回答是彩色的一行（编号、标题、时间，`reportCause()` 写起因）加缩进两格的 Markdown（`paddingX` 为 2）；没答成是一行红字。时间取条目里那条消息的 `timestamp`，按 `LOCAL_TIME_ZONE` 写到分钟。`data` 认不出时显示种类名。CLI 不引用后端的模块，这三个种类名和起因的写法在这里另写一份，和 `server/router/report.ts` 对应。
   - `LiveToolsView`：正在运行的调用。可以反复 `update()`。
   - `attachedNotesView()`：用户消息下面附上的笔记，灰色、缩进两格，"附上了 N 条记忆"和每条一行"编号 内容"，按宽度截断（和工具调用一样用 `ToolCallView`）。
   - 每次工具调用是一个 `ToolCallView`，渲染时按宽度截断每行。工具的参数和输出先经过 `safeLines()`：去掉控制序列、制表符换成空格、按行拆开，再把剩下的控制字符换成空格。网页标题、网址、文件名和 TGA.md 的行经过 `oneLine()`，拼成一行。
@@ -661,7 +663,7 @@ C-1 在实施，下面是第 3 步做完的样子（规格 3.21）。
     - `background.test.ts` 经过后端，命令真的在本机模式的执行环境里跑，用进程组，所以只在 Linux 上跑（`describe.runIf`），Windows 上跳过。用真的时钟和短命令（几秒）。文件夹按数据目录分开（`backgroundDir()`），测试结束时删掉。对话正忙：同一轮里先起一条 1 秒的后台命令、再跑一条 4 秒的前台命令，看后台命令的消息并进这一轮。停止：假模型的回答函数从上一个工具结果里取出停止命令，先等 1 秒再执行（工具返回时 `.pid` 可能还没写）。重启：关掉后端再用同一个数据目录启动；"重启前已经跑完"是关掉以后补写 `.exit`；直接结束后端进程用子进程里的后端（`child-server.ts` 的 `bashBackground`），再在测试进程里启动。输出的最后一段用一个字母加 3000 个汉字测：从末尾往前读时开头落在汉字中间，最后一段正好 2000 个字；再用 1000 个汉字加 1500 个改颜色的序列测：去掉控制序列以后不到 2000 个字，开头也没有被截开的半个字。上限的出错说明里放一条很长的命令，看截到 60 个字。
   - 子 agent（B-7）：
     - 不碰 Harness 的部分直接测（`subagent-text.test.ts`）：编号、开头的写法、三种送回的消息（含提示行、2 万字的截断、空回答；提示的措辞在测试里写死）、子 agent 的说明、没被回答的原因、回答条目的文字。子对话里 bash 的限制在 `background-text.test.ts` 里用带着 `main` 的 `WorkspaceEnv`（只新建对象，不启动守护进程）测。
-    - CLI 上后台 bash 和 `subagent` 的调用行、结果行（含正在运行、出错）用构造好的条目和状态测（`render.test.ts`）。
+    - CLI 上后台 bash 和 `subagent` 的调用行、结果行（含正在运行、出错）用构造好的条目和状态测（`render.test.ts`）。C-1 的 `worker` 调用行和备注、回报的三种条目也是（时间按测试进程的系统时区算期望值）；`/list` 的标题在 `conversations.test.ts`、`/tasks` 的组头在 `tasks.test.ts` 经过后端测，Router 起的标题直接写进 `tga.worker` 造出来。
     - `subagent.test.ts` 经过后端：主对话和子对话共用一个假模型，回答函数（`Router`）按最后一条消息里的指令回答（派、发、停、问、慢、等、错、长……），子对话靠消息内容走到不同的分支；"等:"把回答挂住，直到请求被中止（停下、到点、后端关闭），用来让子 agent 一直在干活。时限和模型请求的重试用假时钟拨；"慢:"让子 agent 先说一句再 sleep 几秒（真的进程），用来测正在执行工具时的停下、插话、到点和重启；"睡:"什么都不说就 sleep，测到点时不拿这条消息以前的回答充当最后说的话。主对话正忙用"派后睡:"：同一步里派一个马上能答完的子 agent、再前台 sleep 4 秒，看回答并进这一轮。重启是关掉后端再用同一个数据目录和时钟启动，新的假模型装上同一个回答函数；跨过截止时间的那条，子 agent 收到"工具被打断"的结果时挂住，等送信任务停下它，结果才确定。子对话里的后台命令只在 Linux 上测。缺参数、超时不对这类出错，用"调用:<JSON>"让假模型照原样调用。上限、去掉的工具在测试里写死，不用产品代码的常量（常量改错了测试也跟着变，测不出来）。容器模式的子对话路径在 `execution-env.test.ts` 里只建执行环境对象测，不起容器。
   - 用量（B-8）：
     - 状态栏的用量、出错后排着的提示、token 和费用的写法，用构造好的状态测（`render.test.ts`）；`/usage` 面板的各行（`usage-panel.test.ts`：对齐、排序、价格未知、命中率）和只读面板（`info-panel.test.ts`：截断、翻页、关掉）直接测。

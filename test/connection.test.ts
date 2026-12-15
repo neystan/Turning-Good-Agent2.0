@@ -929,11 +929,11 @@ describe("新建、列出和切换对话", () => {
 		await probe.waitFor(finishedWith("收到"));
 
 		const items = await probe.connection.list();
-		// 还没有消息的按对话编号排，后端启动时建的《日常》比 #1 新。
+		// 还没有消息的按对话编号排，后端启动时建的《日常》比 #1 新。标题是后端给的：#1 写 Router，《日常》用 Router 起的标题。
 		expect(items?.map((item) => [item.conversationId, item.title, item.busy])).toEqual([
 			[created, "新对话里的问题", false],
-			[server.daily.id, "", false],
-			[1, "", false],
+			[server.daily.id, "日常", false],
+			[1, "Router", false],
 		]);
 		expect(probe.connection.state.error).toBeUndefined();
 	});

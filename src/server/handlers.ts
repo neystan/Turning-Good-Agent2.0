@@ -18,7 +18,7 @@ import type { McpServices } from "./mcp/services.ts";
 import type { Memory } from "./memory/memory.ts";
 import type { ModelConfig } from "./model-config.ts";
 import { providerForUrl, type ResolvedProvider } from "./models.ts";
-import { ROUTER_ID } from "./router/worker.ts";
+import { ROUTER_ID, shownTitle } from "./router/worker.ts";
 import { listTasks } from "./tasks.ts";
 
 /** 处理函数用到的后端状态。 */
@@ -119,7 +119,7 @@ function respond(context: HandlerContext, peer: Peer, request: Exclude<Request, 
 		case "usage":
 			return usage(harness);
 		case "tasks":
-			return listTasks(harness, context.now());
+			return tasks(harness, context.now());
 		case "mcp":
 			return reloadMcp(context);
 	}
@@ -275,9 +275,32 @@ async function create(harness: Harness, request: CreateRequest): Promise<ResultV
 	return { conversationId: conversation.id };
 }
 
-/** 列出所有对话，最近有活动的在前。 */
+/**
+ * 列出所有对话，最近有活动的在前。标题按 shownTitle()（阶段文档 C-1 的 6.8）：#1 写 Router，worker 用 Router 起的标题。
+ * 标题在列表的那次只读提交之后读：提交里读 worker 的文档会新建它。
+ */
 async function list(harness: Harness): Promise<ResultValue["list"]> {
-	return { items: await listConversations(harness) };
+	const items = await listConversations(harness);
+	return {
+		items: await Promise.all(
+			items.map(async (item) => ({
+				...item,
+				title: await shownTitle(harness, item.conversationId as ConversationId, item.title, BACKGROUND_CONTEXT),
+			})),
+		),
+	};
+}
+
+/** /tasks 的回应：组头的标题和 /list 一样按 shownTitle()，也是在那次只读提交之后读。 */
+async function tasks(harness: Harness, now: number): Promise<ResultValue["tasks"]> {
+	const listed = await listTasks(harness, now);
+	const groups = await Promise.all(
+		listed.groups.map(async (group) => ({
+			...group,
+			title: await shownTitle(harness, group.conversationId as ConversationId, group.title, BACKGROUND_CONTEXT),
+		})),
+	);
+	return { ...listed, groups };
 }
 
 /**

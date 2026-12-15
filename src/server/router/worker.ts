@@ -75,6 +75,24 @@ export async function storedTitle(
 	return (await read.snapshot(WorkerDoc, id, context))?.title;
 }
 
+/** /list 和 /tasks 里 Router（#1）的名字（阶段文档 C-1 的 6.8）。 */
+const ROUTER_TITLE = "Router";
+
+/**
+ * /list 和 /tasks 的组头上对话的标题（6.8）：#1 写"Router"；Router 起过标题的 worker 用 tga.worker 里的；其余的
+ * （开发者 /new 建的）用 fallback，就是第一条用户消息的开头（conversations.ts 的 summarizeConversation()）。
+ * 读的是已提交的文档，不会新建，所以不能在提交的回调里调用。
+ */
+export async function shownTitle(
+	read: DocumentReader,
+	id: ConversationId,
+	fallback: string,
+	context: Context,
+): Promise<string> {
+	if (id === ROUTER_ID) return ROUTER_TITLE;
+	return (await storedTitle(read, id, context)) ?? fallback;
+}
+
 /**
  * 没有记着标题的 worker（开发者 /new 建的）的标题：第一条用户消息的开头（和 /list 一样，titleOf()）；
  * 还没有用户消息时是空字符串。要在一次提交里调用，只读；表的读要排在这次提交的第一次写之前。

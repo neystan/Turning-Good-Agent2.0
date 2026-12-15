@@ -11,6 +11,7 @@ import {
 import type { Conversation } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import type { ResultValue } from "../src/protocol/messages.ts";
+import { WorkerDoc } from "../src/server/router/worker.ts";
 import { checkCron } from "../src/server/schedule/cron.ts";
 import type { Server } from "../src/server/serve.ts";
 import { FakeClock } from "./fixtures/fake-clock.ts";
@@ -207,6 +208,13 @@ describe("tasks 请求", () => {
 			},
 			{ timeout: 10_000, interval: 50 },
 		);
+
+		// Router 给 worker 起了标题（C-1 的 6.8）：组头和 /list 一样改用这个标题。
+		await server.harness.commit(async (tx) => {
+			(await tx.doc(WorkerDoc, second.id)).title = "出差";
+		}, ctx);
+		const titles = (await tasks(server)).groups.map((group) => group.title);
+		expect(titles).toEqual(["建:0 15 24 12 *:一次:提醒打电话", "出差"]);
 	}, 30_000);
 
 	it("同一个对话里几个子 agent 在干活时，按手上那条消息送出的先后排，不按编号", async () => {

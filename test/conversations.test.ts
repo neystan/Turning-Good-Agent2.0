@@ -3,10 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { ConversationSummary, Result } from "../src/protocol/messages.ts";
 import { titleOf } from "../src/server/conversations.ts";
+import { WorkerDoc } from "../src/server/router/worker.ts";
 import { type Server, startServer } from "../src/server/serve.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
 import { connect, type TestClient } from "./fixtures/test-client.ts";
@@ -96,13 +99,21 @@ describe("list", () => {
 		const items = await list(client);
 		// 《日常》是后端启动时建的，还没有消息，按对话编号排在最后。
 		expect(items.map((item) => item.conversationId)).toEqual([1, empty, second, server.daily.id]);
-		expect(items[0]).toMatchObject({ conversationId: 1, title: "第一个对话的问题", busy: false });
+		// 标题（C-1 的 6.8）：#1 写 Router；Router 起过标题的 worker（《日常》）用它，/new 建的用第一句的开头。
+		expect(items[0]).toMatchObject({ conversationId: 1, title: "Router", busy: false });
 		expect(items[1]).toEqual({ conversationId: empty, title: "", busy: false });
 		expect(items[2]).toMatchObject({ conversationId: second, title: "第二个 对话 的问题", busy: false });
+		expect(items[3]).toEqual({ conversationId: server.daily.id, title: "日常", busy: false });
 		for (const item of [items[0], items[2]]) {
 			expect(item?.lastActivity).toBeGreaterThanOrEqual(start);
 			expect(item?.lastActivity).toBeLessThanOrEqual(Date.now());
 		}
+
+		// Router 给 /new 建的 worker 起了标题（工具 worker 的 send 改名时这样写）：改用这个标题。
+		await server.harness.commit(async (tx) => {
+			(await tx.doc(WorkerDoc, second as ConversationId)).title = "出差";
+		}, BACKGROUND_CONTEXT);
+		expect((await list(client)).find((item) => item.conversationId === second)?.title).toBe("出差");
 	});
 
 	it("正在回答的对话标为回答中，别的对话不受影响；中止后不再是", async () => {

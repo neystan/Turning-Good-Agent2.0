@@ -747,11 +747,11 @@ describe("斜杠命令和对话列表", () => {
 		);
 		expect(screen(terminal, mark)).not.toContain("你好，我在");
 
-		// 列表里新对话在上面、标为当前；往下选 #1，回车切回去。
+		// 列表里新对话在上面、标为当前；往下选 #1（标题是后端给的 Router），回车切回去。
 		mark = terminal.output.length;
 		terminal.type("/list");
 		terminal.type(KEY.enter);
-		await vi.waitFor(() => expect(screen(terminal, mark)).toMatch(/#1 {2}你好 +刚刚/), { timeout: 10_000 });
+		await vi.waitFor(() => expect(screen(terminal, mark)).toMatch(/#1 {2}Router +刚刚/), { timeout: 10_000 });
 		expect(screen(terminal, mark)).toMatch(new RegExp(`→ #${created} {2}（还没有消息） +当前`));
 		mark = terminal.output.length;
 		terminal.type(KEY.down);

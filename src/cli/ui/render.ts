@@ -97,6 +97,10 @@ export function entryView(entry: EntryRecord, argsOf: ArgsLookup = () => undefin
 			return note("开始了新的上下文");
 		case "pi.tool-result":
 			return message?.role === "toolResult" ? toolResultView(entry, message, argsOf) : note(entry.kind);
+		case "tga.worker-input":
+		case "tga.worker-answer":
+		case "tga.worker-failed":
+			return reportView(entry);
 		default:
 			// 其他种类只显示种类名。
 			return note(entry.kind);
@@ -149,12 +153,13 @@ const CALL_ARGUMENTS: ReadonlyMap<string, readonly string[] | null> = new Map([
 
 /**
  * 调用行上显示的参数（见 CALL_ARGUMENTS）；recall 看前后文时没有 query，写"条目 5123 前后"；schedule 见 scheduleArgument()，
- * subagent 见 subagentArgument()（要用结果的 details 补上编号）。没有时为 undefined。
+ * subagent 见 subagentArgument()（要用结果的 details 补上编号），worker 见 workerArgument()。没有时为 undefined。
  */
 function callArgument(name: string, args: CallArgs | undefined, details: unknown): string | undefined {
 	if (name.startsWith("mcp__")) return undefined;
 	if (name === "schedule") return scheduleArgument(args);
 	if (name === "subagent") return subagentArgument(args, details);
+	if (name === "worker") return workerArgument(args, details);
 	const keys = CALL_ARGUMENTS.get(name);
 	if (keys === null) return undefined;
 	for (const key of keys ?? ["path"]) {
@@ -214,6 +219,64 @@ function subagentArgument(args: CallArgs | undefined, details: unknown): string 
 	return undefined;
 }
 
+/** worker 的写法：#12《车险》；还没有标题时只写 #12（和后端给 Router 看的一样）。标题来自后端，去掉控制序列、合成一行。 */
+function workerName(id: number, title: string): string {
+	const shown = oneLine(title);
+	return shown === "" ? `#${id}` : `#${id}《${shown}》`;
+}
+
+/** 工具 worker 参数里的编号：12、#12、# 12 和数字 12 都写成 #12；认不出时原样合成一行；没给时为 undefined。 */
+function workerIdArgument(raw: unknown): string | undefined {
+	if (typeof raw === "number") return `#${raw}`;
+	if (typeof raw !== "string" || raw.trim() === "") return undefined;
+	const match = /^#?\s*(\d+)$/u.exec(raw.trim());
+	return match === null ? oneLine(raw.trim()) : `#${match[1]}`;
+}
+
+/**
+ * worker 调用行上的参数（阶段文档 C-1 的 6.8）：新建是"新建 #14《寿险》"，发是"发给 #12《车险》"，改了标题时是
+ * "发给 #12《车险》，改名《成都出差》"，停是"停 #12《车险》"，列出是"列出"。编号和标题取自结果的 details；还在执行、
+ * 出错时没有 details，按参数写：新建写参数里的标题，发和停写参数里的编号。动作看参数，找不到参数（回答条目还没加载）
+ * 时看 details 里的。认不出时为 undefined。
+ */
+function workerArgument(args: CallArgs | undefined, details: unknown): string | undefined {
+	const fields = fieldsOf(details);
+	const { id, title, renamedFrom } = fields;
+	const action = args?.action ?? fields.action;
+	const done = typeof id === "number" && typeof title === "string";
+	if (action === "list") return "列出";
+	if (action === "new") {
+		if (done) return `新建 ${workerName(id, title)}`;
+		const given = typeof args?.title === "string" ? oneLine(args.title.trim()) : "";
+		return given === "" ? "新建" : `新建《${given}》`;
+	}
+	if (action !== "send" && action !== "stop") return undefined;
+	const verb = action === "send" ? "发给" : "停";
+	if (done && action === "send" && typeof renamedFrom === "string") {
+		return `发给 ${workerName(id, renamedFrom)}，改名《${oneLine(title)}》`;
+	}
+	if (done) return `${verb} ${workerName(id, title)}`;
+	const given = workerIdArgument(args?.id);
+	return given === undefined ? verb : `${verb} ${given}`;
+}
+
+/**
+ * worker 新建、发的时候带的备注（6.8），显示在调用行下面：范围、背景各一行，开头和派活消息里的一样；没写的不列，
+ * 别的动作没有。内容来自模型，去掉控制序列、合成一行。
+ */
+function workerNoteLines(args: CallArgs | undefined): string[] {
+	if (args?.action !== "new" && args?.action !== "send") return [];
+	const lines: string[] = [];
+	for (const [key, label] of [
+		["scope", "范围："],
+		["background", "背景："],
+	] as const) {
+		const value = args[key];
+		if (typeof value === "string" && value.trim() !== "") lines.push(`${label}${oneLine(value.trim())}`);
+	}
+	return lines;
+}
+
 /** bash 是不是在后台跑：参数里设了 run_in_background，或者结果的 details 写着 background（超时超过 600 秒转到后台的）。 */
 function inBackground(name: string, args: CallArgs | undefined, details: unknown): boolean {
 	return name === "bash" && (args?.run_in_background === true || fieldsOf(details).background === true);
@@ -221,7 +284,8 @@ function inBackground(name: string, args: CallArgs | undefined, details: unknown
 
 /**
  * 调用行：▸ 工具名  参数。参数见 callArgument()：bash 的命令、web_search 的查询、web_fetch 的网址、note 的内容、
- * recall 的关键词、schedule 的 cron 和内容、subagent 的动作和编号，其他工具的 path；只取第一行，后面还有时加"…"。
+ * recall 的关键词、schedule 的 cron 和内容、subagent 的动作和编号、worker 的动作和哪个 worker，其他工具的 path；
+ * 只取第一行，后面还有时加"…"。
  * 没有参数或不显示参数时只写工具名。bash 在后台跑时工具名后面标"后台"（B-7 的 6.9）。details 是结果的，还在执行时没有。
  */
 function callLine(name: string, args: CallArgs | undefined, details?: unknown): string {
@@ -415,14 +479,17 @@ function doneLines(name: string, details: unknown, conversationId: number): stri
 /**
  * 已完成的调用（pi.tool-result 条目）：调用行，下面是结果。bash 显示输出的最后几行，没有输出时写"（没有输出）"；
  * 在后台跑的 bash 成功时只写"后台命令 b5300 开始跑了"（B-7 的 6.9），它的输出在日志里，跑完另有一条消息；
- * MCP 服务返回的结果显示一行预览。其他工具成功时按 doneLines()。出错时再加一行红色的原因：第一条 error 级别的诊断，没有时取输出的最后一行。
+ * MCP 服务返回的结果显示一行预览。worker 的结果写在调用行上，下面只列备注（workerNoteLines()，出错时也列）。
+ * 其他工具成功时按 doneLines()。出错时再加一行红色的原因：第一条 error 级别的诊断，没有时取输出的最后一行。
  * 有诊断时，内容的最后一项是给模型看的 <harness> 诊断块，不显示。
  */
 function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: ArgsLookup): Component {
 	const diagnostics = (entry.data as { diagnostics?: readonly ToolDiagnostic[] } | undefined)?.diagnostics ?? [];
 	const content = diagnostics.length > 0 ? message.content.slice(0, -1) : message.content;
 	const output = tailLines(content.flatMap((item) => (item.type === "text" ? [item.text ?? ""] : [])).join("\n"));
-	const lines = [callLine(message.toolName, argsOf(message.toolCallId), message.details)];
+	const args = argsOf(message.toolCallId);
+	const lines = [callLine(message.toolName, args, message.details)];
+	if (message.toolName === "worker") lines.push(...workerNoteLines(args).map((line) => resultLine(gray(line))));
 	const backgroundId = fieldsOf(message.details).id;
 	if (message.toolName === "bash" && !message.isError && inBackground("bash", undefined, message.details)) {
 		lines.push(
@@ -440,7 +507,7 @@ function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: Args
 		const reason = diagnostics.find((diagnostic) => diagnostic.severity === "error")?.message;
 		const text = reason === undefined ? output.at(-1) : safeLines(reason.trim())[0];
 		lines.push(resultLine(red(`出错：${text ?? "原因不明"}`)));
-	} else if (message.toolName !== "bash") {
+	} else if (message.toolName !== "bash" && message.toolName !== "worker") {
 		lines.push(
 			...doneLines(message.toolName, message.details, entry.conversationId).map((line) => resultLine(gray(line))),
 		);
@@ -506,6 +573,52 @@ class UserText implements Component {
 	invalidate(): void {
 		this.#cache = undefined;
 	}
+}
+
+/**
+ * Router 对话里的回报条目显示成的组件（阶段文档 C-1 的 6.8），data 是后端写的（server/router/report.ts）：
+ * - tga.worker-input（开发者直接在 worker 里说的话）：和用户消息一样显示原话，下面一行"▸ worker  发给 #12《车险》"；
+ * - tga.worker-answer：第一行带颜色"#12 车险 · 09:52"，有起因时接在后面（reportCause()），下面缩进两格，
+ *   按回答的方式用 Markdown 渲染存下的回答文字；
+ * - tga.worker-failed：一行红色"#13 成都出差 · 09:58 · 没答成：模型请求出错"。
+ * 时间是条目里给 Router 的那条消息的时间，按这台电脑的时区写到分钟。来自后端的文字都去掉控制序列。
+ * data 认不出时，和其他种类一样只显示种类名。
+ */
+function reportView(entry: EntryRecord): Component {
+	const fields = fieldsOf(entry.data);
+	const { worker, title } = fields;
+	if (typeof worker !== "number" || typeof title !== "string") return note(entry.kind);
+	if (entry.kind === "tga.worker-input") {
+		const view = new Container();
+		view.addChild(new UserText(typeof fields.text === "string" ? fields.text : ""));
+		view.addChild(new ToolCallView([`▸ worker  发给 ${workerName(worker, title)}`]));
+		return view;
+	}
+	const name = oneLine(title) === "" ? `#${worker}` : `#${worker} ${oneLine(title)}`;
+	const timestamp = entry.model?.[0]?.timestamp;
+	const head = typeof timestamp === "number" ? [name, timeParts(timestamp, LOCAL_TIME_ZONE).time] : [name];
+	if (entry.kind === "tga.worker-failed") {
+		const reason = typeof fields.reason === "string" ? oneLine(fields.reason) : "原因不明";
+		return new Text(red([...head, `没答成：${reason}`].join(" · ")), 0, 0);
+	}
+	const cause = reportCause(fields.cause, fields.causeId);
+	const view = new Container();
+	view.addChild(new Text(accent([...head, ...(cause === undefined ? [] : [cause])].join(" · ")), 0, 0));
+	const text = typeof fields.text === "string" ? safeText(fields.text).trim() : "";
+	if (text !== "") view.addChild(new Markdown(text, 2, 0, MARKDOWN_THEME));
+	return view;
+}
+
+/**
+ * worker 回答的起因（6.8）："定时任务 s5200""后台命令 b5300 跑完""子 agent a5400 回来了"，编号是 data 里的 causeId，
+ * 没有时不写编号。Router 派的、开发者直接说的不写，为 undefined。
+ */
+function reportCause(cause: unknown, causeId: unknown): string | undefined {
+	const id = typeof causeId === "string" ? ` ${oneLine(causeId)}` : "";
+	if (cause === "schedule") return `定时任务${id}`;
+	if (cause === "background") return `后台命令${id} 跑完`;
+	if (cause === "subagent") return `子 agent${id} 回来了`;
+	return undefined;
 }
 
 /** 回答里要显示的部分。正式条目里的回答和 pi.live 里正在生成的回答都是这个形状。 */
