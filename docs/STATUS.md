@@ -1,6 +1,6 @@
 # 项目状态
 
-最后更新：2026-12-14。本文只记当前进度、待办和等待决定的问题；已经定下的事见 [DECISIONS.md](./DECISIONS.md)。
+最后更新：2026-12-15。本文只记当前进度、待办和等待决定的问题；已经定下的事见 [DECISIONS.md](./DECISIONS.md)。
 
 ## 当前阶段
 
@@ -21,6 +21,8 @@ B-11（MCP）已于 2026-12-13 [完成云端隔离验收](./phases/done/phase-b-
 
 [阶段 B 全仓审阅](./reviews/2026-12-13-phase-b.md)（2026-12-13）的 14 项已于 2026-12-14 全部处理并部署，其中第 2、13、14 项只改文档。各项的等级和做法见审阅文档的[复核结论](./reviews/2026-12-13-phase-b.md#L192)，没有做的两个选择（MCP 同名换服务不改代码、备份顺序不改）见 DECISIONS 2026-12-14。
 
+阶段 C（Router 层）在准备：调研和讨论已完成，决定见 DECISIONS 2026-12-15"Router 层（阶段 C）"，拆成 C-1 和 C-2 两个小阶段（见待办）。还没开始实施。B-3 继续推后。
+
 已完成：
 
 - 记忆系统第二轮综合评测（2026-12-14）已完成，首评分和证据已封存。日常记忆组均值 97.50%，加夜间整理组 98.00%，三次配对未显示稳定收益。保持当前实现，暂不开第三轮。见[评测摘要](./reviews/2026-12-14-memory-eval-r2.md)和[完整报告（本地，仓库外）](../../tga-memory-eval-b10-r2/REPORT.md)。
@@ -33,10 +35,9 @@ B-11（MCP）已于 2026-12-13 [完成云端隔离验收](./phases/done/phase-b-
 
 ## 等待开发者决定
 
-1. 阶段 C 前：Router 怎么把 worker 的结果告诉用户，怎么了解用户直接在 worker 里的对话。还要先验证：Router 的消息并入用户正在进行的 run 时，这条消息怎么结束。Router 的记忆（记怎么分配工作）怎么设计，全局笔记要不要收紧成只有 Router 和后台整理能写，也到那时定（DECISIONS 2026-12-10"长期笔记与检索（B-5）"）。B-6 的定时任务到阶段 C 怎么接上 Router（设想由送消息的那个任务把 worker 的回答交给 Router），Router 能不能自己建定时任务，也到那时定（DECISIONS 2026-12-11"定时任务（B-6）"）。B-7 的送信部件（往一个对话送消息、等回答、送回另一个对话）留给 Router 给 worker 派活时用；worker 和子 agent 不一样的地方、开发者直接在子对话里说的话主 agent 不知道，也到那时一起定（DECISIONS 2026-12-11"后台长任务与子 agent（B-7）"）。
-2. 不急：工作文件夹大了以后怎么备份。现在它的包超过 2000 MiB 就不备份它，tga.db 等照常（DECISIONS 2026-12-09"备份分成两个包，工作文件夹单独打、有上限"）。B-9 起 skill 也放在工作文件夹里（`workspace/skills/`），跟着这个包。可以接受现状，也可以只备份一部分、分卷，或者换成增量备份的工具；后几种要改 B-1 定下的做法。服务器上的工作文件夹现在很小。
-3. Windows 本机模式下，后端被强行结束时正在执行的命令结束不掉，`execution-env.test.ts` 的"后端被强行结束后，正在执行的命令也被结束"在开发者的电脑上从 PowerShell 跑时一直失败（2026-12-10 发现，撤下 B-4 的改动也一样）。原因：Git 不在 Program Files 里，bash 是经 PATH 找到的；PowerShell 的 PATH 里先找到 Git 的 `bin\bash.exe`，它只是个启动器，真正执行命令的是它再启动的 `usr\bin\bash.exe`；pi-env 在 Windows 上只结束得了命令自己的那个进程（它的 `docs/protocol.md`）。从 Git Bash 里跑时 PATH 先找到 `usr\bin\bash.exe`，这一条就通过（B-4 收尾时核实）。服务器是 Linux，不受影响。要不要修、怎么修（比如让本机模式直接用 `usr\bin\bash.exe`），等开发者决定（规格第 8 节"后端重启"）。
-4. 不急：要不要给 `tga.service` 加 `ProtectHome=`，让后端写不了 `/home`、`/run/user`（规格 9.1）。加之前要先试 `podman exec` 还能不能用；后端借 Podman 本来就能以 tga 的身份写东西，加了作用有限。
+1. 不急：工作文件夹大了以后怎么备份。现在它的包超过 2000 MiB 就不备份它，tga.db 等照常（DECISIONS 2026-12-09"备份分成两个包，工作文件夹单独打、有上限"）。B-9 起 skill 也放在工作文件夹里（`workspace/skills/`），跟着这个包。可以接受现状，也可以只备份一部分、分卷，或者换成增量备份的工具；后几种要改 B-1 定下的做法。服务器上的工作文件夹现在很小。
+2. Windows 本机模式下，后端被强行结束时正在执行的命令结束不掉，`execution-env.test.ts` 的"后端被强行结束后，正在执行的命令也被结束"在开发者的电脑上从 PowerShell 跑时一直失败（2026-12-10 发现，撤下 B-4 的改动也一样）。原因：Git 不在 Program Files 里，bash 是经 PATH 找到的；PowerShell 的 PATH 里先找到 Git 的 `bin\bash.exe`，它只是个启动器，真正执行命令的是它再启动的 `usr\bin\bash.exe`；pi-env 在 Windows 上只结束得了命令自己的那个进程（它的 `docs/protocol.md`）。从 Git Bash 里跑时 PATH 先找到 `usr\bin\bash.exe`，这一条就通过（B-4 收尾时核实）。服务器是 Linux，不受影响。要不要修、怎么修（比如让本机模式直接用 `usr\bin\bash.exe`），等开发者决定（规格第 8 节"后端重启"）。
+3. 不急：要不要给 `tga.service` 加 `ProtectHome=`，让后端写不了 `/home`、`/run/user`（规格 9.1）。加之前要先试 `podman exec` 还能不能用；后端借 Podman 本来就能以 tga 的身份写东西，加了作用有限。
 
 ## 参考资料
 
@@ -54,10 +55,16 @@ B-11（MCP）已于 2026-12-13 [完成云端隔离验收](./phases/done/phase-b-
 - [agent-scheduled-tasks.md](./research/agent-scheduled-tasks.md)：agent 的定时任务谁来建、时间怎么表示（时区、夏令时）、到点在哪跑、停机错过的补不补、醒来那一轮给模型什么、怎么让不在线的用户看到、怎么防失控和提示注入，以及 pi-durable 1.5.0 的睡眠和唤醒，B-6 前调研（2026-12-10）。
 - [agent-background-subagents.md](./research/agent-background-subagents.md)：agent 的后台命令（怎么转到后台、跑完怎么告诉模型、重启以后怎样）和子 agent（前台还是后台、带不带父对话和记忆、用什么工具和模型、子会话给不给人看、上限和花费），以及 pi-durable 1.5.0 的子代理和 pi-env 起的后台进程，B-7 前调研（2026-12-11）。
 - [agent-memory-consolidation.md](./research/agent-memory-consolidation.md) 介绍 agent 什么时候从对话里提取和整理笔记，怎么处理冲突、过期和遗忘，怎么把做过的事写成 skill，哪些改动要确认，怎么查来源、撤销和限制花费，以及 pi-durable 1.5.0 的压缩和后台任务，B-10 前调研（2026-12-12）。
+- [agent-router.md](./research/agent-router.md)：协调者加多个执行会话的产品怎么派活、结果怎么到用户、用户直接进执行会话时协调者怎么知道、协调者记什么，Super-agent 原型的提示词和工具，以及 pi-durable 1.5.0 里每个对话单独的配置、输入和写入、回答完以后的钩子，阶段 C 前调研（2026-12-14）。
 
 这些文档里引用的旧决策和 STATUS 编号（如"DECISIONS 2026-10-31""STATUS 待决 5"）已经失效，原文见 git 历史。
 
 ## 待办
+
+**阶段 C（Router 层）**　决定见 DECISIONS 2026-12-15"Router 层（阶段 C）"。
+
+1. C-1 Router 能用起来：Router（根对话 #1）和它的工具 `worker`、《日常》worker、派活和回报、卡片、CLI 的显示，上线时清空服务器上的数据。阶段文档 [phases/phase-c-1.md](./phases/phase-c-1.md)，草稿，待开发者审阅。
+2. C-2 记忆跟上：记忆整理和搜对话只认 worker、不认 Router；转给 worker 的原话算开发者说的话；一句话派给两个 worker 时不重复记；Router 压缩时换成专用的摘要写法。开始前写阶段文档。
 
 **后续工作**　下文未标明阶段的“全仓审阅第 N 项”仍指[阶段 A 全仓审阅](./reviews/2026-12-08-phase-a.md)。
 
