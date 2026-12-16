@@ -18,6 +18,7 @@ import {
 	BACKGROUND_LABEL,
 	DISPATCH_PREFIX,
 	HINT_END,
+	HINT_MIDDLE,
 	HINT_START,
 	NOTES_HEAD,
 	SCOPE_LABEL,
@@ -25,7 +26,7 @@ import {
 } from "../header-line.ts";
 import { unansweredText } from "../relay.ts";
 import { failedEntry } from "./report.ts";
-import { ROUTER_ID, taskTitle } from "./worker.ts";
+import { ROUTER_ID, taskTitle, workerLabel } from "./worker.ts";
 
 /** 派活任务的种类。 */
 export const DISPATCH_KIND = "tga.dispatch";
@@ -42,31 +43,34 @@ export type Notes = { readonly scope?: string; readonly background?: string };
 /** 要带给 worker 的一句话：它在 Router 对话里的条目编号和原样的内容。 */
 export type Carried = { readonly entryId: number; readonly content: UserInput };
 
-/** 提示那一行：条目 N 是带过去的最后一句在 Router 对话里的条目编号。 */
-function hintLine(entryId: number): string {
-	return `${HINT_START}${entryId}${HINT_END}`;
+/** 收到消息的 worker：编号和派活这一刻的标题（没有标题时为空字符串）。 */
+export type Recipient = { readonly id: number; readonly title: string };
+
+/** 提示那一行：先写收到的 worker 是谁（9.7），条目 N 是带过去的最后一句在 Router 对话里的条目编号。 */
+function hintLine(recipient: Recipient, entryId: number): string {
+	return `${HINT_START}${workerLabel(recipient.id, recipient.title)}${HINT_MIDDLE}${entryId}${HINT_END}`;
 }
 
 /** 原话后面的几行：有备注时先写备注（第一行说明，再每栏一行），最后是提示。 */
-function tailLines(lastEntry: number, notes: Notes): string {
+function tailLines(recipient: Recipient, lastEntry: number, notes: Notes): string {
 	const lines: string[] = [];
 	if (notes.scope !== undefined || notes.background !== undefined) {
 		lines.push(NOTES_HEAD);
 		if (notes.scope !== undefined) lines.push(`${SCOPE_LABEL}${notes.scope}`);
 		if (notes.background !== undefined) lines.push(`${BACKGROUND_LABEL}${notes.background}`);
 	}
-	lines.push(hintLine(lastEntry));
+	lines.push(hintLine(recipient, lastEntry));
 	return lines.join("\n");
 }
 
 /**
  * 放进 worker 的消息（6.4）：几句原话按先后、之间空一行，后面空一行接备注和提示。原话原样带：都是文字时拼成一段文字；
- * 有图片时拼成内容列表，图片照原样放在它那句话里。carried 不能是空的。
+ * 有图片时拼成内容列表，图片照原样放在它那句话里。carried 不能是空的。recipient 是收到这条消息的 worker，写进提示。
  */
-export function dispatchContent(carried: readonly Carried[], notes: Notes): UserInput {
+export function dispatchContent(carried: readonly Carried[], notes: Notes, recipient: Recipient): UserInput {
 	const last = carried.at(-1);
 	if (last === undefined) throw new Error("没有要带给 worker 的话");
-	const tail = tailLines(last.entryId, notes);
+	const tail = tailLines(recipient, last.entryId, notes);
 	const texts = carried.map((item) => item.content);
 	if (texts.every((content) => typeof content === "string")) return [...texts, tail].join("\n\n");
 	const blocks: (TextContent | ImageContent)[] = [];

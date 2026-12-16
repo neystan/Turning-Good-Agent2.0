@@ -151,11 +151,12 @@ async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context)
 	const previous = previousOf(args.previous);
 	const { model } = await api.agent(context);
 	const id = await api.commit(async (tx) => {
-		const content = dispatchContent(await carriedMessages(tx, previous), notes);
+		const carried = await carriedMessages(tx, previous);
 		if (context.abortSignal?.aborted) throw new Error("已中止");
 		const created = await tx.createConversation({ ownership: { kind: "ownerless" } });
 		if (model !== undefined) await configure(tx, created.id, { model });
 		(await tx.doc(WorkerDoc, created.id)).title = title;
+		const content = dispatchContent(carried, notes, { id: created.id, title });
 		await tx.createTask(dispatchTask, { target: created.id, content }, BACKGROUND);
 		return created.id;
 	}, context);
@@ -172,7 +173,7 @@ async function send(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 	const stored = await storedTitle(api, id, context);
 	const before = await api.commit(async (tx) => {
 		const current = await checkedTitle(tx, id, stored);
-		const content = dispatchContent(await carriedMessages(tx, previous), notes);
+		const content = dispatchContent(await carriedMessages(tx, previous), notes, { id, title: title ?? current });
 		if (context.abortSignal?.aborted) throw new Error("已中止");
 		if (title !== undefined && title !== current) (await tx.doc(WorkerDoc, id)).title = title;
 		await tx.createTask(dispatchTask, { target: id, content }, BACKGROUND);

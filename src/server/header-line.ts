@@ -58,8 +58,13 @@ export const NOTES_HEAD = "（Router 的备注，不是用户说的；和用户�
 export const SCOPE_LABEL = "范围：";
 /** 备注里"背景"一栏的开头。 */
 export const BACKGROUND_LABEL = "背景：";
-/** 派活消息最后那行提示的开头，后面紧跟条目编号。 */
-export const HINT_START = "（经 Router 转来；原话在条目 ";
+/**
+ * 派活消息最后那行提示的开头，后面紧跟收到这条消息的 worker（#12《车险》，没有标题时 #12）：worker 的系统提示里没有
+ * 它自己的编号，用 recall 翻到 Router 说"已发给 #12《车险》"时会当成别的对话（阶段文档 C-1 的 9.7）。
+ */
+export const HINT_START = "（这句经 Router 转给你，你就是 worker ";
+/** 提示那一行在 worker 和条目编号之间的部分。 */
+export const HINT_MIDDLE = "；原话在条目 ";
 /** 提示那一行在条目编号后面的部分。 */
 export const HINT_END =
 	"，要看用户前面还说了什么，用 recall 看前后文。如果这明显不是你这一块的事，不要照做，直接说明）";
@@ -80,10 +85,16 @@ export function withoutDispatchTail(text: string): string {
 	return lines.slice(0, end).join("\n").replace(/\n+$/u, "");
 }
 
-/** 是不是提示那一行：开头、条目编号、结尾都对得上。 */
+/**
+ * 是不是提示那一行：开头、worker（#编号，有标题时接《标题》）、中间、条目编号、结尾都对得上。标题里可能也有书名号，
+ * 所以从后往前找中间那段。
+ */
 function isHintLine(line: string): boolean {
 	if (!line.startsWith(HINT_START) || !line.endsWith(HINT_END)) return false;
-	return /^\d+$/u.test(line.slice(HINT_START.length, line.length - HINT_END.length));
+	const inner = line.slice(HINT_START.length, line.length - HINT_END.length);
+	const split = inner.lastIndexOf(HINT_MIDDLE);
+	if (split === -1) return false;
+	return /^#\d+(?:《.*》)?$/u.test(inner.slice(0, split)) && /^\d+$/u.test(inner.slice(split + HINT_MIDDLE.length));
 }
 
 /** 是不是备注里的一栏。 */

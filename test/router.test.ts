@@ -40,7 +40,7 @@ import { type Server, startServer } from "../src/server/serve.ts";
 import { anchorTask, SubagentDoc } from "../src/server/subagent/child.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
 import { calls, entries, results, tempDataDir, userEntryIds } from "./fixtures/memory-server.ts";
-import { connect } from "./fixtures/test-client.ts";
+import { connect, createWorker } from "./fixtures/test-client.ts";
 import { messageText } from "./fixtures/view.ts";
 
 const ctx = BACKGROUND_CONTEXT;
@@ -263,9 +263,9 @@ async function conversationOf(server: Server, id: number): Promise<Conversation>
 	return conversation;
 }
 
-/** 派活消息末尾的提示那一行。 */
-function hint(entry: number): string {
-	return `（经 Router 转来；原话在条目 ${entry}，要看用户前面还说了什么，用 recall 看前后文。如果这明显不是你这一块的事，不要照做，直接说明）`;
+/** 派活消息末尾的提示那一行：worker 是收到消息的那个（#12《车险》，没有标题时 #12）。 */
+function hint(entry: number, worker: string): string {
+	return `（这句经 Router 转给你，你就是 worker ${worker}；原话在条目 ${entry}，要看用户前面还说了什么，用 recall 看前后文。如果这明显不是你这一块的事，不要照做，直接说明）`;
 }
 
 /** 对话的数量（连子对话）。 */
@@ -380,7 +380,7 @@ describe("工具 worker", () => {
 		expect(await server.harness.snapshot(WorkerDoc, id as ConversationId, ctx)).toEqual({ title: "车险" });
 		expect((await worker.agent(ctx)).model).toEqual((await router.agent(ctx)).model);
 		const [entry] = await userEntryIds(router);
-		expect(await received(worker)).toEqual([`${said}\n\n${hint(entry!)}`]);
+		expect(await received(worker)).toEqual([`${said}\n\n${hint(entry!, `#${id}《车险》`)}`]);
 
 		const [task] = await dispatches(server);
 		const submission = await server.harness.commit(
@@ -419,7 +419,10 @@ describe("工具 worker", () => {
 				"第一句",
 				"第二句",
 				third,
-				[NOTES_HEAD, "范围：只管机票", "背景：接 #13：周三去成都", hint(entryIds[2]!)].join("\n"),
+				// 改了名，提示里写新的标题。
+				[NOTES_HEAD, "范围：只管机票", "背景：接 #13：周三去成都", hint(entryIds[2]!, `#${daily.id}《杂事》`)].join(
+					"\n",
+				),
 			].join("\n\n"),
 		]);
 	});
@@ -432,7 +435,7 @@ describe("工具 worker", () => {
 		const [result] = await workerResults(router);
 		expect(result?.details).toEqual({ action: "send", id: daily.id, title: DAILY_TITLE });
 		const [entry] = await userEntryIds(router);
-		expect(await received(daily)).toEqual([`${said}\n\n${hint(entry!)}`]);
+		expect(await received(daily)).toEqual([`${said}\n\n${hint(entry!, `#${daily.id}《日常》`)}`]);
 	});
 
 	it("带图片的话：图片原样带过去，提示另起一段文字", async () => {
@@ -444,7 +447,21 @@ describe("工具 worker", () => {
 		await say(router, content);
 		await settled(server);
 		const [entry] = await userEntryIds(router);
-		expect(await received(daily)).toEqual([[...content, { type: "text", text: `\n\n${hint(entry!)}` }]]);
+		expect(await received(daily)).toEqual([
+			[...content, { type: "text", text: `\n\n${hint(entry!, `#${daily.id}《日常》`)}` }],
+		]);
+	});
+
+	it("提示里写明收到的是哪个 worker：没有标题的（开发者 /new 建的、还没说过话）只写编号", async () => {
+		const { server, router } = await setup();
+		const client = await connect(server.port, server.token);
+		onTestFinished(() => client.close());
+		const id = await createWorker(client);
+		const said = `路由:{"action":"send","id":${id}}\n帮我看看`;
+		await say(router, said);
+		await settled(server);
+		const [entry] = await userEntryIds(router);
+		expect(await received(await conversationOf(server, id))).toEqual([`${said}\n\n${hint(entry!, `#${id}`)}`]);
 	});
 
 	it("参数不对时出错，说明怎么改，不派活", async () => {
@@ -938,15 +955,24 @@ describe("回报的写法", () => {
 	});
 
 	it("找笔记前去掉派活消息末尾的备注和提示，只用开发者的原话", () => {
-		const tail = hint(5140);
+		const tail = hint(5140, "#12《车险》");
 		expect(withoutDispatchTail(`车险选 B\n\n${tail}`)).toBe("车险选 B");
 		expect(withoutDispatchTail(`查机票\n\n${NOTES_HEAD}\n范围：只管机票\n背景：周三去成都\n${tail}`)).toBe("查机票");
 		expect(withoutDispatchTail("范围：只管机票")).toBe("范围：只管机票");
 		// 只有说明那一行、下面没有栏的不是后端写的：只去掉提示。
 		expect(withoutDispatchTail(`原话\n${NOTES_HEAD}\n${tail}`)).toBe(`原话\n${NOTES_HEAD}`);
-		// 条目编号不是数字的不认。
-		const fake = tail.replace("5140", "x");
-		expect(withoutDispatchTail(`原话\n\n${fake}`)).toBe(`原话\n\n${fake}`);
+		// worker 没有标题、标题里也有书名号时照样认。
+		expect(withoutDispatchTail(`原话\n\n${hint(5140, "#12")}`)).toBe("原话");
+		expect(withoutDispatchTail(`原话\n\n${hint(5140, "#12《《活着》读书笔记》")}`)).toBe("原话");
+		// 条目编号、worker 的编号不是数字的，worker 后面跟的不是标题的，都不认。
+		for (const fake of [
+			tail.replace("5140", "x"),
+			hint(5140, "#十二《车险》"),
+			hint(5140, "#12 车险"),
+			tail.replace("；原话在条目 ", "；条目 "),
+		]) {
+			expect(withoutDispatchTail(`原话\n\n${fake}`)).toBe(`原话\n\n${fake}`);
+		}
 		expect(userText({ role: "user", content: `车险选 B\n\n${tail}`, timestamp: 0 })).toBe("车险选 B");
 		const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
 		const blocks = [
