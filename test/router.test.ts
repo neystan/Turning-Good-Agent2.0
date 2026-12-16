@@ -25,9 +25,9 @@ import {
 	withoutDispatchTail,
 } from "../src/server/header-line.ts";
 import { userText } from "../src/server/memory/recall.ts";
-import { answerLines, CARD_HEAD, cardText, statusLine, type WorkerStatus } from "../src/server/router/cards.ts";
+import { answerLines, cardHead, cardText, statusLine, type WorkerStatus } from "../src/server/router/cards.ts";
 import { DISPATCH_KIND } from "../src/server/router/dispatch.ts";
-import { ROUTER_PROMPT } from "../src/server/router/prompt.ts";
+import { ROUTER_PROMPT, WORKER_TOOL_DESCRIPTION } from "../src/server/router/prompt.ts";
 import {
 	causeOf,
 	clippedAnswer,
@@ -48,6 +48,9 @@ const ctx = BACKGROUND_CONTEXT;
 
 /** 发给模型的用户消息开头的时间标记。 */
 const STAMP = /^\[\d{4}-\d{2}-\d{2} 周[一二三四五六日] \d{2}:\d{2} [+-]\d{2}:\d{2}\] /;
+
+/** 卡片的第一行，一共几个随 worker 的数量变（cardHead()）。 */
+const CARD_LINE = /（以下是现在各 worker 的情况，一共 \d+ 个，后端自动附的，不是用户说的）/u;
 
 /** 假模型收到的一次请求：是谁、最后一条非系统消息的文字、生效的片段和工具、最后一条用户消息的文字。 */
 type Request = {
@@ -146,7 +149,7 @@ class Script {
 		if (result !== undefined)
 			return fauxAssistantMessage(`${who === "router" ? "Router" : "worker"}：${messageText(result)}`);
 		// 带图片的消息，时间标记是单独的一段文字，拼起来后面没有空格。
-		const body = (text.split(CARD_HEAD)[0] ?? "").replace(/^\[[^\]]*\] ?/u, "");
+		const body = (text.split(CARD_LINE)[0] ?? "").replace(/^\[[^\]]*\] ?/u, "");
 		const hold = (who === "router" ? /卡住路由:(\w+)/u : /卡住:(\w+)/u).exec(body);
 		if (hold !== null && (await this.#hold(hold[1]!, options)) === "aborted") return fauxAssistantMessage("被停下了");
 		const error = who === "router" ? "路由出错" : "模型出错";
@@ -285,12 +288,17 @@ describe("Router 的请求", () => {
 		expect(asked?.who).toBe("router");
 		expect(Object.keys(asked!.sections)).toEqual(["router"]);
 		expect(asked!.sections.router).toBe(`<router>\n${ROUTER_PROMPT}\n</router>`);
+		// C-2：问分发的事看卡片（开头写着一共几个）或用 list，历史开头的三栏摘要是后端写的（6.5、6.6）。
+		expect(ROUTER_PROMPT).toContain("看最后那段各 worker 的情况回答，开头一行写着一共几个，也可以用 list 查");
+		expect(ROUTER_PROMPT).toContain("问哪句话给了谁，看历史里你调用 worker 的记录");
+		expect(ROUTER_PROMPT).toContain("历史开头如果有一段分三栏");
+		expect(WORKER_TOOL_DESCRIPTION).toContain("so the cards are usually enough");
 		expect(asked!.tools).toEqual(["worker"]);
 		// 挂在 #1 名下的记忆整理任务不靠 #1 选用的扩展（dreaming/task.ts 的 dreamingTask()），所以 #1 只有这一个。
 		expect((await router.agent(ctx)).extensions.map((extension) => extension.name)).toEqual(["tga-router"]);
 		expect(asked!.lastUser).toMatch(STAMP);
 		expect(asked!.lastUser.replace(STAMP, "")).toBe(
-			`你好\n\n${CARD_HEAD}\n#${daily.id} 日常（零碎的话都交给它）｜还没有回答过`,
+			`你好\n\n${cardHead(1)}\n#${daily.id} 日常（零碎的话都交给它）｜还没有回答过`,
 		);
 		// 存下来的消息不带时间和卡片。
 		expect(await received(router)).toEqual(["你好"]);
@@ -303,7 +311,7 @@ describe("Router 的请求", () => {
 		expect(workerRequest.tools).toContain("bash");
 		expect(workerRequest.tools).toContain("subagent");
 		expect(workerRequest.tools).not.toContain("worker");
-		expect(workerRequest.lastUser).not.toContain(CARD_HEAD);
+		expect(workerRequest.lastUser).not.toMatch(CARD_LINE);
 		expect((await daily.agent(ctx)).extensions.map((extension) => extension.name)).toEqual([
 			"coding-tools",
 			"tga",
@@ -587,7 +595,7 @@ describe("工具 worker", () => {
 		expect(await queued.wait(ctx)).toMatchObject({ status: "unanswered", reason: "aborted" });
 	});
 
-	it("list：每个 worker 一行，和卡片里每段的第一行一样，按编号排", async () => {
+	it("list：第一行写一共几个，下面每个 worker 一行，和卡片里每段的第一行一样，按编号排", async () => {
 		const { server, router, daily } = await setup();
 		await say(router, `路由:{"action":"send","id":${daily.id}}\n你好`);
 		await say(router, '路由:{"action":"new","title":"车险"}\n查报价');
@@ -598,6 +606,7 @@ describe("工具 worker", () => {
 		expect(listed?.isError).toBe(false);
 		expect(listed?.details).toEqual({ action: "list", count: 2 });
 		expect(listed?.text.split("\n")).toEqual([
+			"一共 2 个 worker：",
 			expect.stringMatching(new RegExp(`^#${daily.id} 日常（零碎的话都交给它）｜闲着，\\d{2}:\\d{2} 答完$`)),
 			expect.stringMatching(new RegExp(`^#${workerId} 车险｜闲着，\\d{2}:\\d{2} 答完$`)),
 		]);
@@ -887,7 +896,7 @@ describe("回报", () => {
 		const requests = script.requests.filter((request) => request.who === "router");
 		expect(requests).toHaveLength(2);
 		const last = requests[1]!.lastUser.replace(STAMP, "");
-		expect(last.startsWith(`［worker #${daily.id}《日常》回答了］\n\n${CARD_HEAD}\n`)).toBe(true);
+		expect(last.startsWith(`［worker #${daily.id}《日常》回答了］\n\n${cardHead(1)}\n`)).toBe(true);
 	});
 
 	it("Router 上一轮出错、收件箱里排着话时：写入把排着的话一起放进去，Router 开始回答它", async () => {
@@ -951,6 +960,8 @@ describe("回报的写法", () => {
 	});
 
 	it("找笔记前去掉派活消息末尾的备注和提示，只用开发者的原话", () => {
+		// 备注的第一行写明不用向用户复述（C-2 的 6.6），拼和认用的是同一个常量。
+		expect(NOTES_HEAD).toBe("（Router 的备注，不是用户说的，不用向用户复述；和用户的话不一致时以用户的话为准）");
 		const tail = hint(5140, "#12《车险》");
 		expect(withoutDispatchTail(`车险选 B\n\n${tail}`)).toBe("车险选 B");
 		expect(withoutDispatchTail(`查机票\n\n${NOTES_HEAD}\n范围：只管机票\n背景：周三去成都\n${tail}`)).toBe("查机票");
@@ -1059,7 +1070,16 @@ describe("卡片", () => {
 				now,
 				zone,
 			),
-		).toBe([CARD_HEAD, "#12 车险｜闲着，09:52 答完", "  回答：好", "#13 出差｜还没有回答过"].join("\n"));
+		).toBe(
+			[
+				"（以下是现在各 worker 的情况，一共 2 个，后端自动附的，不是用户说的）",
+				"#12 车险｜闲着，09:52 答完",
+				"  回答：好",
+				"#13 出差｜还没有回答过",
+			].join("\n"),
+		);
+		// 没有 worker 时只有第一行，写一共 0 个（C-2 的 6.6）。
+		expect(cardText([], now, zone)).toBe("（以下是现在各 worker 的情况，一共 0 个，后端自动附的，不是用户说的）");
 	});
 
 	it("经过后端：列出各 worker 现在的情况；同一条用户消息的几次请求附的卡片一样；留底在 router/cards.jsonl", async () => {
@@ -1072,14 +1092,14 @@ describe("卡片", () => {
 		// 调工具前、调工具后两次请求，卡片是第一次拼的：那时还没有车险。
 		const [before, after] = script.requests.filter((request) => request.who === "router");
 		expect(after?.lastUser).toBe(before?.lastUser);
-		expect(before?.lastUser).toContain(`\n\n${CARD_HEAD}\n#${daily.id} 日常（零碎的话都交给它）｜还没有回答过`);
+		expect(before?.lastUser).toContain(`\n\n${cardHead(1)}\n#${daily.id} 日常（零碎的话都交给它）｜还没有回答过`);
 		expect(before?.lastUser).not.toContain("车险｜");
 
 		await say(router, "现在呢");
 		const latest = script.requests.filter((request) => request.who === "router").at(-1)!;
 		const card = latest.lastUser.split("\n\n").at(-1)!;
 		expect(card.split("\n")).toEqual([
-			CARD_HEAD,
+			cardHead(2),
 			`#${daily.id} 日常（零碎的话都交给它）｜还没有回答过`,
 			expect.stringMatching(new RegExp(`^#${workerId} 车险｜闲着，\\d{2}:\\d{2} 答完$`)),
 			"  回答：放行了 c1",

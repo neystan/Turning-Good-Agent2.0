@@ -52,8 +52,11 @@ export const RESERVED_REQUEST_PREFIXES: readonly string[] = [
 	WORKER_FAILED_PREFIX,
 ];
 
-/** Router 派活的消息里，备注的第一行（阶段文档 C-1 的 6.4）。 */
-export const NOTES_HEAD = "（Router 的备注，不是用户说的；和用户的话不一致时以用户的话为准）";
+/**
+ * Router 派活的消息里，备注的第一行（阶段文档 C-1 的 6.4）。"不用向用户复述"是 C-2 的 6.6 加的：C-1 实测里 worker 常在
+ * 回答开头复述 Router 写的范围（"我只负责道歉邮件，室内活动会交给别的对话"）。
+ */
+export const NOTES_HEAD = "（Router 的备注，不是用户说的，不用向用户复述；和用户的话不一致时以用户的话为准）";
 /** 备注里"范围"一栏的开头。 */
 export const SCOPE_LABEL = "范围：";
 /** 备注里"背景"一栏的开头。 */

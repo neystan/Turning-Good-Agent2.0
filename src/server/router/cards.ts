@@ -29,8 +29,10 @@ import { activeChildren } from "../subagent/tool.ts";
 import { errorCode, readRawText } from "../text-file.ts";
 import { dailyId, firstMessageTitle, isWorker, storedTitle } from "./worker.ts";
 
-/** 卡片的第一行。 */
-export const CARD_HEAD = "（以下是现在各 worker 的情况，后端自动附的，不是用户说的）";
+/** 卡片的第一行，写明一共几个 worker（C-2 的 6.6：C-1 复测里 Router 答"14 个"，卡片上只有 11 个）。 */
+export function cardHead(count: number): string {
+	return `（以下是现在各 worker 的情况，一共 ${count} 个，后端自动附的，不是用户说的）`;
+}
 /** 《日常》那一行标在标题后面的话：说明里的"交给《日常》"指的就是它（阶段文档 C-1 的 9.7）。 */
 const DAILY_MARK = "（零碎的话都交给它）";
 /** 回答不超过这么多个字时整段写出，超过时只写开头和结尾。 */
@@ -109,9 +111,9 @@ export function answerLines(text: string): string[] {
 	return [`  开头：${chars.slice(0, ANSWER_END).join("")}……`, `  结尾：……${chars.slice(-ANSWER_END).join("")}`];
 }
 
-/** 整张卡片：第一行说明，下面每个 worker 一段，按编号排。 */
+/** 整张卡片：第一行说明（写着一共几个），下面每个 worker 一段，按编号排。没有 worker 时只有第一行。 */
 export function cardText(statuses: readonly WorkerStatus[], now: number, timeZone: string): string {
-	const lines = [CARD_HEAD];
+	const lines = [cardHead(statuses.length)];
 	for (const status of statuses) lines.push(statusLine(status, now, timeZone), ...answerLines(status.lastText));
 	return lines.join("\n");
 }

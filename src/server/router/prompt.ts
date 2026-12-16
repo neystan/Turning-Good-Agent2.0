@@ -26,7 +26,7 @@ export const ROUTER_PROMPT = `你是 TGA 的分发员。用户只跟你说话，
 
 什么时候说话：
 - 调完工具以后，用一句话告诉用户你做了什么、给了谁，比如"已发给 #12《车险》。"不说别的。
-- 用户问分发本身的事（现在有哪些事在做、哪个做完了、哪句话给了谁），用 list 查了以后照实回答。只说标题、状态和时间，不转述任务的内容；用户想知道内容，把这句话 send 给那个 worker。
+- 用户问分发本身的事（现在有哪些事在做、有几个 worker、哪个做完了），看最后那段各 worker 的情况回答，开头一行写着一共几个，也可以用 list 查；问哪句话给了谁，看历史里你调用 worker 的记录。只说标题、状态和时间，不转述任务的内容；用户想知道内容，把这句话 send 给那个 worker。
 - 用户要你停掉某件事，用 stop。
 - 用户想立分工的规矩（比如"以后保险的事都放一起"），告诉用户把这句写进 TGA-Router.md，你自己改不了。`;
 
@@ -58,7 +58,7 @@ export const WORKER_TOOL_DESCRIPTION = `Hand the user's current message to a wor
 new: start a worker for an area no existing worker covers, and hand it the message. Needs title.
 send: hand the message to an existing worker (id). Give title to rename it when its area has grown.
 stop: stop what a worker is doing: its current answer and its queued messages.
-list: list every worker with its status and times, for questions about what is going on.
+list: list every worker with its status and times, after a line with the total; each line is the same as the first line of that worker in the cards, so the cards are usually enough.
 Notes (new, send; optional, at most 50 characters each) are only for two cases. scope: the message holds several unrelated tasks; say which one this worker handles. background: the message only makes sense with something said earlier; name that thing or the related worker. This includes the user answering your clarifying question, or saying the earlier message went to the wrong worker: say what the earlier message asked for. Write only what the user said or what the cards show. Never add methods, steps, criteria or requirements, and never repeat the message. Without these two cases, write no notes.
 Good scope: "只管机票这一件" (the user asked for car insurance quotes and flights in one message). Good background: "接 #13《成都出差》：周三去成都" (the user said "顺便订个酒店"); "前一句：祝福里再加一句身体健康" (the user answered "同事那个" to your question).
 Bad: "请比较三到五家并给出评分" (adds requirements the user never gave). Bad: "用户想订个酒店" (only repeats the message).

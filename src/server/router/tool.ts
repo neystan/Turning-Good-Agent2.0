@@ -198,14 +198,19 @@ async function stop(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 	return { output: text(`停了 ${label}。`), details: { action: "stop", id, title, stopped: true } };
 }
 
-/** 列出（6.3）：所有 worker，每个一行，就是卡片里那一段的第一行，按编号排；读的是调用那一刻的状态。 */
+/**
+ * 列出（6.3）：第一行"一共 N 个 worker："（C-2 的 6.6），下面每个一行，就是卡片里那一段的第一行，按编号排；
+ * 读的是调用那一刻的状态。没有 worker 时只写"现在没有 worker。"。
+ */
 async function list(api: ToolExecutionApi, context: Context, timeZone: string): Promise<ToolExecutionResult> {
 	const read: ReadCommit = (work) => api.commit(work, context);
 	const statuses = await readStatuses(read, api, context);
 	const now = api.now();
 	const lines = statuses.map((status) => statusLine(status, now, timeZone));
 	return {
-		output: text(lines.length === 0 ? "现在没有 worker。" : lines.join("\n")),
+		output: text(
+			lines.length === 0 ? "现在没有 worker。" : [`一共 ${lines.length} 个 worker：`, ...lines].join("\n"),
+		),
 		details: { action: "list", count: lines.length },
 	};
 }
