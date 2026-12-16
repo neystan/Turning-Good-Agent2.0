@@ -959,12 +959,13 @@ describe("回报的写法", () => {
 		// worker 没有标题、标题里也有书名号时照样认。
 		expect(withoutDispatchTail(`原话\n\n${hint(5140, "#12")}`)).toBe("原话");
 		expect(withoutDispatchTail(`原话\n\n${hint(5140, "#12《《活着》读书笔记》")}`)).toBe("原话");
-		// 条目编号、worker 的编号不是数字的，worker 后面跟的不是标题的，都不认。
+		// 条目编号、worker 的编号不是数字的，worker 后面跟的不是标题的，没有中间那段的，都不认。
 		for (const fake of [
 			tail.replace("5140", "x"),
 			hint(5140, "#十二《车险》"),
 			hint(5140, "#12 车险"),
 			tail.replace("；原话在条目 ", "；条目 "),
+			hint(5140, "#12").replace("；原话在条目 ", ""),
 		]) {
 			expect(withoutDispatchTail(`原话\n\n${fake}`)).toBe(`原话\n\n${fake}`);
 		}
