@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { appendReport, countUsage, type Report, totals } from "../src/server/dreaming/report.ts";
 import { requestJson } from "../src/server/dreaming/request.ts";
 import { DreamingDoc, setDreamModel } from "../src/server/dreaming/task.ts";
+import { dispatchContent } from "../src/server/router/dispatch.ts";
 import type { Server } from "../src/server/serve.ts";
 import * as atomic from "../src/shared/atomic-write.ts";
 import { FakeClock } from "./fixtures/fake-clock.ts";
@@ -898,6 +899,35 @@ describe("定时整理和恢复", () => {
 		expect(await reports(dir)).toMatchObject([
 			{ status: "failed", modelCalls: 0, failedBatches: 1 },
 			{ status: "completed", messages: 2, modelCalls: 1 },
+		]);
+	});
+
+	it("候选记着来自 Router 的哪一句，第二阶段失败留到次日时也还在（C-2 的 6.3）", async () => {
+		const { dir, clock, server, faux } = await setup();
+		const worker = await newConversation(server);
+		const content = dispatchContent(
+			[{ entryId: 5140, content: "下周三去成都出差" }],
+			{},
+			{ id: worker.id, title: "" },
+		);
+		faux.setResponses([fauxAssistantMessage("收到")]);
+		const submission = await worker.submit({ type: "input", requestId: "dispatch:1", content }, ctx);
+		expect((await submission.wait(ctx)).status).toBe("done");
+		await worker.waitForIdle(ctx);
+		const [dispatched] = await userEntryIds(worker);
+		const path = join(dir, "TGA.md");
+		faux.setResponses([
+			json({ candidates: [] }),
+			async () => {
+				await writeFile(path, new Uint8Array([255]));
+				return json({ candidates: [{ content: "下周三去成都出差", entryIds: [dispatched] }] });
+			},
+		]);
+		await clock.advanceTo(day(13));
+		await asleep(server, day(14));
+		const groups = (await server.harness.snapshot(DreamingDoc, ctx))?.pending?.groups;
+		expect(groups?.flat().map((candidate) => [candidate.conversationId, candidate.origins])).toEqual([
+			[worker.id, [5140]],
 		]);
 	});
 

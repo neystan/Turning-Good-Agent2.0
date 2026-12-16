@@ -4,7 +4,7 @@ import type { Context } from "@earendil-works/chord";
 import type { ConversationId, Cursor, EntryId, Harness, Storage, Tx } from "@earendil-works/pi-durable";
 import { dateTimeText } from "../../shared/time-parts.ts";
 import { AUTOMATIC_REQUEST_PREFIXES } from "../header-line.ts";
-import { BACKFILL_BATCH, indexedMessage, latestEntries } from "../memory/history.ts";
+import { BACKFILL_BATCH, dispatchOriginOf, indexedMessage, latestEntries } from "../memory/history.ts";
 import { SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
 
 /** 一段原话的范围，左开右闭。 */
@@ -56,13 +56,22 @@ async function automaticEntries(scan: ScanSubmissions, range: Range, context: Co
 	return ids;
 }
 
-/** 分页取原始条目。复用搜对话的文字提取，不取图片、思考、工具、摘要和上下文里临时附上的内容。 */
+/**
+ * 一段原话：发给提取模型的消息，以及其中 Router 派来的消息各自来自 Router 的哪一句（条目编号 → Router 里的条目编号，
+ * 阶段文档 C-2 的 6.3）。后者不发给模型，提取出候选以后由程序对上。
+ */
+export type Originals = { messages: Original[]; origins: Map<number, number> };
+
+/**
+ * 分页取原始条目。复用搜对话的文字提取，不取图片、思考、工具、摘要和上下文里临时附上的内容；Router 派来的消息只取原话，
+ * 另记下它来自 Router 的哪一句。
+ */
 export async function originals(
 	harness: Harness,
 	scan: ScanSubmissions,
 	range: Range,
 	context: Context,
-): Promise<Original[]> {
+): Promise<Originals> {
 	const excluded = await automaticEntries(scan, range, context);
 	const query = {
 		conversationId: range.conversationId,
@@ -70,7 +79,8 @@ export async function originals(
 		maxEntryId: range.through as EntryId,
 		order: "ascending" as const,
 	};
-	const result: Original[] = [];
+	const messages: Original[] = [];
+	const origins = new Map<number, number>();
 	let cursor: Cursor | undefined;
 	do {
 		context.abortSignal?.throwIfAborted();
@@ -78,15 +88,17 @@ export async function originals(
 		for (const entry of page.items) {
 			const message = indexedMessage(entry);
 			if (!message || (message.role === "user" && excluded.has(entry.id))) continue;
-			result.push({
+			messages.push({
 				entryId: entry.id,
 				time: dateTimeText(message.time, SYSTEM_TIME_ZONE),
 				role: message.role,
 				text: message.content,
 			});
+			const origin = dispatchOriginOf(entry);
+			if (origin !== undefined) origins.set(entry.id, origin);
 		}
 		cursor = page.next;
 		if (cursor !== undefined) await yieldTurn();
 	} while (cursor !== undefined);
-	return result;
+	return { messages, origins };
 }

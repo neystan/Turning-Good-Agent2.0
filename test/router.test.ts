@@ -16,6 +16,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	AUTOMATIC_REQUEST_PREFIXES,
 	BACKGROUND_HEADER,
+	dispatchOrigin,
 	HEADER_END,
 	NOTES_HEAD,
 	SCHEDULE_HEADER,
@@ -977,6 +978,19 @@ describe("回报的写法", () => {
 			{ type: "text" as const, text: `\n\n${tail}` },
 		];
 		expect(userText({ role: "user", content: blocks, timestamp: 0 })).toBe("看看这张图");
+	});
+
+	it("从提示行取出原话在 Router 里的条目编号，认法和去掉提示一样（阶段文档 C-2 的 6.3）", () => {
+		const tail = hint(5140, "#12《车险》");
+		expect(dispatchOrigin(`车险选 B\n\n${tail}`)).toBe(5140);
+		expect(dispatchOrigin(`查机票\n\n${NOTES_HEAD}\n范围：只管机票\n${hint(77, "#12《《活着》读书笔记》")}`)).toBe(
+			77,
+		);
+		expect(dispatchOrigin(tail)).toBe(5140);
+		expect(dispatchOrigin("车险选 B")).toBeUndefined();
+		// 提示不在最后一行、编号不是数字的，都不认。
+		expect(dispatchOrigin(`${tail}\n后面还有话`)).toBeUndefined();
+		expect(dispatchOrigin(`原话\n\n${tail.replace("5140", "x")}`)).toBeUndefined();
 	});
 });
 

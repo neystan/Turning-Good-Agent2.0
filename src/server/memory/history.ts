@@ -1,6 +1,7 @@
 // 对话的原话（阶段文档 B-5 的 6.3、6.5）：把 pi-durable 的条目变成全文索引里的对话消息（补索引用，记忆整理也用），
 // 以及看前后文时，把一段条目写成给模型看的文字。读条目都在只读的提交里做。
 // 只认 worker（阶段文档 C-2 的 6.1、6.2）：Router（#1）不收；Router 派来的消息只取开发者的原话。
+import type { UserMessage } from "@earendil-works/pi-ai";
 import {
 	type ConversationId,
 	type Cursor,
@@ -10,7 +11,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { titleOf } from "../conversations.ts";
-import { withoutDispatchTail } from "../header-line.ts";
+import { dispatchOrigin, withoutDispatchTail } from "../header-line.ts";
 import { charCount, minuteText } from "./notes.ts";
 import type { IndexedMessage } from "./search-index.ts";
 
@@ -43,12 +44,8 @@ type MessageParts = {
 function messageParts(entry: EntryRecord): MessageParts | undefined {
 	const message = entry.model?.[0];
 	if (entry.kind === "pi.user" && message?.role === "user") {
-		const { content } = message;
-		const text =
-			typeof content === "string"
-				? content
-				: content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-		return { role: "user", time: message.timestamp, text: withoutDispatchTail(text), tools: [] };
+		const text = withoutDispatchTail(joinedText(message.content));
+		return { role: "user", time: message.timestamp, text, tools: [] };
 	}
 	if (entry.kind === "pi.assistant" && message?.role === "assistant") {
 		const text = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
@@ -56,6 +53,23 @@ function messageParts(entry: EntryRecord): MessageParts | undefined {
 		return { role: "assistant", time: message.timestamp, text, tools };
 	}
 	return undefined;
+}
+
+/** 用户消息里的文字块按顺序连起来，块与块之间隔一个换行，图片不算；什么都不去掉。 */
+function joinedText(content: UserMessage["content"]): string {
+	return typeof content === "string"
+		? content
+		: content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+}
+
+/**
+ * Router 派来的消息在 Router 对话里的条目编号（header-line.ts 的 dispatchOrigin()，阶段文档 C-2 的 6.3）；不是用户消息、
+ * 不是派来的消息时为 undefined。记忆整理用它认出同一句话在几个 worker 里的几份。
+ */
+export function dispatchOriginOf(entry: EntryRecord): number | undefined {
+	const message = entry.model?.[0];
+	if (entry.kind !== "pi.user" || message?.role !== "user") return undefined;
+	return dispatchOrigin(joinedText(message.content));
 }
 
 /** 收进索引的一条对话消息；没有文字的（只调用了工具的回答、只有图片的消息）和不是消息的条目为 undefined。 */

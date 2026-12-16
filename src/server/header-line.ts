@@ -76,7 +76,7 @@ export const HINT_END =
  */
 export function withoutDispatchTail(text: string): string {
 	const lines = text.split("\n");
-	if (!isHintLine(lines.at(-1) ?? "")) return text;
+	if (hintEntry(lines.at(-1) ?? "") === undefined) return text;
 	let end = lines.length - 1;
 	let at = end - 1;
 	while (at >= 0 && isNoteLine(lines[at] ?? "")) at--;
@@ -86,15 +86,26 @@ export function withoutDispatchTail(text: string): string {
 }
 
 /**
- * 是不是提示那一行：开头、worker（#编号，有标题时接《标题》）、中间、条目编号、结尾都对得上。标题里可能也有书名号，
- * 所以从后往前找中间那段。
+ * Router 派来的消息在 Router 对话里的条目编号，就是提示行里"原话在条目 N"的 N（阶段文档 C-2 的 6.3）：Router 把一句话
+ * 拆给几个 worker 时，几份的 N 相同，记忆整理靠它把同一句提取出的候选放进同一批。最后一行不是提示行时为 undefined；
+ * 认法和 withoutDispatchTail() 一样，开发者自己打出同样的一行也会被认成派来的。
  */
-function isHintLine(line: string): boolean {
-	if (!line.startsWith(HINT_START) || !line.endsWith(HINT_END)) return false;
+export function dispatchOrigin(text: string): number | undefined {
+	return hintEntry(text.slice(text.lastIndexOf("\n") + 1));
+}
+
+/**
+ * 提示那一行里的条目编号；不是提示行时为 undefined。开头、worker（#编号，有标题时接《标题》）、中间、条目编号、结尾
+ * 都要对得上。标题里可能也有书名号，所以从后往前找中间那段。
+ */
+function hintEntry(line: string): number | undefined {
+	if (!line.startsWith(HINT_START) || !line.endsWith(HINT_END)) return undefined;
 	const inner = line.slice(HINT_START.length, line.length - HINT_END.length);
 	const split = inner.lastIndexOf(HINT_MIDDLE);
-	if (split === -1) return false;
-	return /^#\d+(?:《.*》)?$/u.test(inner.slice(0, split)) && /^\d+$/u.test(inner.slice(split + HINT_MIDDLE.length));
+	if (split === -1) return undefined;
+	const entry = inner.slice(split + HINT_MIDDLE.length);
+	if (!/^#\d+(?:《.*》)?$/u.test(inner.slice(0, split)) || !/^\d+$/u.test(entry)) return undefined;
+	return Number(entry);
 }
 
 /** 是不是备注里的一栏。 */

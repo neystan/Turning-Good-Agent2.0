@@ -15,8 +15,23 @@ const Proposal = obj({
 type Proposal = Static<typeof Proposal>;
 const validator = compile(obj({ candidates: arr(Proposal) }));
 
-/** 只有程序能补上来源对话和临时编号。 */
-export type Candidate = Proposal & { id: string; conversationId: ConversationId; attempts?: number };
+/**
+ * 只有程序能补上来源对话和临时编号。origins 是它引用的条目里，Router 派来的消息各自来自 Router 的哪一句（Router 里的
+ * 条目编号，去重、从小到大；一句都没有时不写，阶段文档 C-2 的 6.3）：分批时同一句来的放进同一批。随待办存进
+ * tga.dreaming，下一轮重做时还在；不发给模型。
+ */
+export type Candidate = Proposal & {
+	id: string;
+	conversationId: ConversationId;
+	origins?: number[];
+	attempts?: number;
+};
+
+/** 候选引用的条目里，Router 派来的消息各自来自 Router 的哪一句：去重、从小到大。 */
+function originsOf(entryIds: readonly number[], origins: ReadonlyMap<number, number>): number[] {
+	const found = new Set(entryIds.flatMap((id) => origins.get(id) ?? []));
+	return [...found].sort((a, b) => a - b);
+}
 
 export type Extraction = {
 	candidates: Candidate[];
@@ -93,7 +108,7 @@ export async function extractCandidates(
 			result.failures.push({ ...range, reason: result.stopped });
 			continue;
 		}
-		const messages = await originals(harness, scan, range, context);
+		const { messages, origins } = await originals(harness, scan, range, context);
 		result.messages += messages.length;
 		if (!messages.length) {
 			result.completed.push(range);
@@ -141,10 +156,12 @@ export async function extractCandidates(
 			else {
 				result.completed.push(segment);
 				for (const proposal of pending) {
+					const from = originsOf(proposal.entryIds, origins);
 					result.candidates.push({
 						...proposal,
 						conversationId: range.conversationId,
 						id: `c${result.candidates.length + 1}`,
+						...(from.length > 0 ? { origins: from } : {}),
 					});
 				}
 			}

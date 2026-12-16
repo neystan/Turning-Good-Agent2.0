@@ -249,6 +249,50 @@ describe("记忆整理只读新增原话", () => {
 		]);
 	});
 
+	it("同一句话派给两个 worker：两边的候选都记着来自 Router 的哪一句；直接说的、只引用回答的候选没有（C-2 的 6.3）", async () => {
+		const { server, faux, extract } = await start(await tempDataDir());
+		await setDreamModel(server.harness, server.dreaming, dream, Date.now);
+		const a = await newConversation(server);
+		const b = await newConversation(server);
+		for (const worker of [a, b]) {
+			const content = dispatchContent(
+				[{ entryId: 5140, content: "下周三去成都出差" }],
+				{},
+				{ id: worker.id, title: "" },
+			);
+			faux.setResponses([fauxAssistantMessage("收到")]);
+			const submission = await worker.submit({ type: "input", requestId: `dispatch:${worker.id}`, content }, ctx);
+			expect((await submission.wait(ctx)).status).toBe("done");
+			await worker.waitForIdle(ctx);
+		}
+		faux.setResponses([fauxAssistantMessage("好")]);
+		await ask(b, "我直接说的");
+		const [aUser] = await userEntryIds(a);
+		const [bUser, bDirect] = await userEntryIds(b);
+		const bAnswer = (await entries(b)).find((entry) => entry.kind === "pi.assistant")!.id;
+		faux.setResponses([
+			fauxAssistantMessage(JSON.stringify({ candidates: [{ content: "下周三去成都", entryIds: [aUser] }] })),
+			fauxAssistantMessage(
+				JSON.stringify({
+					candidates: [
+						{ content: "周三去成都", entryIds: [bUser, bAnswer] },
+						{ content: "直接说的事", entryIds: [bDirect] },
+						{ content: "回答里的事", entryIds: [bAnswer] },
+					],
+				}),
+			),
+		]);
+		const result = await extract();
+		expect(result.candidates).toEqual([
+			{ id: "c1", conversationId: a.id, content: "下周三去成都", entryIds: [aUser], origins: [5140] },
+			{ id: "c2", conversationId: b.id, content: "周三去成都", entryIds: [bUser, bAnswer], origins: [5140] },
+			{ id: "c3", conversationId: b.id, content: "直接说的事", entryIds: [bDirect] },
+			{ id: "c4", conversationId: b.id, content: "回答里的事", entryIds: [bAnswer] },
+		]);
+		expect(result.candidates[2]).not.toHaveProperty("origins");
+		expect(result.candidates[3]).not.toHaveProperty("origins");
+	});
+
 	it("压缩后仍按原编号还原所有片段，不读摘要或工具结果", async () => {
 		const { server, faux, extract } = await start(await tempDataDir(), { contextWindow: 30_000 });
 		await setDreamModel(server.harness, server.dreaming, dream, Date.now);

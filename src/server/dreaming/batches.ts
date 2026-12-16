@@ -12,7 +12,15 @@ const NOTE_LIMIT_PER_CANDIDATE = 5;
 
 export type Prepared = { candidate: Candidate; vector: Float32Array | undefined };
 
-/** 每条按笔记算一次向量。以第一条未分批的候选为准，同分和无命中时都保留原来的先后。 */
+/** 两条候选有没有来自 Router 同一句的（origins 有交集）。 */
+function sameSentence(a: Candidate, b: Candidate): boolean {
+	return a.origins?.some((origin) => b.origins?.includes(origin)) ?? false;
+}
+
+/**
+ * 每条按笔记算一次向量。以第一条未分批的候选为准：和它来自 Router 同一句的排在最前（阶段文档 C-2 的 6.3），保证
+ * 一句话拆给几个 worker 时，几边提取出的同一件事一起交给模型；其余按相似度排。同分和无命中时都保留原来的先后。
+ */
 export async function batches(
 	memory: Memory,
 	candidates: readonly Candidate[],
@@ -43,7 +51,11 @@ export async function batches(
 				first.vector === undefined
 					? bm25
 					: new Map(rank(first.vector, peers, bm25).map((hit) => [hit.id, hit.score]));
-			rest.sort((a, b) => (scores.get(b.candidate.id) ?? 0) - (scores.get(a.candidate.id) ?? 0));
+			const together = (item: Prepared) => Number(sameSentence(first.candidate, item.candidate));
+			rest.sort(
+				(a, b) =>
+					together(b) - together(a) || (scores.get(b.candidate.id) ?? 0) - (scores.get(a.candidate.id) ?? 0),
+			);
 			const group = [first, ...rest.slice(0, BATCH_SIZE - 1)];
 			groups.push(group);
 			for (const { candidate } of group) {

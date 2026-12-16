@@ -89,6 +89,33 @@ describe("相似分批和旧笔记检索", () => {
 		expect(await memory.searchNotes("alpha", undefined, 10)).toEqual([]);
 	});
 
+	it("来自 Router 同一句的候选排在最前，措辞差得多也进同一批；其余按相似度；同一句来的多于两条时先放相似的（C-2 的 6.3）", async () => {
+		const { memory } = await setup({ "passage: alpha": [1], "passage: delta": [1], "passage: echo": [1] });
+		/** 带来源句的候选。 */
+		const from = (n: number, text: string, origins?: number[]) => ({
+			...candidate(n, text),
+			...(origins ? { origins } : {}),
+		});
+		const ids = (groups: Awaited<ReturnType<typeof batches>>) =>
+			groups.map((group) => group.map((item) => item.candidate.id));
+		// c1 和 c4 都来自 Router 的条目 5140（c4 还引用了另一句），措辞完全不同；c3 和 c1 最像，但不是同一句。
+		const mixed = await batches(memory, [
+			from(1, "alpha", [5140]),
+			from(2, "charlie"),
+			from(3, "delta"),
+			from(4, "bravo", [6000, 5140]),
+		]);
+		expect(ids(mixed)).toEqual([["c1", "c4", "c3"], ["c2"]]);
+		// 同一句来的有四条：先放其中和第一条最像的，剩下的照原来的先后，多出来的进下一批。
+		const same = await batches(memory, [
+			from(1, "alpha", [5140]),
+			from(2, "foxtrot", [5140]),
+			from(3, "echo", [5140]),
+			from(4, "golf", [5140]),
+		]);
+		expect(ids(same)).toEqual([["c1", "c3", "c2"], ["c4"]]);
+	});
+
 	it("综合分含 0.6，最多五条，两个范围合计。跨候选按编号去重，同文不同号仍保留", async () => {
 		const { memory } = await setup({});
 		for (let i = 1; i <= 8; i++)
