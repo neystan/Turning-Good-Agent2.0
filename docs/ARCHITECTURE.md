@@ -55,7 +55,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
 ```
 src/
 ├─ main.ts
-├─ protocol/messages.ts
+├─ protocol/ messages.ts  details.ts
 ├─ shared/   atomic-write.ts  time-parts.ts  text.ts  serial-queue.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  config-json.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
 │            mcp/config.ts  mcp/connect.ts  mcp/services.ts  mcp/stdio.ts  mcp/sandbox-stdio.mjs  mcp/tools.ts
@@ -85,6 +85,10 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 请求用 pi-schema 描述；`parseRequest()` 解析并校验一帧文字，失败时给出"字段位置：原因"。编号字段（`PositiveId`）限在最大安全整数以内：更大的数传给 pi-durable 会抛 RangeError，被当成内部错误。
   - 回应和推送只有类型，内容是 pi-durable 的类型，用 `import type` 引入。`ResultValue` 列出各种请求成功时的 `value`：`list` 回应里每个对话的摘要是 `ConversationSummary`，模型写成 `ModelRef`（厂商 ID 和模型 ID），附上的笔记写成 `AttachedNoteSummary`（编号和内容），`attachedNotes` 的回应和 `notes.attached` 推送都用它；`usage` 的回应就是 pi-durable 的 `UsageState`；`tasks` 的回应是后端的时钟 `now` 加分组 `TaskGroup`，每项是 `TaskItem`（定时任务、后台命令、子 agent 三种，按 `kind` 分）。
   - 另外还有错误码 `ErrorCode` 和单条消息的上限 `MAX_MESSAGE_BYTES`。
+- `protocol/details.ts`：后端写、CLI 读的另外两样东西的形状，只有类型和几个名字，不引任何包。
+  - 各工具结果里给界面看的 `details`：`WorkerDetails`、`SubagentDetails`、`ScheduleDetails`、`NoteDetails`、`RecallDetails`、`WebSearchDetails`、`WebFetchDetails`、`TgaMdDetails`、`BackgroundBashDetails`、`McpDetails`。
+  - Router 对话里回报条目的种类名（`WORKER_INPUT_ENTRY`、`WORKER_ANSWER_ENTRY`、`WORKER_FAILED_ENTRY`）和各自 `data` 的类型，起因 `ReportCause`；Router 给 worker 的备注两栏的开头 `SCOPE_LABEL`、`BACKGROUND_LABEL`。
+  - 后端各工具用 `satisfies` 或有类型的变量按这里的类型写（可选的字段不用展开写：展开进来的字段编译时不查名字）；CLI 的 `ui/render.ts` 用 `fieldsOf<T>()` 按这里的字段名读。改字段要先改这里，哪一边没跟上编译就报错。tga.db 里存着以前写下的结果，形状可能是旧的，所以 CLI 读的时候仍然逐个字段查类型。
 
 **后端（server/）**
 
@@ -179,7 +183,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，严格按 UTF-8 解码（`text-file.ts` 的 `readRawText()`，不合法时抛错，不换成 U+FFFD），去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
-- `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、`SUBAGENT_HEADER`（`［子 agent a`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行；三种编号的写法 `scheduleLabel()`（`s` 加任务编号）、`backgroundLabel()`（`b` 加任务编号）、`subagentLabel()`（`a` 加子对话的编号）；子 agent 写的文字前面那行提示 `SUBAGENT_NOTICE` 也在这里；后端自己送消息时 `requestId` 用的前缀（`SCHEDULE_PREFIX`、`BACKGROUND_PREFIX`、`RELAY_PREFIX`、`RELAY_ANSWER_PREFIX`）列在 `AUTOMATIC_REQUEST_PREFIXES`（整理靠它认出自动消息，回报按前缀写起因）；Router 派活用的 `DISPATCH_PREFIX`（`dispatch:`）放的是开发者的原话，不算自动消息，另列；回报往 Router 写入用的三个前缀也在这里，几样合起来是客户端不能用的 `RESERVED_REQUEST_PREFIXES`；整条 `requestId` 由这里的九个函数生成（`scheduleRequestId()`、`backgroundRequestId()`、`relayRequestId()`、`relayAnswerRequestId()`、`relayReportRequestId()`、`dispatchRequestId()`、`workerFailedRequestId()`、`workerInputRequestId()`、`workerAnswerRequestId()`），别处不自己拼：重启以后靠同一个 `requestId` 认出同一条、不送两遍，写法不能改；派活消息末尾的备注和提示的固定文字（`NOTES_HEAD`、`SCOPE_LABEL`、`BACKGROUND_LABEL`、`HINT_START`、`HINT_MIDDLE`、`HINT_END`）由 `router/dispatch.ts` 拿去拼，`withoutDispatchTail()` 认出并去掉它们（提示行中间是收到的 worker，标题里可能也有书名号，从后往前找 `HINT_MIDDLE`），给自动附上找笔记、对话的索引和记忆整理（`memory/history.ts`）、标题（`conversations.ts` 的 `titleOf()`）用；`dispatchOrigin()` 用同样的认法（`hintEntry()`）从提示行取出原话在 Router 里的条目编号，记忆整理靠它把同一句的候选放进同一批；`withoutHeaderLine()` 认出并去掉第一行和紧跟在下面的提示行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，开头的前缀、`requestId` 的前缀和生成它的函数都放这里，`HEADERS` 里加上它。
+- `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、`SUBAGENT_HEADER`（`［子 agent a`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行；三种编号的写法 `scheduleLabel()`（`s` 加任务编号）、`backgroundLabel()`（`b` 加任务编号）、`subagentLabel()`（`a` 加子对话的编号）；子 agent 写的文字前面那行提示 `SUBAGENT_NOTICE` 也在这里；后端自己送消息时 `requestId` 用的前缀（`SCHEDULE_PREFIX`、`BACKGROUND_PREFIX`、`RELAY_PREFIX`、`RELAY_ANSWER_PREFIX`）列在 `AUTOMATIC_REQUEST_PREFIXES`（整理靠它认出自动消息，回报按前缀写起因）；Router 派活用的 `DISPATCH_PREFIX`（`dispatch:`）放的是开发者的原话，不算自动消息，另列；回报往 Router 写入用的三个前缀也在这里，几样合起来是客户端不能用的 `RESERVED_REQUEST_PREFIXES`；整条 `requestId` 由这里的九个函数生成（`scheduleRequestId()`、`backgroundRequestId()`、`relayRequestId()`、`relayAnswerRequestId()`、`relayReportRequestId()`、`dispatchRequestId()`、`workerFailedRequestId()`、`workerInputRequestId()`、`workerAnswerRequestId()`），别处不自己拼：重启以后靠同一个 `requestId` 认出同一条、不送两遍，写法不能改；派活消息末尾的备注和提示的固定文字（`NOTES_HEAD`、`HINT_START`、`HINT_MIDDLE`、`HINT_END`，加上 `protocol/details.ts` 里 CLI 也用的 `SCOPE_LABEL`、`BACKGROUND_LABEL`）由 `router/dispatch.ts` 拿去拼，`withoutDispatchTail()` 认出并去掉它们（提示行中间是收到的 worker，标题里可能也有书名号，从后往前找 `HINT_MIDDLE`），给自动附上找笔记、对话的索引和记忆整理（`memory/history.ts`）、标题（`conversations.ts` 的 `titleOf()`）用；`dispatchOrigin()` 用同样的认法（`hintEntry()`）从提示行取出原话在 Router 里的条目编号，记忆整理靠它把同一句的候选放进同一批；`withoutHeaderLine()` 认出并去掉第一行和紧跟在下面的提示行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，开头的前缀、`requestId` 的前缀和生成它的函数都放这里，`HEADERS` 里加上它。
 - `storage.ts`：和 pi-durable 的存储打交道时各功能模块共用的东西，只引 pi-durable 和 chord，不引任何功能模块。三个类型：`ReadCommit`（在一次只读提交里读东西，后台用 `Harness.commit`，工具里用 `api.commit`）、`ScanSubmissions`（只借存储的 `scanSubmissions` 读提交记录）、`AbortTask`（取消一个任务，由 `harness.ts` 接上）。`scanAll(fetch)` 翻页读到底，一条一条交出来，调用方用 `for await` 读，中途 `return` 或 `break` 就不再读后面的页；`PAGE_SIZE` 是每页 100 条。`latestUserEntry()` 在一次只读提交里从后往前找正在回答的那条用户消息，`note`、`recall`、`schedule` 都用它。
 - `compaction-summary.ts`：`isCompactionSummary()` 认出 pi-durable 的压缩摘要（以一条用户消息的样子出现在请求里，开头是固定的一句英文 `SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。加时间标记、附上笔记都跳过它。
 - `text-file.ts`：给人看、也让人手工改的文本文件（TGA.md、笔记文件）共用的读写细节：`readRawText()` 严格按 UTF-8 读原文（不存在时为 `undefined`），`normalizeText()` 去掉 BOM、换行统一成 `\n`，`restoreFormat()` 写回时恢复原来的 BOM 和换行，`errorCode()` 取错误代号。
@@ -416,6 +420,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
 - `ui/render.ts`：显示规则，只把数据变成 pi-tui 的组件或文字，不碰终端。
   - `entryView()`：条目。工具结果交给 `toolResultView()`：调用行（`callLine()`，参数由 `callArgument()` 取：各工具按顺序取哪几个参数记在 `CALL_ARGUMENTS`，记成 `null` 的工具不显示参数，`edit_tga_md` 就是这样；`recall` 没有关键词时写"条目 N 前后"；`schedule` 由 `scheduleArgument()` 按动作取：建时是 cron 加内容、列出时是"列出"、取消时是编号；`subagent` 由 `subagentArgument()` 按动作取，编号用结果 `details` 里的（`subagentId()`），所以 `callLine()` 也收结果的 `details`；`worker` 由 `workerArgument()` 按动作取，编号和标题用 `details` 里的（`workerName()` 写 `#12《车险》`），没有 `details` 时用参数（`workerIdArgument()` 把编号写成 `#12`），新建、发时的备注由 `workerNoteLines()` 列在调用行下面，没有别的结果行；bash 在后台跑时（`inBackground()`：参数里设了 `run_in_background`，或者 `details.background`）工具名后面标"后台"）、bash 输出的最后几行（`tailLines()`；在后台跑的成功时只写"后台命令 bN 开始跑了"）、成功时的结果行（`doneLines()`：读、写、编辑写"完成"，网页工具从 `details` 取结果条数、标题、经 Jina、全文文件，`edit_tga_md` 由 `tgaMdChangeLines()` 列出删掉和加上的行，`note`、`recall` 由 `noteLine()`、`recallLine()` 写一行，范围按结果条目所在的对话说"本对话"；`schedule` 由 `scheduleLine()` 写一行，建的下次时间用 `shared/time-parts.ts` 按这台电脑的时区 `LOCAL_TIME_ZONE` 写；`subagent` 由 `subagentLine()` 写一行）或红色的出错原因；有诊断时内容的最后一项是诊断块，去掉不显示。
   - MCP 工具的调用行只写工具名。`toolResultView()` 取 `details.mcpPreview` 经 `oneLine()` 过滤后显示，缺少预览的本地错误走通常的诊断显示逻辑。
+  - 读工具结果的 `details` 和回报条目的 `data` 都经 `fieldsOf<T>()`：字段名按 `protocol/details.ts` 的类型查，值当成不可信的，逐个查类型，拿不到要用的字段时退回"完成"或只显示种类名。
   - 回报的三种条目（`tga.worker-input`、`tga.worker-answer`、`tga.worker-failed`）交给 `reportView()`，按后端写的 `data` 显示：直接说的话用 `UserText` 加一行"▸ worker  发给 …"；回答是彩色的一行（编号、标题、时间，`reportCause()` 写起因）加缩进两格的 Markdown（`paddingX` 为 2）；没答成是一行红字。时间取条目里那条消息的 `timestamp`，按 `LOCAL_TIME_ZONE` 写到分钟。`data` 认不出时显示种类名。CLI 不引用后端的模块，这三个种类名和起因的写法在这里另写一份，和 `server/router/report.ts` 对应。
   - `LiveToolsView`：正在运行的调用。可以反复 `update()`。
   - `attachedNotesView()`：用户消息下面附上的笔记，灰色、缩进两格，"附上了 N 条记忆"和每条一行"编号 内容"，按宽度截断（和工具调用一样用 `ToolCallView`）。
@@ -462,7 +467,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
 
 - `protocol/` 只描述消息，不依赖 `server/` 和 `cli/`。运行时只依赖 pi-schema；pi-durable、chord 的类型用 `import type` 引入。
 - `shared/` 只用 Node 自带的模块，不依赖 `protocol/`、`server/` 和 `cli/`。
-- `server/` 和 `cli/` 互不依赖，通过 `protocol/` 共享消息定义，通过 `shared/` 共用写文件的函数。
+- `server/` 和 `cli/` 互不依赖，通过 `protocol/` 共享消息定义和工具结果、回报条目的形状（`details.ts`），通过 `shared/` 共用写文件、处理文字和时间、排队的函数。
 - `cli/connection.ts` 不依赖 pi-tui；`cli/ui/` 只通过 `Connection` 拿数据、发请求。出现第二个客户端时，再考虑把 connection 挪到共用的位置。
 
 要一直保持的约束：

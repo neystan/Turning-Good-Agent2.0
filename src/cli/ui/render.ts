@@ -26,6 +26,26 @@ import {
 	truncateToWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import {
+	BACKGROUND_LABEL,
+	type BackgroundBashDetails,
+	type McpDetails,
+	type NoteDetails,
+	type RecallDetails,
+	SCOPE_LABEL,
+	type ScheduleDetails,
+	type SubagentDetails,
+	type TgaMdDetails,
+	type WebFetchDetails,
+	type WebSearchDetails,
+	WORKER_ANSWER_ENTRY,
+	WORKER_FAILED_ENTRY,
+	WORKER_INPUT_ENTRY,
+	type WorkerAnswerData,
+	type WorkerDetails,
+	type WorkerFailedData,
+	type WorkerInputData,
+} from "../../protocol/details.ts";
 import type { ConversationSummary, ModelRef } from "../../protocol/messages.ts";
 import { timeParts } from "../../shared/time-parts.ts";
 import type { ConnectionState, ConnectionStatus } from "../connection.ts";
@@ -97,9 +117,9 @@ export function entryView(entry: EntryRecord, argsOf: ArgsLookup = () => undefin
 			return note("开始了新的上下文");
 		case "pi.tool-result":
 			return message?.role === "toolResult" ? toolResultView(entry, message, argsOf) : note(entry.kind);
-		case "tga.worker-input":
-		case "tga.worker-answer":
-		case "tga.worker-failed":
+		case WORKER_INPUT_ENTRY:
+		case WORKER_ANSWER_ENTRY:
+		case WORKER_FAILED_ENTRY:
 			return reportView(entry);
 		default:
 			// 其他种类只显示种类名。
@@ -186,14 +206,20 @@ function scheduleArgument(args: CallArgs | undefined): string | undefined {
 	return typeof content === "string" ? `${pattern} ${content.trim()}` : pattern;
 }
 
-/** 结果的 details 里的字段；不是对象时为空。 */
-function fieldsOf(details: unknown): Record<string, unknown> {
-	return (typeof details === "object" && details !== null ? details : {}) as Record<string, unknown>;
+/**
+ * 后端写的一份数据（工具结果的 details、回报条目的 data）里的字段：名字按 protocol/details.ts 里的类型 T 查，后端改了
+ * 字段名这里编译就报错；值仍然当成不可信的，用之前逐个查类型：tga.db 里存着以前写下的结果，形状可能是旧的。
+ */
+type Fields<T> = { readonly [K in T extends unknown ? keyof T : never]?: unknown };
+
+/** 把 details 或 data 当成 T 的字段来读；不是对象时为空。 */
+function fieldsOf<T>(details: unknown): Fields<T> {
+	return (typeof details === "object" && details !== null ? details : {}) as Fields<T>;
 }
 
 /** 子 agent 的编号：结果里有就用结果的（a5400），否则用参数里的，只写了数字的补上 a。认不出时为 undefined。 */
 function subagentId(args: CallArgs | undefined, details: unknown): string | undefined {
-	const fromResult = fieldsOf(details).id;
+	const fromResult = fieldsOf<SubagentDetails>(details).id;
 	if (typeof fromResult === "string") return oneLine(fromResult);
 	const given = args?.id;
 	if (typeof given !== "string" || given.trim() === "") return undefined;
@@ -213,7 +239,9 @@ function subagentArgument(args: CallArgs | undefined, details: unknown): string 
 		return typeof value === "string" ? value.trim() : "";
 	};
 	const withText = (head: string, value: string) => (value === "" ? head : `${head}：${value}`);
-	if (action === "spawn") return withText(typeof fieldsOf(details).id === "string" ? `派 ${id}` : "派", text("task"));
+	if (action === "spawn") {
+		return withText(typeof fieldsOf<SubagentDetails>(details).id === "string" ? `派 ${id}` : "派", text("task"));
+	}
 	if (action === "send") return withText(id === undefined ? "发给" : `发给 ${id}`, text("message"));
 	if (action === "stop") return id === undefined ? "停" : `停 ${id}`;
 	return undefined;
@@ -240,7 +268,7 @@ function workerIdArgument(raw: unknown): string | undefined {
  * 时看 details 里的。认不出时为 undefined。
  */
 function workerArgument(args: CallArgs | undefined, details: unknown): string | undefined {
-	const fields = fieldsOf(details);
+	const fields = fieldsOf<WorkerDetails>(details);
 	const { id, title, renamedFrom } = fields;
 	const action = args?.action ?? fields.action;
 	const done = typeof id === "number" && typeof title === "string";
@@ -268,8 +296,8 @@ function workerNoteLines(args: CallArgs | undefined): string[] {
 	if (args?.action !== "new" && args?.action !== "send") return [];
 	const lines: string[] = [];
 	for (const [key, label] of [
-		["scope", "范围："],
-		["background", "背景："],
+		["scope", SCOPE_LABEL],
+		["background", BACKGROUND_LABEL],
 	] as const) {
 		const value = args[key];
 		if (typeof value === "string" && value.trim() !== "") lines.push(`${label}${oneLine(value.trim())}`);
@@ -279,7 +307,10 @@ function workerNoteLines(args: CallArgs | undefined): string[] {
 
 /** bash 是不是在后台跑：参数里设了 run_in_background，或者结果的 details 写着 background（超时超过 600 秒转到后台的）。 */
 function inBackground(name: string, args: CallArgs | undefined, details: unknown): boolean {
-	return name === "bash" && (args?.run_in_background === true || fieldsOf(details).background === true);
+	return (
+		name === "bash" &&
+		(args?.run_in_background === true || fieldsOf<BackgroundBashDetails>(details).background === true)
+	);
 }
 
 /**
@@ -346,7 +377,7 @@ const TGA_MD_CHANGE_LINES = 10;
  * 再列加上的行（"+ 原文"），最多 TGA_MD_CHANGE_LINES 行，多了再加一行"……共 N 行"。两种行都没有时为空数组。
  * 行的内容来自 TGA.md，和其他来自后端的文字一样去掉控制序列。
  */
-function tgaMdChangeLines(fields: Record<string, unknown>): string[] {
+function tgaMdChangeLines(fields: Fields<TgaMdDetails>): string[] {
 	const texts = (value: unknown) =>
 		Array.isArray(value) ? value.filter((line): line is string => typeof line === "string") : [];
 	const changes = [
@@ -368,7 +399,7 @@ function noteScope(scope: unknown, conversationId: number): string | undefined {
  * note 成功时的结果行（阶段文档 B-5 的 6.7），取自 details：记一条是"记下了 n5130（全局）"或"已有相同的 n5130，没有再记"，
  * 改一条是"改了 n5130（全局）"或"n5130 没有变化"，删一条是"删了 n5130（对话 12）"。拿不到要用的字段时为 undefined。
  */
-function noteLine(fields: Record<string, unknown>, conversationId: number): string | undefined {
+function noteLine(fields: Fields<NoteDetails>, conversationId: number): string | undefined {
 	const { action, id } = fields;
 	const scope = noteScope(fields.scope, conversationId);
 	if (typeof id !== "string" || scope === undefined) return undefined;
@@ -384,7 +415,7 @@ function noteLine(fields: Record<string, unknown>, conversationId: number): stri
  * recall 成功时的结果行（6.7），取自 details：搜笔记、搜对话写找到几条；看前后文写看的是哪个对话的哪一段，
  * 这个对话的写"本对话"。拿不到要用的字段时为 undefined。
  */
-function recallLine(fields: Record<string, unknown>, conversationId: number): string | undefined {
+function recallLine(fields: Fields<RecallDetails>, conversationId: number): string | undefined {
 	const { action, count, from, to } = fields;
 	if (action === "search_notes" && typeof count === "number") {
 		return count === 0 ? "没有找到笔记" : `找到 ${count} 条笔记`;
@@ -416,7 +447,7 @@ export function localTimeText(timestamp: number): string {
  * schedule 成功时的结果行（阶段文档 B-6 的 6.7），取自 details：建是"设好了 s5200，下次 12-12 周六 09:00"，列出是"3 个定时任务"
  * 或"没有定时任务"，取消是"取消了 s5200"。下次的时间按这台电脑的时区写（localTimeText()）。拿不到要用的字段时为 undefined。
  */
-function scheduleLine(fields: Record<string, unknown>): string | undefined {
+function scheduleLine(fields: Fields<ScheduleDetails>): string | undefined {
 	const { action, id, next, count } = fields;
 	if (action === "create" && typeof id === "string" && typeof next === "number") {
 		return `设好了 ${oneLine(id)}，下次 ${localTimeText(next)}`;
@@ -430,7 +461,7 @@ function scheduleLine(fields: Record<string, unknown>): string | undefined {
  * subagent 成功时的结果行（阶段文档 B-7 的 6.9），取自 details：派是"派出了 a5400"，发是"发给了 a5400"，停是"停了 a5400"，
  * 它本来就没在做事时是"a5400 现在没在做事"。拿不到要用的字段时为 undefined。
  */
-function subagentLine(fields: Record<string, unknown>): string | undefined {
+function subagentLine(fields: Fields<SubagentDetails>): string | undefined {
 	const { action, id } = fields;
 	if (typeof id !== "string") return undefined;
 	const label = oneLine(id);
@@ -450,28 +481,29 @@ function subagentLine(fields: Record<string, unknown>): string | undefined {
  * conversationId 是这条结果所在的对话，note 的范围、recall 看前后文的对话按它说"本对话"。
  */
 function doneLines(name: string, details: unknown, conversationId: number): string[] {
-	const fields = fieldsOf(details);
 	if (name === "edit_tga_md") {
-		const changes = tgaMdChangeLines(fields);
+		const changes = tgaMdChangeLines(fieldsOf<TgaMdDetails>(details));
 		if (changes.length > 0) return changes;
 	}
 	const line =
 		name === "note"
-			? noteLine(fields, conversationId)
+			? noteLine(fieldsOf<NoteDetails>(details), conversationId)
 			: name === "recall"
-				? recallLine(fields, conversationId)
+				? recallLine(fieldsOf<RecallDetails>(details), conversationId)
 				: name === "schedule"
-					? scheduleLine(fields)
+					? scheduleLine(fieldsOf<ScheduleDetails>(details))
 					: name === "subagent"
-						? subagentLine(fields)
+						? subagentLine(fieldsOf<SubagentDetails>(details))
 						: undefined;
 	if (line !== undefined) return [line];
-	if (name === "web_search" && typeof fields.results === "number") return [`${fields.results} 条结果`];
-	const heading = typeof fields.title === "string" ? fields.title : fields.url;
+	const { results } = fieldsOf<WebSearchDetails>(details);
+	if (name === "web_search" && typeof results === "number") return [`${results} 条结果`];
+	const page = fieldsOf<WebFetchDetails>(details);
+	const heading = typeof page.title === "string" ? page.title : page.url;
 	if (name === "web_fetch" && typeof heading === "string") {
-		const first = `${oneLine(heading)}${fields.via === "jina" ? "（经 Jina）" : ""}`;
-		if (fields.truncated !== true) return [first];
-		return [first, typeof fields.file === "string" ? `全文在 ${oneLine(fields.file)}` : "全文没能保存"];
+		const first = `${oneLine(heading)}${page.via === "jina" ? "（经 Jina）" : ""}`;
+		if (page.truncated !== true) return [first];
+		return [first, typeof page.file === "string" ? `全文在 ${oneLine(page.file)}` : "全文没能保存"];
 	}
 	return ["完成"];
 }
@@ -490,7 +522,7 @@ function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: Args
 	const args = argsOf(message.toolCallId);
 	const lines = [callLine(message.toolName, args, message.details)];
 	if (message.toolName === "worker") lines.push(...workerNoteLines(args).map((line) => resultLine(gray(line))));
-	const backgroundId = fieldsOf(message.details).id;
+	const backgroundId = fieldsOf<BackgroundBashDetails>(message.details).id;
 	if (message.toolName === "bash" && !message.isError && inBackground("bash", undefined, message.details)) {
 		lines.push(
 			resultLine(gray(typeof backgroundId === "string" ? `后台命令 ${oneLine(backgroundId)} 开始跑了` : "完成")),
@@ -499,7 +531,7 @@ function toolResultView(entry: EntryRecord, message: ResultMessage, argsOf: Args
 		lines.push(...(output.length > 0 ? output : ["（没有输出）"]).map((line) => resultLine(gray(line))));
 	}
 	// MCP 的预览取自服务返回的内容，不把给模型的外部内容提示当成结果或报错显示。
-	const preview = fieldsOf(message.details).mcpPreview;
+	const preview = fieldsOf<McpDetails>(message.details).mcpPreview;
 	if (message.toolName.startsWith("mcp__") && typeof preview === "string") {
 		const summary = oneLine(preview);
 		lines.push(resultLine(message.isError ? red(`出错：${summary}`) : gray(summary)));
@@ -576,7 +608,8 @@ class UserText implements Component {
 }
 
 /**
- * Router 对话里的回报条目显示成的组件（阶段文档 C-1 的 6.8），data 是后端写的（server/router/report.ts）：
+ * Router 对话里的回报条目显示成的组件（阶段文档 C-1 的 6.8），data 是后端写的（server/router/report.ts），
+ * 种类名和 data 的形状在 protocol/details.ts：
  * - tga.worker-input（开发者直接在 worker 里说的话）：和用户消息一样显示原话，下面一行"▸ worker  发给 #12《车险》"；
  * - tga.worker-answer：第一行带颜色"#12 车险 · 09:52"，有起因时接在后面（reportCause()），下面缩进两格，
  *   按回答的方式用 Markdown 渲染存下的回答文字；
@@ -585,10 +618,10 @@ class UserText implements Component {
  * data 认不出时，和其他种类一样只显示种类名。
  */
 function reportView(entry: EntryRecord): Component {
-	const fields = fieldsOf(entry.data);
+	const fields = fieldsOf<WorkerInputData | WorkerAnswerData | WorkerFailedData>(entry.data);
 	const { worker, title } = fields;
 	if (typeof worker !== "number" || typeof title !== "string") return note(entry.kind);
-	if (entry.kind === "tga.worker-input") {
+	if (entry.kind === WORKER_INPUT_ENTRY) {
 		const view = new Container();
 		view.addChild(new UserText(typeof fields.text === "string" ? fields.text : ""));
 		view.addChild(new ToolCallView([`▸ worker  发给 ${workerName(worker, title)}`]));
@@ -597,7 +630,7 @@ function reportView(entry: EntryRecord): Component {
 	const name = oneLine(title) === "" ? `#${worker}` : `#${worker} ${oneLine(title)}`;
 	const timestamp = entry.model?.[0]?.timestamp;
 	const head = typeof timestamp === "number" ? [name, timeParts(timestamp, LOCAL_TIME_ZONE).time] : [name];
-	if (entry.kind === "tga.worker-failed") {
+	if (entry.kind === WORKER_FAILED_ENTRY) {
 		const reason = typeof fields.reason === "string" ? oneLine(fields.reason) : "原因不明";
 		return new Text(red([...head, `没答成：${reason}`].join(" · ")), 0, 0);
 	}

@@ -15,6 +15,7 @@ import {
 	toLlmContent,
 } from "@earendil-works/pi-mcp";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import type { WebSearchDetails } from "../../protocol/details.ts";
 import { clip } from "../../shared/text.ts";
 import { connectWithin, isConnectionFailure } from "../mcp/connect.ts";
 import { errorReason } from "./error-reason.ts";
@@ -181,10 +182,13 @@ export function createWebSearchTool(exa: ExaConnection) {
 			if (result.isError === true) throw new Error(`Exa 报错：${firstLine(text) || "没有说明原因"}`);
 			// Exa 返回的内容原样交给模型；没给任何内容时说没有找到。结果条数按以 URL: 开头的行数。
 			if (text.trim() === "" && content.every((item) => item.type === "text")) {
-				return { output: [{ type: "text", text: "没有找到结果。" }], details: { results: 0 } };
+				return {
+					output: [{ type: "text", text: "没有找到结果。" }],
+					details: { results: 0 } satisfies WebSearchDetails,
+				};
 			}
 			const results = text.split("\n").filter((line) => line.startsWith("URL:")).length;
-			return { output: content, details: { results } };
+			return { output: content, details: { results } satisfies WebSearchDetails };
 		},
 	});
 }

@@ -1281,7 +1281,7 @@ type Result =
 ```ts
 type ConversationSummary = {
   conversationId: number;
-  title: string;           // 第一条用户消息的开头；还没有用户消息时为空字符串
+  title: string;           // #1 是"Router"；Router 起过标题的 worker 用那个标题；其余是第一条用户消息的开头，还没有用户消息时为空字符串（3.7）
   lastActivity?: number;   // 最近一条消息的时间（Unix 毫秒）；还没有消息时省略
   busy: boolean;           // 是否正在回答
 };

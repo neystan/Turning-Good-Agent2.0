@@ -23,6 +23,15 @@ import {
 	type UserInput,
 } from "@earendil-works/pi-durable";
 import {
+	type ReportCause,
+	WORKER_ANSWER_ENTRY,
+	WORKER_FAILED_ENTRY,
+	WORKER_INPUT_ENTRY,
+	type WorkerAnswerData,
+	type WorkerFailedData,
+	type WorkerInputData,
+} from "../../protocol/details.ts";
+import {
 	BACKGROUND_HEADER,
 	BACKGROUND_PREFIX,
 	DISPATCH_PREFIX,
@@ -43,25 +52,16 @@ import { ROUTER_ID, taskTitle, workerLabel } from "./worker.ts";
 export const REPORT_EXTENSION = "tga-report";
 /** 回报任务的种类。 */
 export const REPORT_KIND = "tga.worker-report";
-/** 开发者直接在 worker 里说的话。 */
-export const INPUT_ENTRY = "tga.worker-input";
-/** worker 回答了一轮。 */
-export const ANSWER_ENTRY = "tga.worker-answer";
-/** Router 派的那句没答成。 */
-export const FAILED_ENTRY = "tga.worker-failed";
 /** 回答的文字最多存几个字（按码点数），超过的截掉。 */
 export const TEXT_LIMIT = 20_000;
 /** 分页读条目、提交记录时每页几条。 */
 const PAGE_SIZE = 50;
 
-/** 这一轮是怎么来的（6.5 的 cause）：Router 派的、开发者直接说的、定时任务、后台命令、子 agent 送回的。 */
-export type Cause = "router" | "direct" | "schedule" | "background" | "subagent";
-
 /**
  * 请求编号的前缀对应的起因，前缀都在 header-line.ts；都对不上的是开发者
  * 直接说的（CLI 的请求编号是随机的 UUID）。
  */
-const CAUSES: readonly (readonly [prefix: string, cause: Cause])[] = [
+const CAUSES: readonly (readonly [prefix: string, cause: ReportCause])[] = [
 	[DISPATCH_PREFIX, "router"],
 	[SCHEDULE_PREFIX, "schedule"],
 	[BACKGROUND_PREFIX, "background"],
@@ -70,14 +70,14 @@ const CAUSES: readonly (readonly [prefix: string, cause: Cause])[] = [
 ];
 
 /** 后端送来的消息开头那行的前缀，起因的编号紧跟在后面。 */
-const HEADERS: Partial<Record<Cause, string>> = {
+const HEADERS: Partial<Record<ReportCause, string>> = {
 	schedule: SCHEDULE_HEADER,
 	background: BACKGROUND_HEADER,
 	subagent: SUBAGENT_HEADER,
 };
 
 /** 按请求编号认起因；没有请求编号时算开发者直接说的。 */
-export function causeOf(requestId: string | undefined): Cause {
+export function causeOf(requestId: string | undefined): ReportCause {
 	return CAUSES.find(([prefix]) => requestId?.startsWith(prefix) === true)?.[1] ?? "direct";
 }
 
@@ -85,7 +85,7 @@ export function causeOf(requestId: string | undefined): Cause {
  * 起因的编号，写进记号和 data.causeId：s5200、b5300、a5400，就是消息开头那行里紧跟在前缀后面的那个（header-line.ts）。
  * Router 派的、直接说的没有；开头那行对不上时（正常不会有）为 undefined。
  */
-export function causeLabel(cause: Cause, content: UserInput): string | undefined {
+export function causeLabel(cause: ReportCause, content: UserInput): string | undefined {
 	const header = HEADERS[cause];
 	if (header === undefined) return undefined;
 	const text =
@@ -103,7 +103,7 @@ function markerName(id: number, title: string): string {
 }
 
 /** "回答了"后面写的起因：定时任务、后台命令、子 agent 引起的写明是哪个；Router 派的、开发者直接说的不写（6.5）。 */
-function causeText(cause: Cause, label: string | undefined): string {
+function causeText(cause: ReportCause, label: string | undefined): string {
 	const id = label === undefined ? "" : ` ${label}`;
 	if (cause === "schedule") return `：定时任务${id}`;
 	if (cause === "background") return `：后台命令${id} 跑完`;
@@ -112,7 +112,7 @@ function causeText(cause: Cause, label: string | undefined): string {
 }
 
 /** 给 Router 看的"回答了"：［worker #12《车险》回答了］，有起因时如 ［worker #2《日常》回答了：定时任务 s5200］。 */
-export function answerMarker(id: number, title: string, cause: Cause, label: string | undefined): string {
+export function answerMarker(id: number, title: string, cause: ReportCause, label: string | undefined): string {
 	return `［worker ${markerName(id, title)}回答了${causeText(cause, label)}］`;
 }
 
@@ -134,8 +134,8 @@ function modelLine(content: string, timestamp: number): UserMessage[] {
 /** 派活任务写的"没答成"条目（6.5）：data 是 { worker, title, reason }，reason 已经写成中文。 */
 export function failedEntry(worker: number, title: string, reason: string, timestamp: number): EntryDraft {
 	return {
-		kind: FAILED_ENTRY,
-		data: { worker, title, reason },
+		kind: WORKER_FAILED_ENTRY,
+		data: { worker, title, reason } satisfies WorkerFailedData,
 		model: modelLine(failedMarker(worker, title, reason), timestamp),
 	};
 }
@@ -249,8 +249,8 @@ async function report(
 		writes.push({
 			requestId: workerInputRequestId(item.entry),
 			entry: {
-				kind: INPUT_ENTRY,
-				data: { worker, title, entry: item.entry, text },
+				kind: WORKER_INPUT_ENTRY,
+				data: { worker, title, entry: item.entry, text } satisfies WorkerInputData,
 				model: modelLine(`${text}\n${inputMarker(worker, title)}`, item.timestamp),
 			},
 		});
@@ -259,18 +259,13 @@ async function report(
 	const cause = causeOf(first === undefined ? undefined : requestIds.get(first.entry));
 	const label = first === undefined ? undefined : causeLabel(cause, first.content);
 	const text = clippedAnswer(assistantText(answer), worker, title);
+	const data: WorkerAnswerData = { worker, title, answer: task.input.answer, cause, text };
+	if (label !== undefined) data.causeId = label;
 	writes.push({
 		requestId: workerAnswerRequestId(task.input.answer),
 		entry: {
-			kind: ANSWER_ENTRY,
-			data: {
-				worker,
-				title,
-				answer: task.input.answer,
-				cause,
-				...(label === undefined ? {} : { causeId: label }),
-				text,
-			},
+			kind: WORKER_ANSWER_ENTRY,
+			data,
 			model: modelLine(answerMarker(worker, title, cause, label), runtime.now()),
 		},
 	});

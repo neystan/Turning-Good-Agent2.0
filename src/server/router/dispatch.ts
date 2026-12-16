@@ -13,14 +13,13 @@ import {
 	type Tx,
 	type UserInput,
 } from "@earendil-works/pi-durable";
+import { BACKGROUND_LABEL, SCOPE_LABEL } from "../../protocol/details.ts";
 import {
-	BACKGROUND_LABEL,
 	dispatchRequestId,
 	HINT_END,
 	HINT_MIDDLE,
 	HINT_START,
 	NOTES_HEAD,
-	SCOPE_LABEL,
 	workerFailedRequestId,
 } from "../header-line.ts";
 import { unansweredText } from "../relay.ts";

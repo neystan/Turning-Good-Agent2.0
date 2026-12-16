@@ -11,6 +11,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { SubagentDetails } from "../../protocol/details.ts";
 import { durationText } from "../../shared/time-parts.ts";
 import { MAX_TIMEOUT } from "../background/bash.ts";
 import { subagentLabel } from "../header-line.ts";
@@ -182,7 +183,7 @@ async function spawn(
 		output: text(
 			`派出了子 agent ${id}，最多做 ${durationText(timeoutSeconds * 1000)}；做完会收到一条以［子 agent ${id} …］开头的消息。`,
 		),
-		details: { action: "spawn", id, conversationId: childId },
+		details: { action: "spawn", id, conversationId: childId } satisfies SubagentDetails,
 	};
 }
 
@@ -212,7 +213,7 @@ async function send(
 	const id = subagentLabel(childId);
 	return {
 		output: text(`发给了子 agent ${id}，回答会作为消息送回来。`),
-		details: { action: "send", id, conversationId: childId },
+		details: { action: "send", id, conversationId: childId } satisfies SubagentDetails,
 	};
 }
 
@@ -232,7 +233,7 @@ async function stop(args: SubagentArgs, api: ToolExecutionApi, context: Context)
 	if (!busy && !waiting) {
 		return {
 			output: text(`子 agent ${id} 现在没在做事。`),
-			details: { action: "stop", id, conversationId: childId, stopped: false },
+			details: { action: "stop", id, conversationId: childId, stopped: false } satisfies SubagentDetails,
 		};
 	}
 	const handle = await api.conversation(childId, context);
@@ -240,7 +241,7 @@ async function stop(args: SubagentArgs, api: ToolExecutionApi, context: Context)
 	await handle.abort(context);
 	return {
 		output: text(`停了子 agent ${id}。`),
-		details: { action: "stop", id, conversationId: childId, stopped: true },
+		details: { action: "stop", id, conversationId: childId, stopped: true } satisfies SubagentDetails,
 	};
 }
 

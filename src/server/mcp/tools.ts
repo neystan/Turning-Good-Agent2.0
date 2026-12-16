@@ -12,6 +12,7 @@ import {
 	toLlmContent,
 } from "@earendil-works/pi-mcp";
 import { arr, compile, lit, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import type { McpDetails } from "../../protocol/details.ts";
 import type { McpConfig } from "./config.ts";
 
 /** pi-mcp 只检查 inputSchema 是对象。发给模型前还要检查参数表的形状，保留其余 JSON Schema 约束。 */
@@ -83,7 +84,7 @@ function mcpTool(server: string, tool: Tool, invoke: McpClient["callTool"]): Too
 					}
 				}
 				const isError = result.isError === true;
-				return { output, isError, details: { mcpPreview: preview(output, isError) } };
+				return { output, isError, details: { mcpPreview: preview(output, isError) } satisfies McpDetails };
 			} catch (error) {
 				throw new Error(context.abortSignal?.aborted ? "已中止" : mcpFailure(error));
 			}

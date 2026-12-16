@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
+import type { BackgroundBashDetails } from "../../protocol/details.ts";
 import { durationText } from "../../shared/time-parts.ts";
 import { WorkspaceEnv } from "../execution-env.ts";
 import { backgroundLabel } from "../header-line.ts";
@@ -204,7 +205,7 @@ async function startBackground(
 	return {
 		output: text(output),
 		structuredOutput: { output, truncated: false, exitCode: 0, background: true, id, log: files.log },
-		details: { background: true, id, log: files.log, timeoutSeconds },
+		details: { background: true, id, log: files.log, timeoutSeconds } satisfies BackgroundBashDetails,
 	};
 }
 

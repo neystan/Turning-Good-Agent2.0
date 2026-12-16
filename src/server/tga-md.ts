@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { defineTool } from "@earendil-works/pi-durable";
 import { createEditTool } from "@earendil-works/pi-durable/tools";
 import { arr, obj, str } from "@earendil-works/pi-schema";
+import type { TgaMdDetails } from "../protocol/details.ts";
 import { writeAtomically } from "../shared/atomic-write.ts";
 import { errorCode, normalizeText, readRawText, restoreFormat, toLf } from "./text-file.ts";
 
@@ -217,7 +218,7 @@ export function createEditTgaMdTool(dataDir: string, sharedQueue?: <T>(work: () 
 				if (next === text) {
 					return {
 						output: [{ type: "text", text: "TGA.md 没有变化" }],
-						details: { added: [], removed: [], chars },
+						details: { added: [], removed: [], chars } satisfies TgaMdDetails,
 					};
 				}
 				if (context.abortSignal?.aborted) throw new Error("已中止");
@@ -233,7 +234,7 @@ export function createEditTgaMdTool(dataDir: string, sharedQueue?: <T>(work: () 
 							text: `TGA.md 已更新：改了 ${edits.length} 处，现在 ${chars} 个字符。各对话下一次请求起用新内容。在回复里告诉用户改了什么。`,
 						},
 					],
-					details: { ...lineChanges(text, next), chars },
+					details: { ...lineChanges(text, next), chars } satisfies TgaMdDetails,
 				};
 			}),
 	});

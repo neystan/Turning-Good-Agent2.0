@@ -8,6 +8,7 @@ import {
 	type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { NoteDetails, RecallDetails } from "../../protocol/details.ts";
 import { latestUserEntry, type ReadCommit } from "../storage.ts";
 import type { TitleFor } from "./history.ts";
 import type { Memory, Writer } from "./memory.ts";
@@ -63,7 +64,11 @@ async function writerOf(api: ToolExecutionApi, context: Context): Promise<Writer
 }
 
 /** 给 CLI 用的 details：动作、编号、范围（global 或对话编号）、内容，以及各动作另外的字段。 */
-function noteDetails(action: "add" | "edit" | "delete", note: Note, extra: Record<string, string | boolean> = {}) {
+function noteDetails(
+	action: NoteDetails["action"],
+	note: Note,
+	extra: Pick<NoteDetails, "duplicate" | "unchanged" | "previous"> = {},
+): NoteDetails {
 	return { action, id: note.id, scope: note.scope, content: note.content, ...extra };
 }
 
@@ -237,7 +242,7 @@ export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
 						from: stretch.from,
 						to: stretch.to,
 						count: stretch.count,
-					},
+					} satisfies RecallDetails,
 				};
 			}
 			const query = args.query?.trim() ?? "";
@@ -251,7 +256,7 @@ export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
 					...(asking === undefined ? {} : { cutoff: { conversationId: current, fromEntryId: asking } }),
 				};
 				const found = await memory.searchHistory(query, filter, limit, read);
-				const details = { action: args.action, query, count: found.length };
+				const details = { action: args.action, query, count: found.length } satisfies RecallDetails;
 				if (found.length === 0) {
 					return { output: text("没有找到相关的消息；换几个词再试，或者用 search_notes 搜笔记"), details };
 				}
@@ -276,7 +281,7 @@ export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
 						: undefined;
 			const limit = Math.min(args.limit ?? DEFAULT_NOTE_RESULTS, MAX_RESULTS);
 			const notes = await memory.searchNotes(query, scopes, limit);
-			const details = { action: args.action, query, count: notes.length };
+			const details = { action: args.action, query, count: notes.length } satisfies RecallDetails;
 			if (notes.length === 0) {
 				return {
 					output: text("没有找到相关的笔记；换几个词再试，或者用 search_history 搜对话原文"),

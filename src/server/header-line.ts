@@ -2,7 +2,8 @@
 // 这条消息不是开发者自己说的（DECISIONS 2026-12-11：不另做标记）。各自怎么写在各自的模块里，这里放共用的前缀、结尾和去掉这一行的函数。
 // Router 派活的消息（C-1）末尾的备注和提示也一样：拼在 router/dispatch.ts，固定的文字和去掉它们的函数在这里。
 // 三种任务的编号、后端自己往对话放消息时用的 requestId（前缀和整条的写法）也都在这里：生成和识别放在一处，
-// 加一种后端送的消息时不会漏改。
+// 加一种后端送的消息时不会漏改。备注里"范围：""背景："两栏的开头 CLI 也要用，放在 protocol/details.ts。
+import { BACKGROUND_LABEL, SCOPE_LABEL } from "../protocol/details.ts";
 
 /** 定时任务的开头那行以它开头，后面紧跟任务编号：［定时任务 s5200，…］。 */
 export const SCHEDULE_HEADER = "［定时任务 s";
@@ -135,10 +136,6 @@ export function workerAnswerRequestId(answerEntry: number): string {
  * 回答开头复述 Router 写的范围（"我只负责道歉邮件，室内活动会交给别的对话"）。
  */
 export const NOTES_HEAD = "（Router 的备注，不是用户说的，不用向用户复述；和用户的话不一致时以用户的话为准）";
-/** 备注里"范围"一栏的开头。 */
-export const SCOPE_LABEL = "范围：";
-/** 备注里"背景"一栏的开头。 */
-export const BACKGROUND_LABEL = "背景：";
 /**
  * 派活消息最后那行提示的开头，后面紧跟收到这条消息的 worker（#12《车险》，没有标题时 #12）：worker 的系统提示里没有
  * 它自己的编号，用 recall 翻到 Router 说"已发给 #12《车险》"时会当成别的对话（阶段文档 C-1 的 9.7）。

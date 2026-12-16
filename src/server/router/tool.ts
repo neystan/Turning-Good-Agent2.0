@@ -12,6 +12,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { WorkerDetails } from "../../protocol/details.ts";
 import { charCount, collapseSpaces } from "../../shared/text.ts";
 import type { ReadCommit } from "../storage.ts";
 import { readStatuses, statusLine } from "./cards.ts";
@@ -148,7 +149,10 @@ async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context)
 		await tx.createTask(dispatchTask, { target: created.id, content }, BACKGROUND);
 		return created.id;
 	}, context);
-	return { output: text(`已新建 ${workerLabel(id, title)}。`), details: { action: "new", id, title } };
+	return {
+		output: text(`已新建 ${workerLabel(id, title)}。`),
+		details: { action: "new", id, title } satisfies WorkerDetails,
+	};
 }
 
 /** 发（6.3）：id 要是一个 worker。在一次提交里先读，再改标题（给了 title 而且和原来的不同时）、建派活任务。 */
@@ -167,11 +171,10 @@ async function send(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 		return current;
 	}, context);
 	const now = title ?? before;
-	const renamed = title !== undefined && title !== before;
-	return {
-		output: text(`已发给 ${workerLabel(id, now)}。`),
-		details: { action: "send", id, title: now, ...(renamed ? { renamedFrom: before } : {}) },
-	};
+	// 可选的字段不用展开写：展开进来的字段编译时不查名字，写成有类型的变量才查得到。
+	const details: WorkerDetails = { action: "send", id, title: now };
+	if (title !== undefined && title !== before) details.renamedFrom = before;
+	return { output: text(`已发给 ${workerLabel(id, now)}。`), details };
 }
 
 /**
@@ -189,12 +192,18 @@ async function stop(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 	}, context);
 	const label = workerLabel(id, title);
 	if (!busy) {
-		return { output: text(`${label}现在没在做事。`), details: { action: "stop", id, title, stopped: false } };
+		return {
+			output: text(`${label}现在没在做事。`),
+			details: { action: "stop", id, title, stopped: false } satisfies WorkerDetails,
+		};
 	}
 	const handle = await api.conversation(id, context);
 	if (handle === undefined) throw notWorker(id);
 	await handle.abort(context);
-	return { output: text(`停了 ${label}。`), details: { action: "stop", id, title, stopped: true } };
+	return {
+		output: text(`停了 ${label}。`),
+		details: { action: "stop", id, title, stopped: true } satisfies WorkerDetails,
+	};
 }
 
 /**
@@ -210,7 +219,7 @@ async function list(api: ToolExecutionApi, context: Context, timeZone: string): 
 		output: text(
 			lines.length === 0 ? "现在没有 worker。" : [`一共 ${lines.length} 个 worker：`, ...lines].join("\n"),
 		),
-		details: { action: "list", count: lines.length },
+		details: { action: "list", count: lines.length } satisfies WorkerDetails,
 	};
 }
 

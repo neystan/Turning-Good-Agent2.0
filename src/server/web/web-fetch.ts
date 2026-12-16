@@ -2,11 +2,11 @@
 // 先按网址规则检查（address.ts），再自己下载（download.ts），按内容类型处理（HTML 交给线程池，在单独的线程里经
 // extract.ts 提取正文）；下载失败、提取不到正文或是 PDF 时改用 Jina Reader；正文过长时只返回开头，全文存到工作文件夹的 web/ 里。
 import { inspect } from "node:util";
-import type { JsonValue } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
 import { defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { Piscina } from "piscina";
+import type { WebFetchDetails } from "../../protocol/details.ts";
 import { clip } from "../../shared/text.ts";
 import { type AddressRule, checkUrl, isBlockedAddress } from "./address.ts";
 import {
@@ -239,7 +239,7 @@ async function finish(page: Page, api: ToolExecutionApi, context: Context): Prom
 	const spaced = page.title?.replace(/\s+/g, " ").trim();
 	const title = spaced ? clip(spaced, TITLE_MAX_CHARS) : undefined;
 	const head = truncate(body);
-	const details: { [key: string]: JsonValue } = { url: page.url, via: page.via, truncated: head !== undefined };
+	const details: WebFetchDetails = { url: page.url, via: page.via, truncated: head !== undefined };
 	if (title !== undefined) details.title = title;
 	const lines = [
 		...(title === undefined ? [] : [`标题：${title}`]),

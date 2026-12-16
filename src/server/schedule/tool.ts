@@ -9,6 +9,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { ScheduleDetails } from "../../protocol/details.ts";
 import { dateTimeText, minuteText } from "../../shared/time-parts.ts";
 import { scheduleLabel } from "../header-line.ts";
 import { type AbortTask, latestUserEntry, PAGE_SIZE, scanAll } from "../storage.ts";
@@ -169,14 +170,16 @@ async function create(args: CreateArgs, api: ToolExecutionApi, context: Context,
 	}
 	return {
 		output: text(lines.join("\n")),
-		details: { action: "create" as const, id, recurring, cron: pattern, next: first, content },
+		details: { action: "create", id, recurring, cron: pattern, next: first, content } satisfies ScheduleDetails,
 	};
 }
 
 /** 列出（list）所有对话里还在等的定时任务，按这一次的时间排，最早的在前（6.3）。 */
 async function list(api: ToolExecutionApi, context: Context, timeZone: string) {
 	const live = await api.commit((tx) => liveSchedules(tx), context);
-	if (live.length === 0) return { output: text("现在没有定时任务。"), details: { action: "list" as const, count: 0 } };
+	if (live.length === 0) {
+		return { output: text("现在没有定时任务。"), details: { action: "list", count: 0 } satisfies ScheduleDetails };
+	}
 	live.sort((a, b) => a.due - b.due || a.id - b.id);
 	const lines = live.map((item) => {
 		const when = item.delivering ? "到点了，正在送出" : `下次 ${dateTimeText(item.due, timeZone)}`;
@@ -185,7 +188,7 @@ async function list(api: ToolExecutionApi, context: Context, timeZone: string) {
 	});
 	return {
 		output: text([`共 ${live.length} 个定时任务：`, ...lines].join("\n")),
-		details: { action: "list" as const, count: live.length },
+		details: { action: "list", count: live.length } satisfies ScheduleDetails,
 	};
 }
 
@@ -211,12 +214,12 @@ async function cancel(id: string | undefined, api: ToolExecutionApi, context: Co
 	return {
 		output: text(`取消了 ${label}${scheduleMeta(item, api.conversationId)}：${summary(item.content)}`),
 		details: {
-			action: "cancel" as const,
+			action: "cancel",
 			id: label,
 			recurring: item.recurring,
 			cron: item.cron,
 			content: item.content,
-		},
+		} satisfies ScheduleDetails,
 	};
 }
 

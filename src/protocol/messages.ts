@@ -163,7 +163,7 @@ export type McpStatus = {
 /** /tasks 里的一组：为这个对话干活的任务，先定时任务（按下次的时间）、再后台命令（按编号）、再子 agent（按开始的时间）。 */
 export type TaskGroup = {
 	conversationId: number;
-	/** 和 list 里的一样：第一条用户消息的开头，最多 50 个字；还没有用户消息时为空字符串。 */
+	/** 和 list 里的一样，见 ConversationSummary 的 title。 */
 	title: string;
 	tasks: TaskItem[];
 };
@@ -197,7 +197,10 @@ export type ModelRef = Static<typeof ModelRefSchema>;
 /** 对话列表里的一项。 */
 export type ConversationSummary = {
 	conversationId: number;
-	/** 第一条用户消息的开头，最多 50 个字；还没有用户消息时为空字符串。 */
+	/**
+	 * #1 是"Router"；Router 起过标题的 worker 用那个标题；其余的（开发者 /new 建的）是第一条用户消息的开头，
+	 * 最多 50 个字，还没有用户消息时为空字符串。
+	 */
 	title: string;
 	/** 最近一条消息的时间（Unix 毫秒）；还没有消息时省略。回答取的是开始请求模型的时间。 */
 	lastActivity?: number;
