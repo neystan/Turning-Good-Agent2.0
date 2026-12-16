@@ -2,7 +2,13 @@
 // pi-durable 内置的摘要；worker 压缩照旧用内置的。假模型按请求的系统提示认出是写 Router 摘要的、写内置摘要的、
 // Router 还是 worker；别的都是真的 Harness 和 tga.db。压缩用 Conversation.compact() 手动触发。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type AssistantMessage, fauxAssistantMessage, type Message, type Models } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	fauxAssistantMessage,
+	type Message,
+	type Models,
+	type SimpleStreamOptions,
+} from "@earendil-works/pi-ai";
 import type { Conversation, ConversationId, EntryId, EntryRecord, HookApi } from "@earendil-works/pi-durable";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SUMMARY_OPENING } from "../src/server/compaction-summary.ts";
@@ -35,8 +41,12 @@ const SECOND =
 /** 内置摘要的假回答。 */
 const DEFAULT = "默认摘要";
 
-/** 假模型收到的一次请求：是谁发的，和发来的全部消息。 */
-type Request = { readonly kind: "summary" | "builtin" | "router" | "worker"; readonly messages: readonly Message[] };
+/** 假模型收到的一次请求：是谁发的、发来的全部消息，以及请求里的输出上限（maxTokens）。 */
+type Request = {
+	readonly kind: "summary" | "builtin" | "router" | "worker";
+	readonly messages: readonly Message[];
+	readonly maxTokens: number | undefined;
+};
 
 /** 一次请求是谁发的：按开头的系统提示认写摘要的两种，按片段 router 认 Router，其余是 worker。 */
 function kindOf(messages: readonly Message[]): Request["kind"] {
@@ -64,13 +74,17 @@ class Script {
 
 	/** 交给 faux.setResponses() 的一串回答。 */
 	responses() {
-		return Array.from({ length: 100 }, () => (context: { messages: readonly Message[] }) => this.answer(context));
+		return Array.from(
+			{ length: 100 },
+			() => (context: { messages: readonly Message[] }, options?: SimpleStreamOptions) =>
+				this.answer(context, options),
+		);
 	}
 
 	/** 按请求是谁发的回答。 */
-	answer({ messages }: { messages: readonly Message[] }): AssistantMessage {
+	answer({ messages }: { messages: readonly Message[] }, options?: SimpleStreamOptions): AssistantMessage {
 		const kind = kindOf(messages);
-		this.requests.push({ kind, messages });
+		this.requests.push({ kind, messages, maxTokens: options?.maxTokens });
 		if (kind === "summary") {
 			const count = this.requests.filter((request) => request.kind === "summary").length;
 			return this.summaries[Math.min(count, this.summaries.length) - 1]!;
@@ -159,6 +173,8 @@ describe("Router 的压缩摘要", () => {
 		expect(script.of("builtin")).toEqual([]);
 		const [first] = script.of("summary");
 		expect(first!.messages.map((message) => message.role)).toEqual(["system", "user"]);
+		// 输出上限和内置的一样：min(floor(0.8 × 16384), 模型的 16384)。
+		expect(first!.maxTokens).toBe(13_107);
 		const record = recordOf(first!);
 		const lines = record.split("\n");
 		// 每行开头是时间；系统提示、留下没压的长消息都不在里面。记录按条目的先后：回报和工具结果、Router 第二步的先后
@@ -192,25 +208,37 @@ describe("Router 的压缩摘要", () => {
 		expect(logs.filter((line) => line.startsWith("后台报告"))).toEqual([]);
 	}, 60_000);
 
-	it("写摘要的请求出错时，这一次用内置的摘要，日志报告一行；Router 照常回答", async () => {
-		const failed = fauxAssistantMessage([], { stopReason: "error", errorMessage: "400 bad request" });
-		const script = new Script([failed]);
-		const { router, logs } = await setup(script);
-		await remember(router);
-		await say(router, LONG);
-		await compact(router);
+	it.each([
+		[
+			"请求出错",
+			fauxAssistantMessage([], { stopReason: "error", errorMessage: "400 bad request" }),
+			"error：400 bad request",
+		],
+		["回答被截断", fauxAssistantMessage("## 分工规矩\n写到一半", { stopReason: "length" }), "length"],
+	])(
+		"写摘要的%s时，这一次用内置的摘要，日志报告一行；Router 照常回答",
+		async (_case, reply, why) => {
+			const script = new Script([reply]);
+			const { router, logs } = await setup(script);
+			await remember(router);
+			await say(router, LONG);
+			await compact(router);
 
-		expect(script.of("summary")).toHaveLength(1);
-		expect(script.of("builtin")).toHaveLength(1);
-		expect(await summaries(router)).toEqual([wrapped(DEFAULT)]);
-		const reports = logs.filter((line) => line.startsWith("后台报告"));
-		expect(reports).toHaveLength(1);
-		expect(reports[0]).toMatch(/^后台报告 extension_error（任务 \d+：pi\.compaction，对话 1；扩展 tga-router）：/u);
-		expect(reports[0]).toContain("Router 的摘要没写成（error：400 bad request）");
-		expect(logs.some((line) => line.startsWith("Router 压缩了较早的记录"))).toBe(false);
-		await say(router, "你好");
-		expect(script.of("router").at(-1)).toBeDefined();
-	}, 60_000);
+			expect(script.of("summary")).toHaveLength(1);
+			expect(script.of("builtin")).toHaveLength(1);
+			expect(await summaries(router)).toEqual([wrapped(DEFAULT)]);
+			const reports = logs.filter((line) => line.startsWith("后台报告"));
+			expect(reports).toHaveLength(1);
+			expect(reports[0]).toMatch(
+				/^后台报告 extension_error（任务 \d+：pi\.compaction，对话 1；扩展 tga-router）：/u,
+			);
+			expect(reports[0]).toContain(`Router 的摘要没写成（${why}）`);
+			expect(logs.some((line) => line.startsWith("Router 压缩了较早的记录"))).toBe(false);
+			await say(router, "你好");
+			expect(script.of("router").at(-1)).toBeDefined();
+		},
+		60_000,
+	);
 
 	it("worker 压缩时不经过这个钩子，照旧用内置的摘要", async () => {
 		const script = new Script([fauxAssistantMessage(FIRST)]);
