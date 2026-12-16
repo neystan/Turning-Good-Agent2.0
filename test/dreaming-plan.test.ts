@@ -114,6 +114,28 @@ describe("相似分批和旧笔记检索", () => {
 			from(4, "golf", [5140]),
 		]);
 		expect(ids(same)).toEqual([["c1", "c3", "c2"], ["c4"]]);
+		// 补空位时整组一起放（C-2 整体审查第 1 条）：c2、c4 来自同一句，都不是第一条；c2 和第一条像，被选中时 c4 跟着进来，
+		// 不再被和第一条同样像的 c3 挤到下一批。
+		const pair = await batches(memory, [
+			from(1, "alpha", [100]),
+			from(2, "delta", [200]),
+			from(3, "echo"),
+			from(4, "bravo", [200]),
+		]);
+		expect(ids(pair)).toEqual([["c1", "c2", "c4"], ["c3"]]);
+		// 放不下整组就都留到下一批：c2、c3、c4 连成一组（c3 同时引用了 200 和 300 两句，c4 只有 300），
+		// 第一批只剩两个空位，先放不像的 c5，三条一起进第二批。
+		const chain = await batches(memory, [
+			from(1, "alpha", [100]),
+			from(2, "delta", [200]),
+			from(3, "echo", [200, 300]),
+			from(4, "golf", [300]),
+			from(5, "bravo"),
+		]);
+		expect(ids(chain)).toEqual([
+			["c1", "c5"],
+			["c2", "c3", "c4"],
+		]);
 	});
 
 	it("综合分含 0.6，最多五条，两个范围合计。跨候选按编号去重，同文不同号仍保留", async () => {
