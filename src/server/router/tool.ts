@@ -11,10 +11,10 @@ import {
 	type ToolExecutionResult,
 	type Tx,
 } from "@earendil-works/pi-durable";
-import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { ReadCommit } from "../memory/history.ts";
 import { readStatuses, statusLine } from "./cards.ts";
-import { carriedMessages, dispatchContent, dispatchTask, NOTE_LIMIT, type Notes, PREVIOUS_LIMIT } from "./dispatch.ts";
+import { carriedMessages, dispatchContent, dispatchTask, NOTE_LIMIT, type Notes } from "./dispatch.ts";
 import { WORKER_TOOL_DESCRIPTION } from "./prompt.ts";
 import {
 	DAILY_TITLE,
@@ -30,22 +30,21 @@ import {
 
 /** 每个动作缺参数时的说明。 */
 const USAGE = {
-	new: `新建（new）要给 title：这一块事是什么，1 到 ${TITLE_LIMIT} 个字；scope、background、previous 选填`,
-	send: "发（send）要给 id：worker 的编号，比如 12；title、scope、background、previous 选填",
+	new: `新建（new）要给 title：这一块事是什么，1 到 ${TITLE_LIMIT} 个字；scope、background 选填`,
+	send: "发（send）要给 id：worker 的编号，比如 12；title、scope、background 选填",
 	stop: "停（stop）要给 id：worker 的编号，比如 12",
 } as const;
 
 /** 派活任务属于 Router、标成后台：Router 的 Esc、空闲等待碰不到它们。 */
 const BACKGROUND = { ownership: { kind: "conversation" }, background: true } as const;
 
-/** 工具收到的参数。 */
+/** 工具收到的参数。参数表是开放的，多给的（比如删掉了的 previous）不认、也不出错。 */
 type WorkerArgs = {
 	readonly action: "new" | "send" | "stop" | "list";
 	readonly id?: string;
 	readonly title?: string;
 	readonly scope?: string;
 	readonly background?: string;
-	readonly previous?: number;
 };
 
 /** 一段给模型的文字。 */
@@ -107,15 +106,6 @@ function notesOf(args: WorkerArgs): Notes {
 	return { ...(scope === undefined ? {} : { scope }), ...(background === undefined ? {} : { background }) };
 }
 
-/** previous：0 到 5 的整数，没给时是 0。 */
-function previousOf(raw: number | undefined): number {
-	if (raw === undefined) return 0;
-	if (!Number.isInteger(raw) || raw < 0 || raw > PREVIOUS_LIMIT) {
-		throw new Error(`previous 要是 0 到 ${PREVIOUS_LIMIT} 的整数：连同用户前面几句话一起带，默认 0`);
-	}
-	return raw;
-}
-
 /** worker 的编号：12 和 #12 都认。没给时出错（usage 是这个动作的说明）；是 1 时出错。 */
 function idOf(raw: string | undefined, usage: string): ConversationId {
 	if (raw === undefined) throw new Error(usage);
@@ -148,10 +138,9 @@ async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context)
 	const title = titleOf(args.title, true) as string;
 	await checkDailyTitle(api, context, title, undefined);
 	const notes = notesOf(args);
-	const previous = previousOf(args.previous);
 	const { model } = await api.agent(context);
 	const id = await api.commit(async (tx) => {
-		const carried = await carriedMessages(tx, previous);
+		const carried = await carriedMessages(tx);
 		if (context.abortSignal?.aborted) throw new Error("已中止");
 		const created = await tx.createConversation({ ownership: { kind: "ownerless" } });
 		if (model !== undefined) await configure(tx, created.id, { model });
@@ -169,11 +158,10 @@ async function send(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 	const title = titleOf(args.title, false);
 	await checkDailyTitle(api, context, title, id);
 	const notes = notesOf(args);
-	const previous = previousOf(args.previous);
 	const stored = await storedTitle(api, id, context);
 	const before = await api.commit(async (tx) => {
 		const current = await checkedTitle(tx, id, stored);
-		const content = dispatchContent(await carriedMessages(tx, previous), notes, { id, title: title ?? current });
+		const content = dispatchContent(await carriedMessages(tx), notes, { id, title: title ?? current });
 		if (context.abortSignal?.aborted) throw new Error("已中止");
 		if (title !== undefined && title !== current) (await tx.doc(WorkerDoc, id)).title = title;
 		await tx.createTask(dispatchTask, { target: id, content }, BACKGROUND);
@@ -250,11 +238,6 @@ export function createWorkerTool(timeZone: string) {
 				background: opt(
 					str({
 						description: `Optional note for new and send: the earlier thing the message depends on, or the related worker; at most ${NOTE_LIMIT} characters`,
-					}),
-				),
-				previous: opt(
-					num({
-						description: `For new and send: also hand over the user's N earlier messages to you, 0 to ${PREVIOUS_LIMIT} (default 0)`,
 					}),
 				),
 			},

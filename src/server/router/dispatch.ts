@@ -6,7 +6,6 @@ import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
 	type ConversationId,
 	defineTask,
-	type EntryId,
 	type EntryRecord,
 	LiveDoc,
 	type RunningTask,
@@ -30,8 +29,6 @@ import { ROUTER_ID, taskTitle, workerLabel } from "./worker.ts";
 
 /** 派活任务的种类。 */
 export const DISPATCH_KIND = "tga.dispatch";
-/** previous 最多带几句。 */
-export const PREVIOUS_LIMIT = 5;
 /** 备注每栏最多几个字（按码点数）。 */
 export const NOTE_LIMIT = 50;
 /** 读 Router 的条目时每页几条。 */
@@ -90,15 +87,15 @@ function userContent(entry: EntryRecord): UserInput | undefined {
 }
 
 /**
- * 读出要带给 worker 的话（6.4），在 Router 的一次提交里调用，只读：
- * - 这一轮的输入：Router 这一轮（pi.live.run）第一条放进去的条目往后的 pi.user，就是开发者的这一句
- *   （发给 #1 的话一律排队，每轮正好一句，6.1）。拿不到这一轮的第一条时（正常不会发生），取最近的一条 pi.user；
- * - previous 是 N 时，再往前取 N 条 pi.user，排在前面。
- * Router 对话里的 pi.user 都是开发者说的：worker 的回报是另外几种条目（6.5）。一句都没有时出错。
+ * 读出要带给 worker 的话（6.4），在 Router 的一次提交里调用，只读：这一轮的输入，就是 Router 这一轮（pi.live.run）
+ * 第一条放进去的条目往后的 pi.user，也就是开发者的这一句（发给 #1 的话一律排队，每轮正好一句，6.1）。拿不到这一轮的
+ * 第一条时（正常不会发生），取最近的一条 pi.user。前面的话不带：问清以后、改派时由 Router 写进"背景"，worker 自己用
+ * recall 看（9.7 删掉了 previous）。Router 对话里的 pi.user 都是开发者说的：worker 的回报是另外几种条目（6.5）。
+ * 一句都没有时出错。
  */
-export async function carriedMessages(tx: Tx, previous: number): Promise<Carried[]> {
+export async function carriedMessages(tx: Tx): Promise<Carried[]> {
 	const run = (await tx.doc(LiveDoc, ROUTER_ID)).run;
-	let current: Carried[] = [];
+	const current: Carried[] = [];
 	if (run?.first !== undefined) {
 		let cursor: Parameters<Tx["scanEntries"]>[2];
 		do {
@@ -114,32 +111,26 @@ export async function carriedMessages(tx: Tx, previous: number): Promise<Carried
 			cursor = page.next;
 		} while (cursor !== undefined);
 	}
-	if (current.length === 0) current = await userMessagesBefore(tx, undefined, 1);
-	const first = current[0];
-	if (first === undefined) throw new Error("Router 的对话里找不到用户说的话，没有可以转给 worker 的");
-	return [...(await userMessagesBefore(tx, first.entryId, previous)), ...current];
+	if (current.length === 0) {
+		const latest = await latestUserMessage(tx);
+		if (latest !== undefined) current.push(latest);
+	}
+	if (current.length === 0) throw new Error("Router 的对话里找不到用户说的话，没有可以转给 worker 的");
+	return current;
 }
 
-/** Router 对话里 before 之前（不给时从最新的往前）最近的 count 条 pi.user，按先后排。 */
-async function userMessagesBefore(tx: Tx, before: number | undefined, count: number): Promise<Carried[]> {
-	const found: Carried[] = [];
-	if (count === 0) return found;
+/** Router 对话里最近的一条 pi.user；一条都没有时为 undefined。 */
+async function latestUserMessage(tx: Tx): Promise<Carried | undefined> {
 	let cursor: Parameters<Tx["scanEntries"]>[2];
 	do {
-		const query =
-			before === undefined
-				? { conversationId: ROUTER_ID, order: "descending" as const }
-				: { conversationId: ROUTER_ID, maxEntryId: (before - 1) as EntryId, order: "descending" as const };
-		const page = await tx.scanEntries(query, PAGE_SIZE, cursor);
+		const page = await tx.scanEntries({ conversationId: ROUTER_ID, order: "descending" }, PAGE_SIZE, cursor);
 		for (const entry of page.items) {
 			const content = userContent(entry);
-			if (content === undefined) continue;
-			found.push({ entryId: entry.id, content });
-			if (found.length === count) return found.reverse();
+			if (content !== undefined) return { entryId: entry.id, content };
 		}
 		cursor = page.next;
 	} while (cursor !== undefined);
-	return found.reverse();
+	return undefined;
 }
 
 /** 派活任务的输入，建好以后不变：送去的 worker、拼好的消息。 */

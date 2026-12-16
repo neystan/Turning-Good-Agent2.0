@@ -397,10 +397,11 @@ describe("工具 worker", () => {
 		).toEqual(["", `Router：已新建 #${id}《车险》。`]);
 	});
 
-	it("send：带上前面几句（previous），备注写在原话后面、提示前面；编号写成 #12 也认；给了标题就改名", async () => {
+	it("send：只带开发者这一句，前面的话不带（照旧写了 previous 也不认）；备注写在原话后面、提示前面；编号写成 #12 也认；给了标题就改名", async () => {
 		const { server, router, daily } = await setup();
 		await say(router, "第一句");
 		await say(router, "第二句");
+		// previous 是 9.7 删掉的参数：参数表是开放的，模型照旧写了也不出错、不多带。
 		const third = `路由:{"action":"send","id":"#${daily.id}","previous":2,"title":"杂事","scope":"只管机票","background":"接 #13：周三去成都"}\n第三句`;
 		await say(router, third);
 		await settled(server);
@@ -416,8 +417,6 @@ describe("工具 worker", () => {
 		const entryIds = await userEntryIds(router);
 		expect(await received(daily)).toEqual([
 			[
-				"第一句",
-				"第二句",
 				third,
 				// 改了名，提示里写新的标题。
 				[NOTES_HEAD, "范围：只管机票", "背景：接 #13：周三去成都", hint(entryIds[2]!, `#${daily.id}《杂事》`)].join(
@@ -485,8 +484,6 @@ describe("工具 worker", () => {
 			{ action: "send", id: child },
 			{ action: "send", id: daily.id, scope: "字".repeat(51) },
 			{ action: "send", id: daily.id, background: "字".repeat(51) },
-			{ action: "send", id: daily.id, previous: 6 },
-			{ action: "send", id: daily.id, previous: 1.5 },
 			{ action: "stop" },
 		];
 		await say(router, `路由:${JSON.stringify(wrong)}`);
@@ -494,18 +491,16 @@ describe("工具 worker", () => {
 		const found = await workerResults(router);
 		expect(found.map((result) => result.isError)).toEqual(wrong.map(() => true));
 		const expected = [
-			"新建（new）要给 title：这一块事是什么，1 到 20 个字；scope、background、previous 选填",
+			"新建（new）要给 title：这一块事是什么，1 到 20 个字；scope、background 选填",
 			"title 不能是空的：写这一块事是什么，1 到 20 个字",
 			"title 最多 20 个字，现在 21 个字，写短一点",
-			"发（send）要给 id：worker 的编号，比如 12；title、scope、background、previous 选填",
+			"发（send）要给 id：worker 的编号，比如 12；title、scope、background 选填",
 			"#1 是你自己",
 			"没有 worker #99999；现有的见最后的卡片，或者用 list 查",
 			"编号 十二 认不出：写 worker 的编号，比如 12 或 #12",
 			`没有 worker #${child}；现有的见最后的卡片，或者用 list 查`,
 			"scope 最多 50 个字，现在 51 个字，写短一点",
 			"background 最多 50 个字，现在 51 个字，写短一点",
-			"previous 要是 0 到 5 的整数：连同用户前面几句话一起带，默认 0",
-			"previous 要是 0 到 5 的整数：连同用户前面几句话一起带，默认 0",
 			"停（stop）要给 id：worker 的编号，比如 12",
 		];
 		for (const [index, text] of expected.entries()) expect(found[index]?.text).toContain(text);

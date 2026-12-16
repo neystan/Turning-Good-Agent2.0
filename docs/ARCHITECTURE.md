@@ -297,7 +297,7 @@ C-1 的 Router 层（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list`
   - `taskTitle()`：派活任务、回报任务在任务里读标题：先 `snapshot()`，没有时开一次只读的 `runtime.commit()`（回调不返回值）取第一条用户消息。
 - `prompt.ts`：`ROUTER_PROMPT`（片段 `router` 的全文）、`WORKER_TOOL_DESCRIPTION`（工具说明，英文）。`readRouterMd()` 用 `text-file.ts` 的 `readRawText()`、`normalizeText()`，读法和 `readTgaMd()` 一样，不存在时是空字符串；`routerMdSection()` 拼片段 `router_md`，只有空白时为 `undefined`。
 - `dispatch.ts`：派活。
-  - `carriedMessages()` 在 Router 的一次提交里读要带的话：`LiveDoc` 的 `run.first` 往后的 `pi.user`（拿不到时取最近的一条），再往前 `previous` 条（`userMessagesBefore()`）。只读，要排在这次提交的第一次写之前。
+  - `carriedMessages()` 在 Router 的一次提交里读要带的话：`LiveDoc` 的 `run.first` 往后的 `pi.user`（拿不到时用 `latestUserMessage()` 取最近的一条），前面的话不带。只读，要排在这次提交的第一次写之前。
   - `dispatchContent()` 拼放进 worker 的消息：全是文字时拼成一段，有图片时拼成内容列表；备注和提示行用 `header-line.ts` 里的固定文字拼，提示行写上收到的 worker（`Recipient`，用 `workerLabel()`），所以 `create()` 在建好对话以后才拼（纯函数，不读表），认的一边（`withoutDispatchTail()`）也在那里，改写法时两边一起变。
   - 派活任务 `dispatchTask`（`tga.dispatch`，版本 1），输入 `{ target, content }`，只有一个阶段 `deliver`：`runtime.conversation(target)` 的 `submit()`（不在提交里，`whenBusy: "steer"`，`requestId` 是 `dispatch:<任务编号>`，重跑时 pi-durable 认出同一条、返回原来的回执），`wait()` 等回执被结算。回执没答成、原因又不是 `aborted` 时，在结束任务的同一次 `runtime.commit()` 里往 #1 写一条 `report.ts` 的 `failedEntry()`（`requestId` 是 `worker-failed:dispatch:<任务编号>`），标题在提交外用 `taskTitle()` 读。对话不在时 `runtime.report()` 记一行；`abort` 以 aborted 结束。照送信任务（`relay.ts`）的写法，但没有截止时间、不送回回答。
 - `cards.ts`：卡片。

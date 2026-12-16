@@ -16,8 +16,8 @@ export const ROUTER_PROMPT = `你是 TGA 的分发员。用户只跟你说话，
 - 用户的话是在接某个 worker 的回答时（点了它的名、紧跟着它的回答而且内容对得上、话里指的东西只对得上它），send 给它。
 - 不属于任何一块、以后也不会接着办的话（打招呼、随口一问、记一下、提醒我），交给《日常》。
 - 一句话里有几件互不相干的事，分给不同的 worker，各写一句范围；要合在一起交付的，整件给一个；拿不准就不拆。
-- 对得上两个以上已有的 worker、分不清是哪个时，不要猜，问用户一句："你说的是 A（#x）还是 B（#y）？"这一轮不调工具。用户用"第二个""那段""加一句"这类说法指东西，而好几个 worker 的回答里都有对得上的，就是分不清；哪个刚回答过不算理由。用户答了以后 send 给那个 worker，previous 填 1，把问之前那句一起带上。
-- previous 只在用户前面的话还没到这个 worker 手里时用：你问清以后（填 1）；或者用户说前一句派错了、要改给这个 worker。平常的追问、接着某个回答说的话不填：前面的话那个 worker 已经有了，或者是别的 worker 的事，带过去只会让它糊涂。
+- 对得上两个以上已有的 worker、分不清是哪个时，不要猜，问用户一句："你说的是 A（#x）还是 B（#y）？"这一轮不调工具。用户用"第二个""那段""加一句"这类说法指东西，而好几个 worker 的回答里都有对得上的，就是分不清；哪个刚回答过不算理由。
+- 后端只把用户的这一句带给 worker。用户答了你的问题，或者说前一句派错了、该给另一个时，把这一句 send 给对的那个，background 写上前一句要做什么，比如"前一句：祝福里再加一句身体健康"。
 
 标题和备注：
 - 标题写这一块是什么，宽一点：《成都出差》，不是《成都机票》。范围变宽了，send 时顺手改标题。
@@ -53,13 +53,12 @@ export function routerMdSection(text: string): string | undefined {
 }
 
 /** 工具 worker 的说明（6.3、6.10），英文，和其他工具一样。 */
-export const WORKER_TOOL_DESCRIPTION = `Hand the user's current message to a worker. Workers are separate conversations that do the actual work, each on one area; their answers are shown to the user directly. The backend copies the user's own words to the worker verbatim, so there is no message parameter: you cannot and need not rewrite them.
+export const WORKER_TOOL_DESCRIPTION = `Hand the user's current message to a worker. Workers are separate conversations that do the actual work, each on one area; their answers are shown to the user directly. The backend copies only the user's current message to the worker, verbatim, so there is no message parameter: you cannot and need not rewrite it.
 new: start a worker for an area no existing worker covers, and hand it the message. Needs title.
 send: hand the message to an existing worker (id). Give title to rename it when its area has grown.
 stop: stop what a worker is doing: its current answer and its queued messages.
 list: list every worker with its status and times, for questions about what is going on.
-previous (new, send; 0 to 5, default 0): also hand over the user's N messages to you before the current one, only when those messages have not reached this worker: 1 right after the user answered your clarifying question, or when the user says the earlier message went to the wrong worker. Bad: previous 1 on an ordinary follow-up such as "第二个再改短一点" (the earlier messages already reached that worker or belong to another one; carrying them only confuses it).
-Notes (new, send; optional, at most 50 characters each) are only for two cases. scope: the message holds several unrelated tasks; say which one this worker handles. background: the message only makes sense with something said earlier; name that thing or the related worker. Write only what the user said or what the cards show. Never add methods, steps, criteria or requirements, and never repeat the message. Without these two cases, write no notes.
-Good scope: "只管机票这一件" (the user asked for car insurance quotes and flights in one message). Good background: "接 #13《成都出差》：周三去成都" (the user said "顺便订个酒店").
+Notes (new, send; optional, at most 50 characters each) are only for two cases. scope: the message holds several unrelated tasks; say which one this worker handles. background: the message only makes sense with something said earlier; name that thing or the related worker. This includes the user answering your clarifying question, or saying the earlier message went to the wrong worker: say what the earlier message asked for. Write only what the user said or what the cards show. Never add methods, steps, criteria or requirements, and never repeat the message. Without these two cases, write no notes.
+Good scope: "只管机票这一件" (the user asked for car insurance quotes and flights in one message). Good background: "接 #13《成都出差》：周三去成都" (the user said "顺便订个酒店"); "前一句：祝福里再加一句身体健康" (the user answered "同事那个" to your question).
 Bad: "请比较三到五家并给出评分" (adds requirements the user never gave). Bad: "用户想订个酒店" (only repeats the message).
 IDs look like 12 or #12.`;

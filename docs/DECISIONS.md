@@ -989,3 +989,9 @@ Router 是什么：
 开发者在 Router 正忙时又发的话，不并进 Router 正在做的那一轮，一律排队（pi-durable 的 `followUp`），等那一轮做完再单独做一轮；客户端要求插话也按排队。worker 和其他对话不变，照旧插话。
 
 理由：C-1 第 1 步实测，插话会把后来的话并进同一轮；派活带"这一轮里开发者说的话"，前一句就会被再带一遍，可能发给不该收的 worker。排队以后每轮正好一句，派活带的就是这一句，也和"开发者每说一句，Router 都回一句"对得上。Router 一轮只有几秒，排队比插话多等的时间很少。另一种做法是保持插话、派活只带上次派活以后新来的话，要多一段找条目的逻辑，没有选。
+
+## 2026-12-16 派活不再带前几句（C-1 实测后）
+
+工具 `worker` 删掉参数 `previous`，派活只带开发者的这一句。开发者答了 Router 的问题、或者说前一句派错了时，Router 把这一句发给对的 worker，用"背景"写上前一句要做什么，worker 自己用 `recall` 看前文。这一条改掉 2026-12-15"Router 层（阶段 C）"里的"`previous` 让它把开发者前面几句也原样带上"。
+
+理由：两轮实测里 Router 常把 `previous` 当成"接着上一条"用，把别的 worker 的话带过去。第一轮 31 句里带了 8 次、7 次带错，两次 worker 因此答成了别的事；清掉数据在干净的 Router 上重放，带了 2 次、1 次带错，带错的那句正是说明里写明不该带的例子。该带没带的那次，worker 自己翻到了前一句，结果是对的。不带最多让 worker 多翻一下前文，带错却会把别的事塞给它。成熟产品也没有"往前带几句"这种参数：[OpenAI Agents SDK](https://openai.github.io/openai-agents-python/handoffs/) 交接时默认把整段对话交过去，[Claude Code 的子 agent](https://code.claude.com/docs/en/sub-agents) 拿到的是主 agent 写的说明。细节见 C-1 阶段文档 9.7。
