@@ -469,6 +469,19 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
 - `shared/` 只用 Node 自带的模块，不依赖 `protocol/`、`server/` 和 `cli/`。
 - `server/` 和 `cli/` 互不依赖，通过 `protocol/` 共享消息定义和工具结果、回报条目的形状（`details.ts`），通过 `shared/` 共用写文件、处理文字和时间、排队的函数。
 - `cli/connection.ts` 不依赖 pi-tui；`cli/ui/` 只通过 `Connection` 拿数据、发请求。出现第二个客户端时，再考虑把 connection 挪到共用的位置。
+- 入口 `main.ts` 引 `server/` 和 `cli/`，别的都不引它。
+
+`server/` 内部的方向：把 `server/` 下的每个子目录、每个直接放在 `server/` 下的文件各算一个模块，从下到上排成五组，一个模块只能引排在它前面的（同一组里也按先后）。只引类型的也算。
+
+1. 基础，不知道有哪些功能：`startup-error`、`config-json`、`text-file`、`compaction-summary`、`header-line`、`storage`、`data-dir`、`models`、`model-config`。
+2. 功能，各管一件事：`conversations`、`execution-env`、`relay`、`tga-md`、`skills`、`mcp`、`web`、`schedule`、`background`、`subagent`、`memory`、`dreaming`、`tasks`。
+3. worker 的扩展 `extension`：把功能装到一起。
+4. `router`：建在 worker 之上，可以用 worker 的扩展和各功能，反过来不行。
+5. 组装：`harness`、`handlers`、`gateway`、`serve`、`serve-command`。
+
+下面的模块要用上面的东西时，由上面的传进来，不反过来引：`recall` 要显示的对话标题归 Router 管，由 `serve.ts` 把 `shownTitle()` 经 `tgaExtension()` 传给它；取消任务的函数由 `harness.ts` 传给 `schedule`。几个模块都要用的类型和小函数放到基础那一组（`storage.ts`、`header-line.ts`）或 `shared/`，不放在其中一个功能模块里。文件之间不许有循环引用。
+
+这些方向由 `test/dependencies.test.ts` 检查：两张表（四块之间谁能引谁、`server/` 里模块的先后）写在测试开头，和这里保持一致。加新模块时把它放进表里它要引的那些模块后面，不在表里的模块测试会报出来。
 
 要一直保持的约束：
 
@@ -618,6 +631,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
   - 改名时的重试：`atomic-write.test.ts` 也换掉 `rename`，测先失败几次再成功、一直失败、别的错误代号。重试只在 Windows 上做，测试里临时改 `process.platform`，在哪个平台上跑都测得到两种情况。另有一条只在 Windows 上跑：真的打开着目标文件，改名先失败，关掉以后重试成功。
   - 符号链接：`atomic-write.test.ts` 建一个指向别的目录、别的文件名的链接，测三种情况：写入以后链接还在，指向的文件已更新，两边都不留临时文件；链接指向的文件不存在时，照旧写给定的路径；清理残留时到指向的文件旁边去找。本机 Windows 没有权限建符号链接，这三条只在非 Windows 上跑。
   - 共用的小助手不经过后端直接测：`text.test.ts`（合并空白、数字数、截断）、`serial-queue.test.ts`（先后顺序、失败不挡后面的、`idle()`）、`storage.test.ts`（`scanAll()` 用假的"读一页"测：读到底、中途停下不再读后面的页、空页、出错原样抛出）、`header-line.test.ts`（三种编号和九种 `requestId` 的写法，期望值写成字面的字符串，防止改了写法以后重启时把同一条再送一遍）。
+  - 依赖方向：`dependencies.test.ts` 用正则扫 `src/` 下每个文件的引入（静态的、只引类型的、动态的 `import()`），按第 3 节的方向查四件事：扫得到已知的几处引用、四块之间的方向、`server/` 里模块的先后和每个模块都在表里、文件之间没有循环引用。没有用 Biome 的 `noRestrictedImports`：它能按目录禁止某几个路径，但"只能引排在前面的"要给二十多个模块各写一份禁止清单。
   - 密钥：添加成功和各种失败时，收集后端日志和回应，检查都不含密钥。
   - models.json 不是 UTF-8：模型名写成 GBK 编码的字节，其余是 ASCII（宽松解码时这份文件照样能读）。启动时拒绝、重新读取时报告问题并沿用旧配置、添加厂商时不写入且文件逐字节不变，三处都测。
   - 工具调用：假模型用 pi-ai 的 `fauxToolCall` 预设调用（回答的 `stopReason` 是 `toolUse`），工具真的经 pi-env 的守护进程、在临时数据目录的工作文件夹里执行。
