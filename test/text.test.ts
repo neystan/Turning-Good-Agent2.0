@@ -1,0 +1,22 @@
+// 处理文字的小函数（src/shared/text.ts）：合并空白、按码点数字数。
+import { describe, expect, it } from "vitest";
+import { charCount, collapseSpaces } from "../src/shared/text.ts";
+
+describe("collapseSpaces", () => {
+	it("换行、回车、制表符和连续的空格都合成一个空格，首尾的空白去掉", () => {
+		expect(collapseSpaces("  只管机票\n  这一件\t\r\n周三  去 ")).toBe("只管机票 这一件 周三 去");
+	});
+
+	it("全角空格和 Unicode 的行分隔符也算空白；只有空白时得到空字符串", () => {
+		expect(collapseSpaces("成都　出差 周三")).toBe("成都 出差 周三");
+		expect(collapseSpaces(" \n\t ")).toBe("");
+	});
+});
+
+describe("charCount", () => {
+	it("按码点数：一个汉字、一个字母、一个表情都算一个", () => {
+		expect(charCount("")).toBe(0);
+		expect(charCount("车险abc")).toBe(5);
+		expect(charCount("好😀")).toBe(2);
+	});
+});

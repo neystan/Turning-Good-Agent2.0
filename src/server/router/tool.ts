@@ -12,6 +12,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { charCount, collapseSpaces } from "../../shared/text.ts";
 import type { ReadCommit } from "../memory/history.ts";
 import { readStatuses, statusLine } from "./cards.ts";
 import { carriedMessages, dispatchContent, dispatchTask, NOTE_LIMIT, type Notes } from "./dispatch.ts";
@@ -52,18 +53,16 @@ function text(value: string) {
 	return [{ type: "text" as const, text: value }];
 }
 
-/** 字数，按码点数：一个汉字、一个字母都算一个。 */
-function charCount(value: string): number {
-	return [...value].length;
-}
-
-/** 标题：去掉首尾空白，1 到 20 个字。没给时 required 就出错，否则为 undefined。 */
+/**
+ * 标题：连续的空白（包括换行）合成一个空格、去掉首尾空白，1 到 20 个字。没给时 required 就出错，否则为 undefined。
+ * 标题和备注都要放进派活消息末尾按行认的那几行（header-line.ts 的 withoutDispatchTail()），里面不能留换行。
+ */
 function titleOf(raw: string | undefined, required: boolean): string | undefined {
 	if (raw === undefined) {
 		if (required) throw new Error(USAGE.new);
 		return undefined;
 	}
-	const title = raw.trim();
+	const title = collapseSpaces(raw);
 	if (title === "") throw new Error(`title 不能是空的：写这一块事是什么，1 到 ${TITLE_LIMIT} 个字`);
 	const count = charCount(title);
 	if (count > TITLE_LIMIT) throw new Error(`title 最多 ${TITLE_LIMIT} 个字，现在 ${count} 个字，写短一点`);
@@ -90,9 +89,9 @@ async function checkDailyTitle(
 	throw new Error(`标题"日常"留给 #${daily}《日常》，换一个标题`);
 }
 
-/** 一栏备注：去掉首尾空白，只有空白时当作没写；超过 50 个字时出错。 */
+/** 一栏备注：连续的空白（包括换行）合成一个空格、去掉首尾空白，只有空白时当作没写；超过 50 个字时出错。 */
 function noteOf(name: "scope" | "background", raw: string | undefined): string | undefined {
-	const value = raw?.trim();
+	const value = raw === undefined ? undefined : collapseSpaces(raw);
 	if (value === undefined || value === "") return undefined;
 	const count = charCount(value);
 	if (count > NOTE_LIMIT) throw new Error(`${name} 最多 ${NOTE_LIMIT} 个字，现在 ${count} 个字，写短一点`);

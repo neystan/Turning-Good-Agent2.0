@@ -446,6 +446,32 @@ describe("工具 worker", () => {
 		expect(await received(daily)).toEqual([`${said}\n\n${hint(entry!, `#${daily.id}《日常》`)}`]);
 	});
 
+	it("send：标题和备注里的换行、连续空白合成一个空格；末尾那几行照样认得出，去掉以后正好是原话", async () => {
+		const { server, router, daily } = await setup();
+		const said = `路由:{"action":"send","id":${daily.id},"title":"成都\\n出差","scope":"只管机票\\n  这一件","background":"接 #13：\\r\\n周三去成都"}\n订周三的机票`;
+		await say(router, said);
+		await settled(server);
+		const [result] = await workerResults(router);
+		expect(result?.details).toEqual({ action: "send", id: daily.id, title: "成都 出差", renamedFrom: DAILY_TITLE });
+		expect(await server.harness.snapshot(WorkerDoc, daily.id, ctx)).toEqual({ title: "成都 出差" });
+		const [entry] = await userEntryIds(router);
+		const [content] = await received(daily);
+		expect(content).toBe(
+			[
+				said,
+				[
+					NOTES_HEAD,
+					"范围：只管机票 这一件",
+					"背景：接 #13： 周三去成都",
+					hint(entry!, `#${daily.id}《成都 出差》`),
+				].join("\n"),
+			].join("\n\n"),
+		);
+		// 换行留在里面的话，备注会被当成原话收进索引和记忆整理，同一句拆给几个 worker 时也认不出是同一句。
+		expect(withoutDispatchTail(content as string)).toBe(said);
+		expect(dispatchOrigin(content as string)).toBe(entry);
+	});
+
 	it("带图片的话：图片原样带过去，提示另起一段文字", async () => {
 		const { server, router, daily } = await setup();
 		const content: UserInput = [

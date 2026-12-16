@@ -56,7 +56,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
 src/
 ├─ main.ts
 ├─ protocol/messages.ts
-├─ shared/   atomic-write.ts  time-parts.ts
+├─ shared/   atomic-write.ts  time-parts.ts  text.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  config-json.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
 │            mcp/config.ts  mcp/connect.ts  mcp/services.ts  mcp/stdio.ts  mcp/sandbox-stdio.mjs  mcp/tools.ts
 │            gateway.ts  handlers.ts  conversations.ts  tasks.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts  relay.ts
@@ -306,7 +306,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
   - `statusLine()`、`answerLines()`、`cardText()` 写文字，纯函数，测试直接测；`list` 也用 `statusLine()`。第一行由 `cardHead()` 按 worker 的个数写（C-2）。带 `daily` 的一段在标题后面加 `DAILY_MARK`。没答成的原因用 `relay.ts` 的 `unansweredText()`，回答的文字用它的 `assistantText()`。
   - `CardRecords` 是 `router/cards.jsonl`，照 `memory/recall.ts` 的 `AttachedRecords`：第一次用到时读进内存（按消息的时间），认不出的行跳过；之后只往末尾加行，加行排成一队。
   - `Cards.attach()` 是 Router 的 `beforeRequest` 钩子调用的：最后一条用户消息（`compaction-summary.ts` 认出的压缩摘要不算）有留底就照原样附上，没有就 `readStatuses()` 现拼、留底再附上。读 tga.db 用 `harness.commit()`（钩子的 `HookApi` 没有提交），读文档用 `HookApi.snapshot()`。
-- `tool.ts`：`createWorkerTool(timeZone)` 建 `worker`：参数用 pi-schema 写成一层，`prepareArguments` 把数字的 `id` 转成文字；按顺序执行，不声明可以重跑；结果和出错用中文，`details` 给 CLI 的调用行用（`cli/ui/render.ts` 的 `workerArgument()`）。
+- `tool.ts`：`createWorkerTool(timeZone)` 建 `worker`：参数用 pi-schema 写成一层，`prepareArguments` 把数字的 `id` 转成文字；标题和两栏备注先经 `collapseSpaces()`，换行不能留在里面（它们要拼进派活消息末尾按行认的那几行）；按顺序执行，不声明可以重跑；结果和出错用中文，`details` 给 CLI 的调用行用（`cli/ui/render.ts` 的 `workerArgument()`）。
   - `create()`、`send()`：先在提交外检查参数（标题是"日常"时 `checkDailyTitle()` 用 `dailyId()` 读《日常》的编号，不是给它自己的就出错）、读 Router 的模型（`api.agent()`）和标题（`storedTitle()`），再在一次 `api.commit()` 里先读（`checkedTitle()`、`carriedMessages()`）、后写（建对话、`configure()`、`WorkerDoc`、`tx.createTask(dispatchTask)`，属于 #1、标成后台）。消息由派活任务放：一次提交只能放一条消息，而且要排在第一次写表之前（阶段文档 9.1）。
   - `stop()`：在只读提交里读 `LiveDoc`、`InboxDoc` 判断忙不忙，忙时 `api.conversation(id).abort()`。`list()` 用 `readStatuses()` 和 `statusLine()`，前面加一行总数（C-2）。
 - `compaction.ts`：Router 压缩时的摘要（C-2）。`summaryRecord()` 把要压掉的条目写成一行一条的记录（纯函数，测试直接测）；`routerSummary()` 是 `beforeCompact` 钩子调用的：先按 `tga-router.summary.<保留的第一条>` 读这次压缩任务的 `HookApi.memo()`，没有时用 `HookApi.snapshot(AgentDoc)` 里 Router 的模型、`api.models.completeSimple()` 请求一次（`SUMMARY_SYSTEM`、`SUMMARY_INSTRUCTIONS`；`retryAssistantCall()` 加 pi-durable 的默认重试设置，和 `dreaming/request.ts` 一样），写进 memo、记日志再交出 `{ summary }`；写不成时抛错，pi-durable 报告 `extension_error`、用内置的摘要。钩子不能提交，所以用量只记日志。上一次的摘要用 `compaction-summary.ts` 的 `SUMMARY_OPENING` 去掉英文开头。
@@ -363,6 +363,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
   - 路径是符号链接时，`resolveTarget()` 先用 `realpath()` 找到它最终指向的文件，临时文件写在那个文件旁边，改名替换的也是它，链接保留；解析不了时（比如文件还不存在）用给定的路径。npm 的 write-file-atomic 也这样做。
   - `removeLeftoverTemps()` 删掉一个文件上次没写完留下的临时文件（进程在写入中途被强行结束时会留下），删不掉的交给日志，不抛错。它也经 `resolveTarget()`，到临时文件实际所在的目录去找。`startServer()` 拿到单实例锁以后，对 models.json 和 TGA.md 各调一次；CLI 不清理配置文件的残留（SPEC 第 2 节）。`removeLeftoverTempsIn()` 删掉一个目录里所有的残留临时文件，不进子目录，给里面文件很多的 `memory/` 用（`Memory.open()` 调用）。
 - `time-parts.ts`：只用 JavaScript 自带的 `Intl`，`server/` 和 `cli/` 都用它。`dateTimeText()` 写成 `2026-12-12 周六 09:00`（定时任务的时间、后台命令的起于几点）；`durationText()` 写用时（为零的单位不写、满 1 小时不写秒，后台命令和子 agent 的用时、时限）。`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。后端的时间标记（`extension.ts`）、定时任务（`schedule/`）、后台命令（`background/command.ts`）和 CLI 的 `schedule` 结果行（`ui/render.ts`）都用它。
+- `text.ts`：处理文字的小函数，只用 JavaScript 自带的功能，`server/` 和 `cli/` 都可以用。`collapseSpaces()` 把连续的空白（包括换行）合成一个空格、去掉首尾空白；`charCount()` 按码点数字数。要放进一行的文字（标题、备注、摘要）先经 `collapseSpaces()`。
 
 **CLI（cli/）**
 
