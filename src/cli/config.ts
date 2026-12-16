@@ -4,6 +4,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { compile, int, obj, opt, type Static, str, type ValidationError } from "@earendil-works/pi-schema";
 import { writeAtomically } from "../shared/atomic-write.ts";
+import { SerialQueue } from "../shared/serial-queue.ts";
 
 const ConfigSchema = obj({
 	server: str({ minLength: 1, pattern: "^wss?://" }),
@@ -92,14 +93,10 @@ export type ConversationSaver = {
 
 /** 为配置文件 path 建一个排队写回的写入器。 */
 export function conversationSaver(path: string): ConversationSaver {
-	let queue: Promise<void> = Promise.resolve();
+	const queue = new SerialQueue();
 	return {
-		save(conversationId) {
-			const run = queue.then(() => saveCurrentConversation(path, conversationId));
-			queue = run.catch(() => {});
-			return run;
-		},
-		idle: () => queue,
+		save: (conversationId) => queue.run(() => saveCurrentConversation(path, conversationId)),
+		idle: () => queue.idle(),
 	};
 }
 

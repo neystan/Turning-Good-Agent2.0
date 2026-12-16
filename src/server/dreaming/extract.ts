@@ -3,10 +3,11 @@ import type { Context } from "@earendil-works/chord";
 import type { Models, Usage } from "@earendil-works/pi-ai";
 import type { ConversationId, Harness, ModelRef } from "@earendil-works/pi-durable";
 import { arr, compile, int, obj, type Static, str } from "@earendil-works/pi-schema";
+import type { ScanSubmissions } from "../storage.ts";
 import { readTgaMd } from "../tga-md.ts";
 import { budget, CORRECTION, chunks, INSTRUCTIONS, split } from "./input.ts";
 import { requestJson } from "./request.ts";
-import { type Original, originals, type Range, type ScanSubmissions } from "./source.ts";
+import { type Original, originals, type Range } from "./source.ts";
 
 const Proposal = obj({
 	content: str({ minLength: 1 }),

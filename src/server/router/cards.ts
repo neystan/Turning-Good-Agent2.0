@@ -22,9 +22,9 @@ import {
 import { timeParts } from "../../shared/time-parts.ts";
 import { runningCommands } from "../background/bash.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
-import type { ReadCommit } from "../memory/history.ts";
 import { assistantText, unansweredText } from "../relay.ts";
 import { liveSchedules } from "../schedule/tool.ts";
+import type { ReadCommit } from "../storage.ts";
 import { activeChildren } from "../subagent/tool.ts";
 import { errorCode, readRawText } from "../text-file.ts";
 import { dailyId, firstMessageTitle, isWorker, storedTitle } from "./worker.ts";

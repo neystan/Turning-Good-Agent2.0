@@ -20,7 +20,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import type { Execution } from "./execution-env.ts";
 import { ROUTER_EXTENSION } from "./router/extension.ts";
-import type { AbortTask } from "./schedule/tool.ts";
+import type { AbortTask } from "./storage.ts";
 import { subagentEnv } from "./subagent/child.ts";
 
 /**

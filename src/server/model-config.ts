@@ -2,6 +2,7 @@
 // 添加厂商时改写 models.json。所有读写排队依次进行。
 import type { Models } from "@earendil-works/pi-ai";
 import { writeAtomically } from "../shared/atomic-write.ts";
+import { SerialQueue } from "../shared/serial-queue.ts";
 import { type ProviderEntry, parseModels, readModels, withProvider } from "./models.ts";
 
 /** 重新读取的结果：成功时没有 problems；失败时是问题列表，这时用的仍是上次读成功的配置。 */
@@ -28,19 +29,12 @@ export type ModelConfig = {
  */
 export function fileModelConfig(path: string, initial: Models, log: (line: string) => void): ModelConfig {
 	let current = initial;
-	let queue: Promise<unknown> = Promise.resolve();
-
-	/** 排队执行：前一件做完（不管成败）再开始这一件。 */
-	function queued<T>(work: () => Promise<T>): Promise<T> {
-		const run = queue.then(work);
-		queue = run.catch(() => {});
-		return run;
-	}
+	const queue = new SerialQueue();
 
 	return {
 		current: () => current,
 		reload: () =>
-			queued(async () => {
+			queue.run(async () => {
 				const read = await readModels(path);
 				if (read.ok) {
 					current = read.models;
@@ -51,7 +45,7 @@ export function fileModelConfig(path: string, initial: Models, log: (line: strin
 				return { problems: read.problems };
 			}),
 		add: (entry) =>
-			queued(async (): Promise<AddResult> => {
+			queue.run(async (): Promise<AddResult> => {
 				const read = await readModels(path);
 				if (!read.ok) return { ok: false, problems: read.problems };
 				const { json, created } = withProvider(read.json, entry);

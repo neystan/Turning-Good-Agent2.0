@@ -2,11 +2,12 @@
 import type { Context } from "@earendil-works/chord";
 import type { Harness, TaskRuntime } from "@earendil-works/pi-durable";
 import type { Memory } from "../memory/memory.ts";
+import type { ScanSubmissions } from "../storage.ts";
 import { errorCode } from "../text-file.ts";
 import { type Candidate, extractCandidates } from "./extract.ts";
 import { planChanges } from "./plan.ts";
 import { appendReport, countUsage, totals } from "./report.ts";
-import { type Range, type ScanSubmissions, selectRanges } from "./source.ts";
+import { type Range, selectRanges } from "./source.ts";
 import { DreamingDoc, type Run } from "./state.ts";
 import { type Intent, profileWritten, StalePlan, writeBatch } from "./write.ts";
 

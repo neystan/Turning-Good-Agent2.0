@@ -1,10 +1,11 @@
 // 记忆整理只读原始历史。按提交记录识别自动输入，不改日常搜索的索引和可见范围。
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord";
-import type { ConversationId, Cursor, EntryId, Harness, Storage, Tx } from "@earendil-works/pi-durable";
+import type { ConversationId, Cursor, EntryId, Harness, Tx } from "@earendil-works/pi-durable";
 import { dateTimeText, SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { AUTOMATIC_REQUEST_PREFIXES } from "../header-line.ts";
 import { BACKFILL_BATCH, dispatchOriginOf, indexedMessage, latestEntries } from "../memory/history.ts";
+import type { ScanSubmissions } from "../storage.ts";
 
 /** 一段原话的范围，左开右闭。 */
 export type Range = { conversationId: ConversationId; after: number; through: number; attempts?: number };
@@ -25,9 +26,6 @@ export async function selectRanges(tx: Tx, positions: Record<string, number>, pe
 
 /** 给提取模型的一条消息。 */
 export type Original = { entryId: number; time: string; role: "user" | "assistant"; text: string };
-
-/** 只借后端已打开的存储读取提交记录，不能写入或关闭存储。 */
-export type ScanSubmissions = Storage["scanSubmissions"];
 
 /**
  * 只记本段里自动投递的用户条目编号。排队的输入可能很晚才落到条目里，不能用提交编号提前停止。

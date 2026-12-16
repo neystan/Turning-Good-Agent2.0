@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { dateTimeText, minuteText } from "../../shared/time-parts.ts";
-import { latestUserEntry } from "../memory/tools.ts";
+import { type AbortTask, latestUserEntry, PAGE_SIZE, scanAll } from "../storage.ts";
 import { checkCron } from "./cron.ts";
 import {
 	SCHEDULE_KIND,
@@ -30,14 +30,6 @@ const SUMMARY_LIMIT = 100;
 const FAR_DAYS = 300;
 /** 一天的毫秒数。 */
 const DAY = 86_400_000;
-/** 分页扫任务记录时每页多少条。 */
-const PAGE_SIZE = 100;
-
-/**
- * 取消一个任务：就是 Harness.abortTask()。工具接口里没有能中止别人的任务的操作，扩展建好时 Harness 还没打开，
- * 所以由 harness.ts 在 Harness 打开以后接上。
- */
-export type AbortTask = (id: TaskId, context: Context) => Promise<"marked" | "terminal">;
 
 /** schedule 的说明（6.3）。其中的要求只是提示词里的约束，不是防线。 */
 const SCHEDULE_DESCRIPTION = `Create, list, or cancel scheduled tasks. When a task's time comes, the backend sends its content into the conversation that created it as a user message that starts, right after its timestamp, with a header line such as "［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］". You answer it like any other user message.
@@ -114,15 +106,11 @@ function liveSchedule(record: TaskRecord<JsonValue, JsonValue, JsonValue>): Live
  */
 export async function liveSchedules(tx: Tx): Promise<LiveSchedule[]> {
 	const found: LiveSchedule[] = [];
-	let cursor: Parameters<Tx["scanTasks"]>[2];
-	do {
-		const page = await tx.scanTasks({ kind: SCHEDULE_KIND, abortRequested: false }, PAGE_SIZE, cursor);
-		for (const record of page.items) {
-			const item = liveSchedule(record);
-			if (item !== undefined) found.push(item);
-		}
-		cursor = page.next;
-	} while (cursor !== undefined);
+	const query = { kind: SCHEDULE_KIND, abortRequested: false };
+	for await (const record of scanAll((cursor) => tx.scanTasks(query, PAGE_SIZE, cursor))) {
+		const item = liveSchedule(record);
+		if (item !== undefined) found.push(item);
+	}
 	return found;
 }
 

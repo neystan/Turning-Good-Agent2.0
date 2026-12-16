@@ -22,7 +22,6 @@ import {
 	type ToolRegistration,
 	type UserInput,
 } from "@earendil-works/pi-durable";
-import type { ScanSubmissions } from "../dreaming/source.ts";
 import {
 	BACKGROUND_HEADER,
 	DISPATCH_PREFIX,
@@ -32,6 +31,7 @@ import {
 	WORKER_INPUT_PREFIX,
 } from "../header-line.ts";
 import { assistantText } from "../relay.ts";
+import type { ScanSubmissions } from "../storage.ts";
 import { SubagentDoc } from "../subagent/child.ts";
 import { ROUTER_ID, taskTitle, workerLabel } from "./worker.ts";
 

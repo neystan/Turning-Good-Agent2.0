@@ -13,6 +13,7 @@ import {
 import { minuteText } from "../../shared/time-parts.ts";
 import { titleOf } from "../conversations.ts";
 import { dispatchOrigin, withoutDispatchTail } from "../header-line.ts";
+import type { ReadCommit } from "../storage.ts";
 import { charCount } from "./notes.ts";
 import type { IndexedMessage } from "./search-index.ts";
 
@@ -24,9 +25,6 @@ const MESSAGE_LIMIT = 3000;
 
 /** 看前后文时，所有消息加起来最多这么多字（按码点数）：前后各 20 条长消息可能有十几万字，会占掉大半个上下文。 */
 const STRETCH_LIMIT = 20_000;
-
-/** 在一次只读提交里读东西：后台补索引用 Harness.commit，工具里用 ToolExecutionApi.commit。 */
-export type ReadCommit = <T>(read: (tx: Tx) => Promise<T>) => Promise<T>;
 
 /** 一条消息条目里要用的部分：谁说的、时间、文字、调用的工具。 */
 type MessageParts = {

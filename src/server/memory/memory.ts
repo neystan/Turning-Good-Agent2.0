@@ -12,6 +12,7 @@ import type { Cursor, EntryId, EntryRecord, Page } from "@earendil-works/pi-dura
 import { removeLeftoverTempsIn } from "../../shared/atomic-write.ts";
 import { minuteText, SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
+import type { ReadCommit } from "../storage.ts";
 import { DIMENSIONS, type EmbedKind, type Vectorizer } from "./embedder.ts";
 import {
 	BACKFILL_BATCH,
@@ -19,7 +20,6 @@ import {
 	type HistoryStretch,
 	indexedMessage,
 	latestEntries,
-	type ReadCommit,
 	readStretch,
 	snippet,
 	type TitleFor,

@@ -56,10 +56,10 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
 src/
 ├─ main.ts
 ├─ protocol/messages.ts
-├─ shared/   atomic-write.ts  time-parts.ts  text.ts
+├─ shared/   atomic-write.ts  time-parts.ts  text.ts  serial-queue.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  config-json.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
 │            mcp/config.ts  mcp/connect.ts  mcp/services.ts  mcp/stdio.ts  mcp/sandbox-stdio.mjs  mcp/tools.ts
-│            gateway.ts  handlers.ts  conversations.ts  tasks.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts  relay.ts
+│            gateway.ts  handlers.ts  conversations.ts  tasks.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts  storage.ts  relay.ts
 │            memory/notes.ts  memory/search-index.ts  memory/recall.ts  memory/history.ts  memory/memory.ts  memory/tools.ts  memory/embedder.ts  memory/scoring.ts
 │            schedule/cron.ts  schedule/task.ts  schedule/tool.ts
 │            dreaming/task.ts  state.ts  run.ts  source.ts  input.ts  request.ts  extract.ts  batches.ts  plan.ts  validate.ts
@@ -117,7 +117,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `providerForUrl()` 按主机名把接口地址对应到厂商；`withProvider()` 算出写入一个厂商以后的文件内容，不改传入的对象。
 - `model-config.ts`：运行中的模型配置 `ModelConfig`。
   - `current()` 返回当前的 Models；`reload()` 重新读取，失败时保留原来的，返回问题列表并写一行日志；`add()` 添加厂商。
-  - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 接在同一条 Promise 链上排队，依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`shared/atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
+  - `fileModelConfig()` 是来自 models.json 的配置。`reload()` 和 `add()` 排在同一条队里（`shared/serial-queue.ts` 的 `SerialQueue`），依次进行。`add()` 读出文件，用 `withProvider()` 算出新内容、`parseModels()` 检查，再由 `writeAtomically()`（`shared/atomic-write.ts`）写到临时文件、落盘、改名替换，最后换上检查过的那份。
   - `fixedModelConfig()` 是测试用的固定配置，`reload()` 什么都不做，没有 `add()`（添加厂商回 `unavailable`）。
 - `harness.ts`：
   - `openHarness()` 先建注册表，装上 pi 的 `CodingTools`，再按顺序装上 `serve.ts` 传入的工厂生成的应用扩展（TGA 扩展、回报、Router）。工厂接收 `abortTask`，具体功能和依赖由调用方组装。注册表一并交给 `startServer()`，供 `McpServices` 在工具就绪时装上 `tga-mcp`。再用 `openNodeSqliteStorage` 打开 tga.db，调 `Harness.open()`，传入调用方给的 `env` 函数（`Execution.env`，经 `subagent/child.ts` 的 `subagentEnv()` 包一层：异步，读对话上的 `tga.subagent`，子对话填上 `parent`）、`onReport`、设置和测试用的时钟（`Clock`，给了才传 `now`、`setTimer`）。不调 `resume()`，由 `startServer()` 在开始监听以后调。
@@ -180,6 +180,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
 - `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、`SUBAGENT_HEADER`（`［子 agent a`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行；子 agent 写的文字前面那行提示 `SUBAGENT_NOTICE` 也在这里；后端自己送消息时 `requestId` 用的前缀列在 `AUTOMATIC_REQUEST_PREFIXES`（整理靠它认出自动消息）；Router 派活用的 `DISPATCH_PREFIX`（`dispatch:`）放的是开发者的原话，不算自动消息，另列；回报往 Router 写入用的 `WORKER_INPUT_PREFIX`、`WORKER_ANSWER_PREFIX`、`WORKER_FAILED_PREFIX` 也在这里，几样合起来是客户端不能用的 `RESERVED_REQUEST_PREFIXES`；派活消息末尾的备注和提示的固定文字（`NOTES_HEAD`、`SCOPE_LABEL`、`BACKGROUND_LABEL`、`HINT_START`、`HINT_MIDDLE`、`HINT_END`）由 `router/dispatch.ts` 拿去拼，`withoutDispatchTail()` 认出并去掉它们（提示行中间是收到的 worker，标题里可能也有书名号，从后往前找 `HINT_MIDDLE`），给自动附上找笔记、对话的索引和记忆整理（`memory/history.ts`）、标题（`conversations.ts` 的 `titleOf()`）用；`dispatchOrigin()` 用同样的认法（`hintEntry()`）从提示行取出原话在 Router 里的条目编号，记忆整理靠它把同一句的候选放进同一批；`withoutHeaderLine()` 认出并去掉第一行和紧跟在下面的提示行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，前缀放这里，`HEADERS` 里加上它。
+- `storage.ts`：和 pi-durable 的存储打交道时各功能模块共用的东西，只引 pi-durable 和 chord，不引任何功能模块。三个类型：`ReadCommit`（在一次只读提交里读东西，后台用 `Harness.commit`，工具里用 `api.commit`）、`ScanSubmissions`（只借存储的 `scanSubmissions` 读提交记录）、`AbortTask`（取消一个任务，由 `harness.ts` 接上）。`scanAll(fetch)` 翻页读到底，一条一条交出来，调用方用 `for await` 读，中途 `return` 或 `break` 就不再读后面的页；`PAGE_SIZE` 是每页 100 条。`latestUserEntry()` 在一次只读提交里从后往前找正在回答的那条用户消息，`note`、`recall`、`schedule` 都用它。
 - `compaction-summary.ts`：`isCompactionSummary()` 认出 pi-durable 的压缩摘要（以一条用户消息的样子出现在请求里，开头是固定的一句英文 `SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。加时间标记、附上笔记都跳过它。
 - `text-file.ts`：给人看、也让人手工改的文本文件（TGA.md、笔记文件）共用的读写细节：`readRawText()` 严格按 UTF-8 读原文（不存在时为 `undefined`），`normalizeText()` 去掉 BOM、换行统一成 `\n`，`restoreFormat()` 写回时恢复原来的 BOM 和换行，`errorCode()` 取错误代号。
 
@@ -199,7 +200,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `recall.ts`：自动附上的数据和文字。
   - `withAttached()` 把附上的笔记拼进一条用户消息（文字消息后面加空行和 `attachedBlock()`，列表在最后加一段文字），`userText()` 取消息的文字去找笔记，定时任务、后台命令、子 agent 送来的消息先用 `withoutHeaderLine()`（`header-line.ts`）去掉开头那行，Router 派活的消息再用 `withoutDispatchTail()` 去掉末尾的备注和提示。`ATTACH_LIMIT`、`ATTACH_HEADER` 是条数上限和那一段开头的说明。
   - `AttachedRecords`：`memory/attached/<对话编号>.jsonl`，第一次用到时读进内存（按消息的时间），认不出的行跳过；`append()` 往文件末尾加一行（上次写到一半、末尾没有换行时先补一个），`purge()` 从所有对话（或者只从一个对话）的记录里去掉一批笔记，改了的文件整份重写，内存里的记录原地换掉，返回改了的记录；读不了、写不了的文件记日志、跳过。`checked()`、`markChecked()` 记这个对话的记录在这个进程里有没有按现有的笔记核对过，读进来时和没清成时是没核对过。
-- `history.ts`：对话的原话，读条目都在调用方给的只读提交（`ReadCommit`）里：后台补索引用 `Harness.commit()`，工具里用 `ToolExecutionApi.commit()`。
+- `history.ts`：对话的原话，读条目都在调用方给的只读提交（`storage.ts` 的 `ReadCommit`）里：后台补索引用 `Harness.commit()`，工具里用 `ToolExecutionApi.commit()`。
   - `messageParts()` 取一条消息的文字，用户消息先用 `withoutDispatchTail()` 去掉 Router 派活的备注和提示；索引、记忆整理、看前后文都经它，所以三处只认开发者的原话。
   - `indexedMessage()` 把一个条目变成要收进索引的消息（`pi.user` 的文字、`pi.assistant` 的 text 块，其他条目和没有文字的不收），`entryTitle()` 取标题（`conversations.ts` 的 `titleOf()`），`latestEntries()` 读出所有 worker 和各自最新的条目编号，跳过有归属的对话（子 agent 的子对话不收进索引）和 Router（根对话 #1，用 pi-durable 的 `ROOT_CONVERSATION_ID` 认，一个常量不必为它引用 Router 的模块）。对话的索引、整理每一轮的范围、首次选整理模型时记下的末尾都按它。`BACKFILL_BATCH` 是补索引时每批读几条。
   - `readStretch()` 是看前后文：读出起点条目（任何对话的都行，包括 Router），在它的对话里往前、往后各找几条用户消息和回答（`nearbyMessages()`，跳过工具结果等），写成给模型看的文字（`messageLines()`，每条最多 `MESSAGE_LIMIT` 字，没有文字的用户消息写"（只有图片）"）；加起来超过 `STRETCH_LIMIT` 字时，从离起点最远的一头少列几条。
@@ -216,7 +217,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - 三处用打分（`scoring.ts` 的 `rank()`，候选由 `#ranked()` 从 `NoteFiles` 取、关键词分用 BM25 前 `KEYWORD_CANDIDATES` 条）：`#attachable()` 取 ≥ `ATTACH_MIN_SCORE` 的前 `ATTACH_LIMIT` 条；`searchNotes()` 取分数大于 0 的前 `limit` 条；`addNote()` 先 `#embedNote()` 当场算新笔记的向量，再在全局和写它的对话里取 ≥ `SIMILAR_MIN_SCORE` 的前 `SIMILAR_LIMIT` 条（开头先 `#refresh()` 这两个范围）。`textVector()` 算用户消息和搜索词的向量，没有向量器或出错（记一行日志）时为 `undefined`，这时三处照 B-5 的关键词；后台整理给候选算临时向量也用它（`dreaming/batches.ts`），算出来的不存进笔记索引。`editNote()` 也 `#embedNote()`；`deleteNote()` 和 `#refresh()` 发现的手工删除连同向量一起删。
 - `scoring.ts`：打分（B-5b）。`vectorScore()` 把余弦相似度 0.80–0.95 换到 0–1，`keywordScore()` 把 BM25 的分数 b 换成 b ÷ (b + 10)，`rank()` 按 0.7 × 向量分 + 0.3 × 关键词分给候选排序，只要分数大于 0 的。`ATTACH_MIN_SCORE`（0.45）、`SIMILAR_MIN_SCORE`（0.8）、`KEYWORD_CANDIDATES`（50）是常量，不做成配置。
 - `tools.ts`：`note`、`recall` 两个工具和片段 `memory` 的文字。`recall` 写搜对话、看前后文的结果时，对话的标题用 `router/worker.ts` 的 `shownTitle()`（和 `/list` 一样，C-2）：搜对话拿到结果以后每个对话取一次，看前后文把它作为 `TitleFor` 交给 `history.ts` 的 `readStretch()`，在读条目的那次只读提交之后取（提交里不能读 worker 的文档）。`router/worker.ts` 只引用 `conversations.ts`，没有环。
-  - `createNoteTool(memory)`：参数用 pi-schema 写成一层；按动作检查参数（`NOTE_USAGE`）、整理和检查内容（`checkedContent()`），写入前检查中止；`writerOf()` 在一次只读的 `api.commit()` 里从后往前找最近的 `pi.user` 条目（`latestUserEntry()`，导出给 `schedule` 记"建它时正在回答的那条消息"），时钟用 `api.now()`；编号是 `n` 加 `api.taskId`。
+  - `createNoteTool(memory)`：参数用 pi-schema 写成一层；按动作检查参数（`NOTE_USAGE`）、整理和检查内容（`checkedContent()`），写入前检查中止；`writerOf()` 在一次只读的 `api.commit()` 里从后往前找最近的 `pi.user` 条目（`storage.ts` 的 `latestUserEntry()`），时钟用 `api.now()`；编号是 `n` 加 `api.taskId`。
   - `createRecallTool(memory)`：三个动作 `search_notes`、`search_history`、`read_history`；只读、`replay: "safe"`、同时执行；`limit`、`before`、`after` 超过 20 按 20。搜对话用 `latestUserEntry()` 找出正在回答的这一问，交给 `HistoryFilter` 的 `cutoff` 去掉；读条目用这次调用的 `api.commit()`。
   - 说明（`NOTE_DESCRIPTION`、`RECALL_DESCRIPTION`）用英文，结果和报错用中文；`details` 给 CLI 的结果行用（`render.ts`）。
 - `embedder.ts`：笔记的向量模型（B-5b）。`Vectorizer` 是 `Memory` 用到的向量器（模型的名字、`embed()`、`close()`），`Embedder` 是真实的，测试用假的（`test/fixtures/fake-vectorizer.ts`）。`prepareEmbedder()` 是 `tga serve` 给 `startServer()` 的：`ensureModelFiles()` 以后 `Embedder.load()`，下载了文件时记一行日志。`VECTOR_MODEL` 是模型的名字，含模型文件的版本和笔记的截法。
@@ -250,7 +251,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `scheduleLabel()` 是编号的写法（`s` 加任务编号）。
   - 开头那行的前缀和结尾来自 `header-line.ts`：`deliveryText()` 用它们拼，`withoutHeaderLine()` 用它们认出并去掉第一行（子 agent 的连同下面的提示行）。改开头那行的写法时两边一起变。
 - `tool.ts`：`createScheduleTool(task, timeZone, abortTask)` 建 `schedule`：参数用 pi-schema 写成一层；按顺序执行，不声明可以重跑；说明 `SCHEDULE_DESCRIPTION` 用英文，结果和报错用中文，`details` 给 CLI 用。
-  - `create()`：检查内容（`checkedContent()`）、`checkCron()`，`latestUserEntry()`（`memory/tools.ts`）找出正在回答的消息，再在一次 `api.commit()` 里数还在等的（上限 `SCHEDULE_LIMIT`）、检查中止、`tx.createTask()` 建属于对话（`ownership: { kind: "conversation" }`）的后台任务（`background: true`）；在工具里建，pi-durable 不给它加 `abandonOnRestart`。
+  - `create()`：检查内容（`checkedContent()`）、`checkCron()`，`latestUserEntry()`（`storage.ts`）找出正在回答的消息，再在一次 `api.commit()` 里数还在等的（上限 `SCHEDULE_LIMIT`）、检查中止、`tx.createTask()` 建属于对话（`ownership: { kind: "conversation" }`）的后台任务（`background: true`）；在工具里建，pi-durable 不给它加 `abandonOnRestart`。
   - `list()`：`liveSchedules()`（导出，`/tasks` 也用）在一次只读的 `api.commit()` 里用 `tx.scanTasks({ kind, abortRequested: false })` 分页扫，`liveSchedule()` 去掉终态和结束途中的，在提交里复制出要用的字段（提交结束以后不能再读记录里的对象）。
   - `cancel()`：在一次只读提交里用 `tx.task()` 读出记录，是还在等的定时任务才交给 `abortTask`（`Harness.abortTask()`，由 `harness.ts` 接上）；它返回 `terminal`（查过以后、取消之前恰好响完）时同样报找不到。
 
@@ -313,7 +314,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
 - `extension.ts`：`routerExtension({ dataDir, log, now, harness })` 生成扩展 `tga-router`：片段 `router`、`router_md`，工具 `worker`，任务 `dispatchTask`，`GenerationTask` 的 `beforeRequest` 钩子先 `Cards.attach()`、再用 `extension.ts` 的 `stampMessage()` 加时间标记；`CompactionTask` 的 `beforeCompact` 钩子交给 `compaction.ts` 的 `routerSummary()`。`harness` 是函数：扩展在 Harness 打开之前装，卡片用到时才取。
 - `report.ts`：回报。`reportExtension(scan)` 生成扩展 `tga-report`（在默认选用里，Router 不选用）：回报任务 `reportTask(scan)`（`tga.worker-report`，版本 1）和 `GenerationTask` 的 `afterRun` 钩子。
   - 钩子在 #1 和子对话（`api.snapshot(SubagentDoc)` 有 `parent`）上什么都不做，别的对话要求一个回报任务，输入是 pi-durable 给的这一轮的 `{ first, answer, last }`（`runEndTask()`；任务做完之前对话算忙）。
-  - 回报任务只有一个阶段 `report`：`runtime.entries()` 读这一轮的条目，找出 `pi.user` 和回答；`scan()`（存储的 `scanSubmissions`，`dreaming/source.ts` 的 `ScanSubmissions`）从新到旧扫这个对话的提交记录，对上这几条用户消息的 `requestId`，都对上就停；`causeOf()` 按前缀认起因，`causeLabel()` 从消息开头那行取编号（`s5200` 这类）；`taskTitle()` 读标题。然后按顺序每条一次 `runtime.commit()`：先在提交里 `submit(tx, { type: "write", … })` 往 #1 写，最后一条和结束任务在同一次提交里。
+  - 回报任务只有一个阶段 `report`：`runtime.entries()` 读这一轮的条目，找出 `pi.user` 和回答；`scan()`（存储的 `scanSubmissions`，`storage.ts` 的 `ScanSubmissions`）从新到旧扫这个对话的提交记录，对上这几条用户消息的 `requestId`，都对上就停；`causeOf()` 按前缀认起因，`causeLabel()` 从消息开头那行取编号（`s5200` 这类）；`taskTitle()` 读标题。然后按顺序每条一次 `runtime.commit()`：先在提交里 `submit(tx, { type: "write", … })` 往 #1 写，最后一条和结束任务在同一次提交里。
   - 写法：`answerMarker()`、`inputMarker()`、`failedMarker()` 是给 Router 的模型看的那一行，`failedEntry()` 给派活任务用，`clippedAnswer()` 截到 `TEXT_LIMIT`（2 万字）。都导出给测试用。
 
 **skill（server/skills/）**
@@ -362,6 +363,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
   - 路径是符号链接时，`resolveTarget()` 先用 `realpath()` 找到它最终指向的文件，临时文件写在那个文件旁边，改名替换的也是它，链接保留；解析不了时（比如文件还不存在）用给定的路径。npm 的 write-file-atomic 也这样做。
   - `removeLeftoverTemps()` 删掉一个文件上次没写完留下的临时文件（进程在写入中途被强行结束时会留下），删不掉的交给日志，不抛错。它也经 `resolveTarget()`，到临时文件实际所在的目录去找。`startServer()` 拿到单实例锁以后，对 models.json 和 TGA.md 各调一次；CLI 不清理配置文件的残留（SPEC 第 2 节）。`removeLeftoverTempsIn()` 删掉一个目录里所有的残留临时文件，不进子目录，给里面文件很多的 `memory/` 用（`Memory.open()` 调用）。
 - `time-parts.ts`：只用 JavaScript 自带的 `Intl`，`server/` 和 `cli/` 都用它。`dateTimeText()` 写成 `2026-12-12 周六 09:00`（定时任务的时间、后台命令的起于几点）；`durationText()` 写用时（为零的单位不写、满 1 小时不写秒，后台命令和子 agent 的用时、时限）；`minuteText()` 写成 `2026-12-10 20:15`（笔记的来源、搜对话的结果、定时任务清单里的建于几点）。`SYSTEM_TIME_ZONE` 是进程启动时读到的系统时区，后端的时间标记、定时任务、记忆和记忆整理都用这一个。`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。后端的时间标记（`extension.ts`）、定时任务（`schedule/`）、后台命令（`background/command.ts`）和 CLI 的 `schedule` 结果行（`ui/render.ts`）都用它。
+- `serial-queue.ts`：`SerialQueue`，排队执行，只用 JavaScript 自带的 `Promise`，`server/` 和 `cli/` 都可以用。`run(work)` 排到队尾，前面的都结束（成功或失败）以后才开始，返回这一件自己的结果，失败只抛给它的调用方；`idle()` 等到调用时已经排着的都结束。读出文件再写回、往文件末尾追加这类中间不能插进别的读写的操作用它。
 - `text.ts`：处理文字的小函数，只用 JavaScript 自带的功能，`server/` 和 `cli/` 都可以用。`collapseSpaces()` 把连续的空白（包括换行）合成一个空格、去掉首尾空白；`charCount()` 按码点数字数；`clip()` 把文字截到固定长度（按码点算），末尾加"…"，网页标题、Exa 的出错说明、后台命令和子 agent 的摘要都用它。要放进一行的文字（标题、备注、摘要）先经 `collapseSpaces()`。
 
 **CLI（cli/）**
@@ -372,7 +374,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
 - `config.ts`：CLI 的配置文件，路径由调用方传入，测试用临时目录。
   - `loadCliConfig()` 读取并校验，不存在时用默认值新建（上层目录一起建）；没有令牌时抛 `ConfigError`，说明令牌在哪里，不从任何地方复制。
   - `saveCurrentConversation()` 先重新读一次文件，只换掉 `currentConversation`，其他字段用文件里现在的；文件写错或不见了时不写，抛出一句简短的原因。
-  - `conversationSaver()` 让写回在一条 Promise 链上排队，一次失败不影响后面的；`idle()` 等排着的都结束。
+  - `conversationSaver()` 让写回排队（`shared/serial-queue.ts` 的 `SerialQueue`），一次失败不影响后面的；`idle()` 等排着的都结束。
   - 写入都经 `shared/atomic-write.ts` 的 `writeAtomically()`。
 - `connection.ts`：`openConnection()` 返回 `Connection`，有 `state`、`send()`、`abort()`、`list()`、`create()`、`switchTo()`、`models()`、`setModel()`、`setDreamModel()`、`resolveProvider()`、`addProvider()`、`usage()`、`tasks()`、`mcp()`、`close()` 十五个成员。
   - 状态每次变化都换一个新对象，并调用 `onChange`。状态里有当前对话的编号 `conversationId`。
@@ -610,6 +612,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
   - 残留的临时文件：`atomic-write.test.ts` 放好几个名字相近的文件，只有 `<文件名>.<UUID>.tmp` 被删；删不掉用同名的文件夹模拟（`rm` 不带 `recursive` 删不掉文件夹）。`serve.test.ts` 在启动前放好 models.json 和 TGA.md 的临时文件，启动以后它们不在了。数据目录的 0o700 和 models.json 的 0o600 一样，只在非 Windows 上测。
   - 改名时的重试：`atomic-write.test.ts` 也换掉 `rename`，测先失败几次再成功、一直失败、别的错误代号。重试只在 Windows 上做，测试里临时改 `process.platform`，在哪个平台上跑都测得到两种情况。另有一条只在 Windows 上跑：真的打开着目标文件，改名先失败，关掉以后重试成功。
   - 符号链接：`atomic-write.test.ts` 建一个指向别的目录、别的文件名的链接，测三种情况：写入以后链接还在，指向的文件已更新，两边都不留临时文件；链接指向的文件不存在时，照旧写给定的路径；清理残留时到指向的文件旁边去找。本机 Windows 没有权限建符号链接，这三条只在非 Windows 上跑。
+  - 共用的小助手不经过后端直接测：`text.test.ts`（合并空白、数字数、截断）、`serial-queue.test.ts`（先后顺序、失败不挡后面的、`idle()`）、`storage.test.ts`（`scanAll()` 用假的"读一页"测：读到底、中途停下不再读后面的页、空页、出错原样抛出）。
   - 密钥：添加成功和各种失败时，收集后端日志和回应，检查都不含密钥。
   - models.json 不是 UTF-8：模型名写成 GBK 编码的字节，其余是 ASCII（宽松解码时这份文件照样能读）。启动时拒绝、重新读取时报告问题并沿用旧配置、添加厂商时不写入且文件逐字节不变，三处都测。
   - 工具调用：假模型用 pi-ai 的 `fauxToolCall` 预设调用（回答的 `stopReason` 是 `toolUse`），工具真的经 pi-env 的守护进程、在临时数据目录的工作文件夹里执行。

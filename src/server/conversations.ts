@@ -1,16 +1,10 @@
 // 列出对话：在一次只读提交里，读出每个对话的标题、最近活动时间和是否在回答，按最近活动排序。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { UserMessage } from "@earendil-works/pi-ai";
-import {
-	type ConversationId,
-	type Cursor,
-	type EntryRecord,
-	type Harness,
-	LiveDoc,
-	type Tx,
-} from "@earendil-works/pi-durable";
+import { type ConversationId, type EntryRecord, type Harness, LiveDoc, type Tx } from "@earendil-works/pi-durable";
 import type { ConversationSummary } from "../protocol/messages.ts";
 import { withoutDispatchTail } from "./header-line.ts";
+import { scanAll } from "./storage.ts";
 
 /** 标题最多多少个字。 */
 const TITLE_MAX_CHARS = 50;
@@ -26,14 +20,9 @@ const PAGE_SIZE = 50;
 export function listConversations(harness: Harness): Promise<ConversationSummary[]> {
 	return harness.commit(async (tx) => {
 		const rows: { summary: ConversationSummary; order: number }[] = [];
-		let cursor: Cursor | undefined;
-		do {
-			const page = await tx.scanConversations({}, PAGE_SIZE, cursor);
-			for (const record of page.items) {
-				if (record.owner === undefined) rows.push(await summarizeConversation(tx, record.id));
-			}
-			cursor = page.next;
-		} while (cursor !== undefined);
+		for await (const record of scanAll((cursor) => tx.scanConversations({}, PAGE_SIZE, cursor))) {
+			if (record.owner === undefined) rows.push(await summarizeConversation(tx, record.id));
+		}
 		rows.sort((a, b) => b.order - a.order);
 		return rows.map((row) => row.summary);
 	}, BACKGROUND_CONTEXT);
@@ -74,13 +63,9 @@ async function findEntry(
 	order: "ascending" | "descending",
 	match: (entry: EntryRecord) => boolean,
 ): Promise<EntryRecord | undefined> {
-	let cursor: Cursor | undefined;
-	do {
-		const page = await tx.scanEntries({ conversationId, order }, PAGE_SIZE, cursor);
-		const found = page.items.find(match);
-		if (found !== undefined) return found;
-		cursor = page.next;
-	} while (cursor !== undefined);
+	for await (const entry of scanAll((cursor) => tx.scanEntries({ conversationId, order }, PAGE_SIZE, cursor))) {
+		if (match(entry)) return entry;
+	}
 	return undefined;
 }
 

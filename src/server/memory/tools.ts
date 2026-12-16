@@ -4,7 +4,8 @@ import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { shownTitle } from "../router/worker.ts";
-import type { ReadCommit, TitleFor } from "./history.ts";
+import { latestUserEntry, type ReadCommit } from "../storage.ts";
+import type { TitleFor } from "./history.ts";
 import type { Memory, Writer } from "./memory.ts";
 import { checkedContent, NOTE_LIMIT, type Note, noteLine, scopeLabel } from "./notes.ts";
 
@@ -49,23 +50,6 @@ const MAX_AROUND = 20;
 /** 一段给模型的文字。 */
 function text(value: string) {
 	return [{ type: "text" as const, text: value }];
-}
-
-/**
- * 这个对话里最近的一条用户消息（就是正在回答的那条）的条目编号：在一次只读提交里从后往前找；没有时为 undefined。
- * 定时任务记"建它时正在回答的那条消息"也用它（schedule/tool.ts）。
- */
-export function latestUserEntry(api: ToolExecutionApi, context: Context): Promise<number | undefined> {
-	return api.commit(async (tx) => {
-		let cursor: Parameters<typeof tx.scanEntries>[2];
-		do {
-			const page = await tx.scanEntries({ conversationId: api.conversationId, order: "descending" }, 50, cursor);
-			const found = page.items.find((entry) => entry.kind === "pi.user");
-			if (found !== undefined) return found.id;
-			cursor = page.next;
-		} while (cursor !== undefined);
-		return undefined;
-	}, context);
 }
 
 /** 这次调用的写入者：对话、正在回答的用户消息、后端的时钟。 */

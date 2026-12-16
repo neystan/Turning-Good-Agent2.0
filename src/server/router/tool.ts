@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { charCount, collapseSpaces } from "../../shared/text.ts";
-import type { ReadCommit } from "../memory/history.ts";
+import type { ReadCommit } from "../storage.ts";
 import { readStatuses, statusLine } from "./cards.ts";
 import { carriedMessages, dispatchContent, dispatchTask, NOTE_LIMIT, type Notes } from "./dispatch.ts";
 import { WORKER_TOOL_DESCRIPTION } from "./prompt.ts";
