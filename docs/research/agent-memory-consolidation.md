@@ -187,7 +187,7 @@ pi-durable 读的是本地 pi 克隆（`f9a263655`，v1.5.0）和装好的 `@ear
 
 ### 6.5 TGA 的用量和向量模型
 
-- **用量**　[`/usage`](../../src/server/handlers.ts#L259-L263) 的合计包括子对话。pi 内置压缩单独请求模型以后，显式把这笔用量记进账本（`src/harness/compaction.ts:188-206`）。TGA 里[自定义模型的价格](../../src/server/models.ts#L301-L311)记为 0，[CLI](../../src/cli/ui/usage-panel.ts#L29-L36) 显示"价格未知"。只看现有美元估算，管不住这类模型的花费。
+- **用量**　[`/usage`](../../src/server/handlers.ts#L307-L311) 的合计包括子对话。pi 内置压缩单独请求模型以后，显式把这笔用量记进账本（`src/harness/compaction.ts:188-206`）。TGA 里[自定义模型的价格](../../src/server/models.ts#L258-L268)记为 0，[CLI](../../src/cli/ui/usage-panel.ts#L29-L36) 显示"价格未知"。只看现有美元估算，管不住这类模型的花费。
 - **向量模型**　按 [SPEC](../SPEC.md) 3.14 的 B-5b 实测，后端多占约 226 MB 内存，算过长句后估计约 285 MB。对照开发者定的向量模型增量上限 300 MB，分别还差约 74 MB 和 15 MB。推理占用主线程，给一条 500 字的中文笔记算向量约用半秒。后台批量改笔记的耗时和内存峰值没测。
 
 ### 6.6 B-5 的真实模型评测
