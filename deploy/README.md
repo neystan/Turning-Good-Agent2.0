@@ -138,12 +138,12 @@ C-1 起根对话 #1 是 Router，旧的对话不做兼容，服务器上换成�
    cd /opt/tgagent && sudo git pull --ff-only && sudo env ONNXRUNTIME_NODE_INSTALL=skip npm ci --omit=dev
    ```
 
-3. 停后端，删掉旧数据：tga.db 连同 `-wal`、`-shm`，笔记 `memory/` 整个目录，整理的简报 `dreaming.jsonl`，工作文件夹里每个对话的文件夹（`skills/` 留着）。models.json、mcp.json、token、TGA.md、向量模型 `models/` 和 skill 都留着。
+3. 停后端，删掉旧数据：tga.db 连同 `-wal`、`-shm`，笔记 `memory/` 整个目录，Router 的卡片留底 `router/`（C-1 以后才有），整理的简报 `dreaming.jsonl`，工作文件夹里每个对话的文件夹（`skills/` 留着）。models.json、mcp.json、token、TGA.md、TGA-Router.md、向量模型 `models/` 和 skill 都留着。
 
    ```bash
    sudo systemctl stop tga
    sudo rm -f /home/tga/.tgagent/server/tga.db /home/tga/.tgagent/server/tga.db-wal /home/tga/.tgagent/server/tga.db-shm /home/tga/.tgagent/server/dreaming.jsonl
-   sudo rm -rf /home/tga/.tgagent/server/memory
+   sudo rm -rf /home/tga/.tgagent/server/memory /home/tga/.tgagent/server/router
    sudo find /home/tga/.tgagent/server/workspace -mindepth 1 -maxdepth 1 ! -name skills -exec rm -rf {} +
    sudo ls -A /home/tga/.tgagent/server /home/tga/.tgagent/server/workspace   # 工作文件夹里只剩 skills
    ```
@@ -160,6 +160,8 @@ C-1 起根对话 #1 是 Router，旧的对话不做兼容，服务器上换成�
 5. 你的电脑上：代码更新到同一个提交；CLI 配置里的 `currentConversation` 改回 `1`（第 4 节）。旧的编号在新库里可能正好是别的对话。打开 CLI 就在 Router，`/list` 里有 `#1  Router` 和《日常》。
 
 6. 记忆整理的模型选择随旧库清掉了。C-2 做完之前先不要用 `/model dream` 选：转给 worker 的原话在 Router 和 worker 里各有一份，会被整理两遍（[SPEC.md](../docs/SPEC.md) 3.21"还没做"）。
+
+以后在服务器上实测完、要清掉测试数据时，照第 3、4 步再做一遍，不用再备份。TGA.md 不删，可测试时 worker 可能把测试里说的偏好写进它的用户一节（2026-12-16 复测就写进过一行），清完看一眼，删掉测试写进去的行：`sudoedit -u tga /home/tga/.tgagent/server/TGA.md`。
 
 ## 4. 从你的电脑连接
 
