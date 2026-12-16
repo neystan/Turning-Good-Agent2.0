@@ -9,6 +9,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { ConversationSummary, Result } from "../src/protocol/messages.ts";
 import { titleOf } from "../src/server/conversations.ts";
+import { dispatchContent } from "../src/server/router/dispatch.ts";
 import { WorkerDoc } from "../src/server/router/worker.ts";
 import { type Server, startServer } from "../src/server/serve.ts";
 import { fauxModels } from "./fixtures/faux-models.ts";
@@ -173,5 +174,19 @@ describe("titleOf", () => {
 		expect(titleOf("一二三四五六七八九十".repeat(5))).toBe("一二三四五六七八九十".repeat(5));
 		expect(titleOf("一二三四五六七八九十".repeat(6))).toBe(`${"一二三四五六七八九十".repeat(5)}…`);
 		expect(titleOf("😀".repeat(51))).toBe(`${"😀".repeat(50)}…`);
+	});
+
+	it("Router 派来的消息去掉末尾的备注和提示，只用开发者的原话（阶段文档 C-2 的 6.2）", () => {
+		const recipient = { id: 12, title: "车险" };
+		const text = dispatchContent([{ entryId: 5140, content: "车险选 B" }], { scope: "只管车险" }, recipient);
+		expect(titleOf(text)).toBe("车险选 B");
+		const image = { type: "image" as const, data: "aGk=", mimeType: "image/png" };
+		const blocks = dispatchContent(
+			[{ entryId: 5140, content: [image, { type: "text", text: "这张图" }] }],
+			{},
+			recipient,
+		);
+		expect(titleOf(blocks)).toBe("[图片]这张图");
+		expect(titleOf(dispatchContent([{ entryId: 5140, content: [image] }], {}, recipient))).toBe("[图片]");
 	});
 });

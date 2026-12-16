@@ -10,6 +10,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import type { ConversationSummary } from "../protocol/messages.ts";
+import { withoutDispatchTail } from "./header-line.ts";
 
 /** 标题最多多少个字。 */
 const TITLE_MAX_CHARS = 50;
@@ -84,14 +85,16 @@ async function findEntry(
 }
 
 /**
- * 标题：用户消息的文字，图片记作"[图片]"；连续的空白（包括换行）合成一个空格，去掉首尾空白；
- * 超过 50 个字时截成 50 个字并加"…"。按码点数字，不会把汉字或表情从中间截断。
+ * 标题：用户消息的文字，图片记作"[图片]"；Router 派来的消息先去掉末尾的备注和提示（阶段文档 C-2 的 6.2），
+ * 只留开发者的原话；连续的空白（包括换行）合成一个空格，去掉首尾空白；超过 50 个字时截成 50 个字并加"…"。
+ * 按码点数字，不会把汉字或表情从中间截断。
  */
 export function titleOf(content: UserMessage["content"]): string {
-	const text =
+	const text = withoutDispatchTail(
 		typeof content === "string"
 			? content
-			: content.map((block) => (block.type === "text" ? block.text : "[图片]")).join("");
+			: content.map((block) => (block.type === "text" ? block.text : "[图片]")).join(""),
+	);
 	const chars = Array.from(text.replace(/\s+/g, " ").trim());
 	return chars.length > TITLE_MAX_CHARS ? `${chars.slice(0, TITLE_MAX_CHARS).join("")}…` : chars.join("");
 }

@@ -2,11 +2,13 @@
 // 对话的索引在后台怎么补，删掉或改坏以后怎么重建。
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import { snippet } from "../src/server/memory/history.ts";
 import { minuteText } from "../src/server/memory/notes.ts";
+import { dispatchContent } from "../src/server/router/dispatch.ts";
 import { ask, calls, entries, newConversation, results, start, tempDataDir } from "./fixtures/memory-server.ts";
 
 const systemZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -342,5 +344,69 @@ describe("对话的索引", () => {
 		const broken = await searchAfterRestart();
 		expect(broken.text).toContain("· 用户：我在学弹吉他");
 		expect(broken.logs).toContain(`全文索引 ${indexPath} 读不了（file is not a database），删掉重建`);
+	});
+});
+
+describe("只认 worker（阶段文档 C-2 的 6.1、6.2）", () => {
+	it("Router（#1）的话搜不到；Router 派来的消息只收原话，看前后文也只给原话；Router 的条目照样能按编号看", async () => {
+		const { server, faux } = await start(await tempDataDir());
+		const { root, harness } = server;
+		faux.setResponses([fauxAssistantMessage("好的")]);
+		await ask(root, "我在学弹吉他，住在珊瑚礁旁边");
+		const [origin] = (await messageEntries(root)).filter((item) => item.kind === "pi.user");
+		const worker = await newConversation(server);
+		const content = dispatchContent(
+			[{ entryId: origin!.id, content: "帮我查吉他课的价格" }],
+			{ scope: "只管查价格" },
+			{ id: worker.id, title: "吉他" },
+		);
+		faux.setResponses([fauxAssistantMessage("一节 200 元")]);
+		const submission = await worker.submit({ type: "input", requestId: "dispatch:9", content }, BACKGROUND_CONTEXT);
+		expect((await submission.wait(BACKGROUND_CONTEXT)).status).toBe("done");
+		await worker.waitForIdle(BACKGROUND_CONTEXT);
+		const [dispatched] = await messageEntries(worker);
+		// 只发了图片的用户消息：看前后文写"（只有图片）"。
+		const image = await newConversation(server);
+		const imageEntry = await harness.commit(async (tx) => {
+			const appended = await tx.appendEntry(image.id, {
+				kind: "pi.user",
+				model: [
+					{
+						role: "user",
+						content: [{ type: "image", data: "YQ==", mimeType: "image/png" }],
+						timestamp: Date.now(),
+					},
+				],
+			});
+			return appended.id;
+		}, BACKGROUND_CONTEXT);
+		const [imageItem] = await messageEntries(image);
+
+		const other = await newConversation(server);
+		faux.setResponses([
+			calls(
+				["recall", { action: "search_history", query: "珊瑚礁" }],
+				["recall", { action: "search_history", query: "吉他课 价格" }],
+				["recall", { action: "search_history", query: "备注 范围" }],
+				["recall", { action: "read_history", entryId: dispatched!.id, before: 0, after: 0 }],
+				["recall", { action: "read_history", entryId: origin!.id, before: 0, after: 0 }],
+				["recall", { action: "read_history", entryId: imageEntry, before: 0, after: 0 }],
+			),
+			fauxAssistantMessage("查完了"),
+		]);
+		await ask(other, "以前说过什么");
+		const [router, words, notes, stretch, routerStretch, imageStretch] = await results(other);
+		expect(router?.text).toBe(NOTHING);
+		expect(words?.text).toBe(
+			`找到 1 条消息：\n1. 对话 ${worker.id}「帮我查吉他课的价格」· 条目 ${dispatched!.id} · ${dispatched!.when} · 用户：帮我查吉他课的价格`,
+		);
+		expect(notes?.text).toBe(NOTHING);
+		expect(stretch?.text).toBe(
+			`对话 ${worker.id}「帮我查吉他课的价格」，条目 ${dispatched!.id} 到 ${dispatched!.id}：\n\n[${dispatched!.when}] 用户（条目 ${dispatched!.id}）：帮我查吉他课的价格 ←`,
+		);
+		expect(routerStretch?.text).toContain(`用户（条目 ${origin!.id}）：我在学弹吉他，住在珊瑚礁旁边 ←`);
+		expect(imageStretch?.text).toBe(
+			`对话 ${image.id}「[图片]」，条目 ${imageEntry} 到 ${imageEntry}：\n\n[${imageItem!.when}] 用户（条目 ${imageEntry}）：（只有图片） ←`,
+		);
 	});
 });

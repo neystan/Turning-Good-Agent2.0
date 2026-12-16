@@ -8,8 +8,11 @@ import { DatabaseSync } from "node:sqlite";
 /** 切法的版本号：改了切词的规则（indexTerms()）就加一，旧的索引在启动时删掉重建。 */
 export const TOKENIZER_VERSION = 1;
 
-/** 表结构的版本号，存在 SQLite 的 user_version 里；改了表结构就加一。3：加了笔记的向量（B-5b）。 */
-const SCHEMA_VERSION = 3;
+/**
+ * 表结构的版本号，存在 SQLite 的 user_version 里；改了表结构、或者改了收哪些内容就加一，旧的索引在启动时删掉重建。
+ * 3：加了笔记的向量（B-5b）。4：对话的消息不收 Router（#1），派来的消息只收原话（C-2 的 6.1、6.2），表结构没变。
+ */
+const SCHEMA_VERSION = 4;
 
 /** 查询最多用这么多个词：很长的消息只看前面的部分。 */
 export const MAX_QUERY_TERMS = 100;

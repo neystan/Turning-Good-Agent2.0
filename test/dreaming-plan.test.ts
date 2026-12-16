@@ -186,17 +186,17 @@ describe("第二阶段按批生成方案", () => {
 			"passage: 原来偏好": [0, 0, 1],
 			"passage: 先给结论": [0, 0, 1],
 		});
-		const { root, harness } = server;
+		const { daily, harness } = server;
 		await setDreamModel(harness, server.dreaming, dream, Date.now);
 		faux.setResponses([fauxAssistantMessage("只在第一阶段出现的回答")]);
-		await ask(root, "确认演示改期、测试订单、封面及回答方式");
-		const [id] = await userEntryIds(root);
+		await ask(daily, "确认演示改期、测试订单、封面及回答方式");
+		const [id] = await userEntryIds(daily);
 		faux.setResponses([
 			fauxAssistantMessage(JSON.stringify({ candidates: items.map((content) => ({ content, entryIds: [id] })) })),
 		]);
 		const extracted = await extractForTest(server, dataDir, input.models);
 		expect(extracted.candidates).toHaveLength(4);
-		await memory.addNote(root.id, "青禾原定18日演示", "n102", writer);
+		await memory.addNote(daily.id, "青禾原定18日演示", "n102", writer);
 		await memory.addNote("global", "所有项目用蓝色封面", "n103", writer);
 		await memory.addNote("global", "原来偏好", "n101", writer);
 		const path = join(dataDir, "TGA.md");
@@ -222,9 +222,9 @@ describe("第二阶段按批生成方案", () => {
 			kind: "ok",
 			plan: {
 				notes: [
-					{ action: "edit", id: "n102", scope: root.id, content: "青禾演示在20日" },
-					{ action: "add", scope: root.id, from: ["c2"] },
-					{ action: "edit", scope: root.id, id: "n103" },
+					{ action: "edit", id: "n102", scope: daily.id, content: "青禾演示在20日" },
+					{ action: "add", scope: daily.id, from: ["c2"] },
+					{ action: "edit", scope: daily.id, id: "n103" },
 				],
 			},
 		});

@@ -1,7 +1,16 @@
-// 对话的原话（阶段文档 B-5 的 6.3、6.5）：把 pi-durable 的条目变成全文索引里的对话消息（补索引用），
+// 对话的原话（阶段文档 B-5 的 6.3、6.5）：把 pi-durable 的条目变成全文索引里的对话消息（补索引用，记忆整理也用），
 // 以及看前后文时，把一段条目写成给模型看的文字。读条目都在只读的提交里做。
-import type { ConversationId, Cursor, EntryId, EntryRecord, Tx } from "@earendil-works/pi-durable";
+// 只认 worker（阶段文档 C-2 的 6.1、6.2）：Router（#1）不收；Router 派来的消息只取开发者的原话。
+import {
+	type ConversationId,
+	type Cursor,
+	type EntryId,
+	type EntryRecord,
+	ROOT_CONVERSATION_ID,
+	type Tx,
+} from "@earendil-works/pi-durable";
 import { titleOf } from "../conversations.ts";
+import { withoutDispatchTail } from "../header-line.ts";
 import { charCount, minuteText } from "./notes.ts";
 import type { IndexedMessage } from "./search-index.ts";
 
@@ -28,6 +37,8 @@ type MessageParts = {
 /**
  * 条目里的消息：用户消息（pi.user）的文字块，图片不算；回答（pi.assistant）的文字块和调用的工具名，思考不算。
  * 其他条目（工具结果、系统提示、压缩摘要等）为 undefined。收进来的是原始记录：没有时间标记，也没有附上的笔记。
+ * Router 派来的消息去掉末尾的备注和提示，只留开发者的原话（C-2 的 6.2）：对话的索引、记忆整理、看前后文都经这里，
+ * 所以三处一致；worker 自己的上下文不经这里，它收到的那条消息原样不变。
  */
 function messageParts(entry: EntryRecord): MessageParts | undefined {
 	const message = entry.model?.[0];
@@ -37,7 +48,7 @@ function messageParts(entry: EntryRecord): MessageParts | undefined {
 			typeof content === "string"
 				? content
 				: content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-		return { role: "user", time: message.timestamp, text, tools: [] };
+		return { role: "user", time: message.timestamp, text: withoutDispatchTail(text), tools: [] };
 	}
 	if (entry.kind === "pi.assistant" && message?.role === "assistant") {
 		const text = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
@@ -67,8 +78,10 @@ export function entryTitle(entry: EntryRecord): string | undefined {
 }
 
 /**
- * 所有对话的编号和各自最新的条目编号（还没有条目时为 0），分页读，在调用方的一次只读提交里读完。有归属的对话
- * （子 agent 的子对话，B-7 的 6.8）不收：子 agent 的回答已经送回主对话，在主对话里搜得到。
+ * 所有 worker 的编号和各自最新的条目编号（还没有条目时为 0），分页读，在调用方的一次只读提交里读完。对话的索引、
+ * 记忆整理每一轮的范围、首次选整理模型时记下的末尾都按它。两种对话不收：有归属的对话（子 agent 的子对话，B-7 的 6.8），
+ * 子 agent 的回答已经送回主对话，在主对话里搜得到；Router（根对话 #1，C-2 的 6.1），开发者的话从 worker 收到的那份读，
+ * 免得同一句读两遍，Router 自己的话和回报记号不进记忆。
  */
 export async function latestEntries(tx: Tx): Promise<{ conversationId: ConversationId; latest: number }[]> {
 	const found: { conversationId: ConversationId; latest: number }[] = [];
@@ -76,7 +89,7 @@ export async function latestEntries(tx: Tx): Promise<{ conversationId: Conversat
 	do {
 		const page = await tx.scanConversations({}, 100, cursor);
 		for (const record of page.items) {
-			if (record.owner !== undefined) continue;
+			if (record.owner !== undefined || record.id === ROOT_CONVERSATION_ID) continue;
 			found.push({ conversationId: record.id, latest: (await tx.latestEntryId(record.id)) ?? 0 });
 		}
 		cursor = page.next;
@@ -132,13 +145,15 @@ function clipped(text: string): string {
 /**
  * 一条消息写成给模型看的几行：[时间] 用户（条目 N）：文字；回答写"TGA"；只调用了工具的回答写
  * "TGA（条目 N）调用了 web_search、note（结果略）"，有文字又调用了工具的，在文字后面注明。起点那条最后加"←"。
+ * 没有文字的用户消息（只发了图片的，包括派来的消息去掉备注和提示以后什么都不剩的）写"（只有图片）"。
  */
 function messageLines(entry: EntryRecord, parts: MessageParts, timeZone: string, start: boolean): string {
 	const who = parts.role === "user" ? "用户" : "TGA";
 	const head = `[${minuteText(parts.time, timeZone)}] ${who}（条目 ${entry.id}）`;
 	const tools = parts.tools.join("、");
 	let line: string;
-	if (parts.text.trim() === "") line = `${head}调用了 ${tools}（结果略）`;
+	if (parts.role === "user" && parts.text.trim() === "") line = `${head}：（只有图片）`;
+	else if (parts.text.trim() === "") line = `${head}调用了 ${tools}（结果略）`;
 	else line = `${head}：${clipped(parts.text)}${tools === "" ? "" : `（另外调用了 ${tools}，结果略）`}`;
 	return start ? `${line} ←` : line;
 }
