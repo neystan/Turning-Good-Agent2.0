@@ -66,7 +66,7 @@ src/
 │                      write.ts  report.ts
 │            background/command.ts  background/bash.ts
 │            subagent/child.ts  subagent/text.ts  subagent/tool.ts
-│            router/worker.ts  router/prompt.ts  router/dispatch.ts  router/cards.ts  router/tool.ts  router/extension.ts  router/report.ts
+│            router/worker.ts  router/prompt.ts  router/dispatch.ts  router/cards.ts  router/tool.ts  router/compaction.ts  router/extension.ts  router/report.ts
 │            skills/catalog.ts  skills/builtin.ts  skills/builtin/<名字>/SKILL.md
 │            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/info-panel.ts  ui/usage-panel.ts  ui/tasks-panel.ts  ui/mcp-panel.ts  ui/render.ts
@@ -287,7 +287,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 
 **Router（server/router/）**
 
-C-1 的 Router 层（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list` 的标题见 `handlers.ts`）。
+C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list` 的标题见 `handlers.ts`）。
 
 - `worker.ts`：worker 的身份和标题。
   - `ROUTER_ID` 是根对话 #1。`isWorker()`：除 #1 以外记录里没有 `owner` 的对话。`workerLabel()` 写 `#12《车险》`，没有标题时只写 `#12`。
@@ -309,7 +309,8 @@ C-1 的 Router 层（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list`
 - `tool.ts`：`createWorkerTool(timeZone)` 建 `worker`：参数用 pi-schema 写成一层，`prepareArguments` 把数字的 `id` 转成文字；按顺序执行，不声明可以重跑；结果和出错用中文，`details` 给 CLI 的调用行用（`cli/ui/render.ts` 的 `workerArgument()`）。
   - `create()`、`send()`：先在提交外检查参数（标题是"日常"时 `checkDailyTitle()` 用 `dailyId()` 读《日常》的编号，不是给它自己的就出错）、读 Router 的模型（`api.agent()`）和标题（`storedTitle()`），再在一次 `api.commit()` 里先读（`checkedTitle()`、`carriedMessages()`）、后写（建对话、`configure()`、`WorkerDoc`、`tx.createTask(dispatchTask)`，属于 #1、标成后台）。消息由派活任务放：一次提交只能放一条消息，而且要排在第一次写表之前（阶段文档 9.1）。
   - `stop()`：在只读提交里读 `LiveDoc`、`InboxDoc` 判断忙不忙，忙时 `api.conversation(id).abort()`。`list()` 用 `readStatuses()` 和 `statusLine()`。
-- `extension.ts`：`routerExtension({ dataDir, log, now, harness })` 生成扩展 `tga-router`：片段 `router`、`router_md`，工具 `worker`，任务 `dispatchTask`，`GenerationTask` 的 `beforeRequest` 钩子先 `Cards.attach()`、再用 `extension.ts` 的 `stampMessage()` 加时间标记。`harness` 是函数：扩展在 Harness 打开之前装，卡片用到时才取。
+- `compaction.ts`：Router 压缩时的摘要（C-2）。`summaryRecord()` 把要压掉的条目写成一行一条的记录（纯函数，测试直接测）；`routerSummary()` 是 `beforeCompact` 钩子调用的：先按 `tga-router.summary.<保留的第一条>` 读这次压缩任务的 `HookApi.memo()`，没有时用 `HookApi.snapshot(AgentDoc)` 里 Router 的模型、`api.models.completeSimple()` 请求一次（`SUMMARY_SYSTEM`、`SUMMARY_INSTRUCTIONS`；`retryAssistantCall()` 加 pi-durable 的默认重试设置，和 `dreaming/request.ts` 一样），写进 memo、记日志再交出 `{ summary }`；写不成时抛错，pi-durable 报告 `extension_error`、用内置的摘要。钩子不能提交，所以用量只记日志。上一次的摘要用 `compaction-summary.ts` 的 `SUMMARY_OPENING` 去掉英文开头。
+- `extension.ts`：`routerExtension({ dataDir, log, now, harness })` 生成扩展 `tga-router`：片段 `router`、`router_md`，工具 `worker`，任务 `dispatchTask`，`GenerationTask` 的 `beforeRequest` 钩子先 `Cards.attach()`、再用 `extension.ts` 的 `stampMessage()` 加时间标记；`CompactionTask` 的 `beforeCompact` 钩子交给 `compaction.ts` 的 `routerSummary()`。`harness` 是函数：扩展在 Harness 打开之前装，卡片用到时才取。
 - `report.ts`：回报。`reportExtension(scan)` 生成扩展 `tga-report`（在默认选用里，Router 不选用）：回报任务 `reportTask(scan)`（`tga.worker-report`，版本 1）和 `GenerationTask` 的 `afterRun` 钩子。
   - 钩子在 #1 和子对话（`api.snapshot(SubagentDoc)` 有 `parent`）上什么都不做，别的对话要求一个回报任务，输入是 pi-durable 给的这一轮的 `{ first, answer, last }`（`runEndTask()`；任务做完之前对话算忙）。
   - 回报任务只有一个阶段 `report`：`runtime.entries()` 读这一轮的条目，找出 `pi.user` 和回答；`scan()`（存储的 `scanSubmissions`，`dreaming/source.ts` 的 `ScanSubmissions`）从新到旧扫这个对话的提交记录，对上这几条用户消息的 `requestId`，都对上就停；`causeOf()` 按前缀认起因，`causeLabel()` 从消息开头那行取编号（`s5200` 这类）；`taskTitle()` 读标题。然后按顺序每条一次 `runtime.commit()`：先在提交里 `submit(tx, { type: "write", … })` 往 #1 写，最后一条和结束任务在同一次提交里。

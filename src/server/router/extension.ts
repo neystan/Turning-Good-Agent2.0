@@ -2,6 +2,7 @@
 // 系统提示的两个片段（基本说明、TGA-Router.md）、唯一的工具 worker、派活任务，以及请求前的钩子：附上卡片、给用户消息加发送时间。
 // Router 不带 TGA.md、笔记的说明、环境说明和 skill 的目录，也不附笔记：这些都在 TGA 扩展里，Router 不选用它。
 import {
+	CompactionTask,
 	defineExtension,
 	type Extension,
 	GenerationTask,
@@ -13,6 +14,7 @@ import {
 import { stampMessage } from "../extension.ts";
 import { SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
 import { Cards } from "./cards.ts";
+import { routerSummary } from "./compaction.ts";
 import { dispatchTask } from "./dispatch.ts";
 import { ROUTER_PROMPT, readRouterMd, routerMdSection } from "./prompt.ts";
 import { createWorkerTool } from "./tool.ts";
@@ -35,7 +37,9 @@ export type RouterOptions = {
  *   读不了时抛错，pi-durable 沿用已经显示的内容，并报告 extension_error（后端日志记一行）；
  * - 工具 worker 和派活任务 tga.dispatch；
  * - beforeRequest 钩子：先附上卡片（Cards.attach()），再给用户消息加上发送时间（和 TGA 扩展的写法一样）；
- *   都只用于这一次请求，存储不变。
+ *   都只用于这一次请求，存储不变；
+ * - beforeCompact 钩子（C-2 的 6.5）：Router 压缩时按 Router 专用的三栏说明写摘要（compaction.ts），写不成时
+ *   抛错，这一次用 pi-durable 内置的摘要。只装在 Router 的扩展里，worker 压缩照旧。
  * 系统时区在建扩展时（后端启动时）读一次。
  */
 export function routerExtension(options: RouterOptions): Extension<ToolRegistration> {
@@ -55,6 +59,10 @@ export function routerExtension(options: RouterOptions): Extension<ToolRegistrat
 					const carded = await cards.attach(messages, api, context);
 					return { messages: carded.map((message) => stampMessage(message, timeZone)) };
 				},
+			}),
+			hook(CompactionTask, {
+				beforeCompact: (compaction, api, context) =>
+					routerSummary(compaction, api, context, { timeZone, log: options.log, now: options.now }),
 			}),
 		],
 	});
