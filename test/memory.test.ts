@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
-import { minuteText } from "../src/server/memory/notes.ts";
 import { MEMORY_SECTION } from "../src/server/memory/tools.ts";
 import * as textFile from "../src/server/text-file.ts";
+import { minuteText } from "../src/shared/time-parts.ts";
 import {
 	ask,
 	calls,

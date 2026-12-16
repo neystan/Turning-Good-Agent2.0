@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { mkdir, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { writeAtomically } from "../../shared/atomic-write.ts";
+import { minuteText, SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import type { Memory } from "../memory/memory.ts";
 import {
 	formatNoteFile,
-	minuteText,
 	type Note,
 	type NoteFiles,
 	type NoteScope,
@@ -14,7 +14,6 @@ import {
 	sourceLine,
 	withNote,
 } from "../memory/notes.ts";
-import { SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
 import { normalizeText, readRawText, restoreFormat } from "../text-file.ts";
 import { lineChanges, tgaMdPath } from "../tga-md.ts";
 import type { BatchResult } from "./plan.ts";

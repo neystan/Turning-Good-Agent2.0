@@ -6,7 +6,7 @@ import { withoutHeaderLine } from "../src/server/header-line.ts";
 import { userText } from "../src/server/memory/recall.ts";
 import { CRON_USAGE, checkCron, lateText, nextRun } from "../src/server/schedule/cron.ts";
 import { deliveryText } from "../src/server/schedule/task.ts";
-import { dateTimeText } from "../src/shared/time-parts.ts";
+import { dateTimeText, minuteText } from "../src/shared/time-parts.ts";
 
 const SHANGHAI = "Asia/Shanghai";
 const BERLIN = "Europe/Berlin";
@@ -124,6 +124,13 @@ describe("时间的写法", () => {
 		expect(dateTimeText(ms("2026-12-12T09:00:00+08:00"), SHANGHAI)).toBe("2026-12-12 周六 09:00");
 		expect(dateTimeText(ms("2026-12-12T09:00:59+08:00"), SHANGHAI)).toBe("2026-12-12 周六 09:00");
 		expect(dateTimeText(ms("2026-12-12T09:00:00+08:00"), BERLIN)).toBe("2026-12-12 周六 02:00");
+	});
+
+	it("记忆的来源里的时间：写到分钟，不带星期和时差；按给定时区，跨年也对", () => {
+		const time = Date.UTC(2026, 11, 10, 12, 15, 59);
+		expect(minuteText(time, SHANGHAI)).toBe("2026-12-10 20:15");
+		expect(minuteText(time, "UTC")).toBe("2026-12-10 12:15");
+		expect(minuteText(Date.UTC(2026, 11, 31, 16, 0), SHANGHAI)).toBe("2027-01-01 00:00");
 	});
 
 	it("晚了多少：不到 60 秒不写；为零的单位不写，不到 1 分钟的零头舍掉", () => {

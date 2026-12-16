@@ -10,9 +10,10 @@ import {
 	ROOT_CONVERSATION_ID,
 	type Tx,
 } from "@earendil-works/pi-durable";
+import { minuteText } from "../../shared/time-parts.ts";
 import { titleOf } from "../conversations.ts";
 import { dispatchOrigin, withoutDispatchTail } from "../header-line.ts";
-import { charCount, minuteText } from "./notes.ts";
+import { charCount } from "./notes.ts";
 import type { IndexedMessage } from "./search-index.ts";
 
 /** 补索引时每批读多少条条目（一次只读提交）：第 1 步实测，一批最慢约 80 毫秒。 */

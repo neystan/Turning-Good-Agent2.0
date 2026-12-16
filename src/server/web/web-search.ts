@@ -15,8 +15,8 @@ import {
 	toLlmContent,
 } from "@earendil-works/pi-mcp";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
+import { clip } from "../../shared/text.ts";
 import { connectWithin, isConnectionFailure } from "../mcp/connect.ts";
-import { clip } from "./clip.ts";
 import { errorReason } from "./error-reason.ts";
 
 const EXA_URL = "https://mcp.exa.ai/mcp";

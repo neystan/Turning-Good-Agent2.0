@@ -11,8 +11,8 @@ import {
 	section,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { stampMessage } from "../extension.ts";
-import { SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
 import { Cards } from "./cards.ts";
 import { routerSummary } from "./compaction.ts";
 import { dispatchTask } from "./dispatch.ts";

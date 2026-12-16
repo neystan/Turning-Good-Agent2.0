@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createEditTool, createWriteTool } from "@earendil-works/pi-durable/tools";
-import { timeParts } from "../shared/time-parts.ts";
+import { SYSTEM_TIME_ZONE, timeParts } from "../shared/time-parts.ts";
 import { bashWrap } from "./background/bash.ts";
 import { backgroundTask } from "./background/command.ts";
 import { isCompactionSummary } from "./compaction-summary.ts";
@@ -26,7 +26,6 @@ import { SANDBOX_WORKSPACE, WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
 import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools.ts";
 import { relayTask } from "./relay.ts";
-import { SYSTEM_TIME_ZONE } from "./schedule/cron.ts";
 import { scheduleTask } from "./schedule/task.ts";
 import { type AbortTask, createScheduleTool } from "./schedule/tool.ts";
 import { type Skills, skillsSection } from "./skills/catalog.ts";

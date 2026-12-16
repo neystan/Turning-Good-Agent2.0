@@ -4,11 +4,10 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type AssistantMessage, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { Conversation, TaskId } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
-import { minuteText } from "../src/server/memory/notes.ts";
 import { CRON_USAGE, checkCron, nextRun } from "../src/server/schedule/cron.ts";
 import { liveSchedules } from "../src/server/schedule/tool.ts";
 import type { Server } from "../src/server/serve.ts";
-import { dateTimeText } from "../src/shared/time-parts.ts";
+import { dateTimeText, minuteText } from "../src/shared/time-parts.ts";
 import { FakeClock } from "./fixtures/fake-clock.ts";
 import {
 	ask,

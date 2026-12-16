@@ -13,7 +13,7 @@ import {
 	type Submission,
 	type TaskRuntime,
 } from "@earendil-works/pi-durable";
-import { clip } from "./web/clip.ts";
+import { clip } from "../shared/text.ts";
 
 /** 任务种类，存在任务记录的 kind 里；子 agent 的上限按它找。 */
 export const RELAY_KIND = "tga.relay";

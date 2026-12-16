@@ -68,7 +68,7 @@ src/
 │            subagent/child.ts  subagent/text.ts  subagent/tool.ts
 │            router/worker.ts  router/prompt.ts  router/dispatch.ts  router/cards.ts  router/tool.ts  router/compaction.ts  router/extension.ts  router/report.ts
 │            skills/catalog.ts  skills/builtin.ts  skills/builtin/<名字>/SKILL.md
-│            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts  web/clip.ts
+│            web/address.ts  web/download.ts  web/extract.ts  web/extract-thread.ts  web/web-fetch.ts  web/web-search.ts  web/error-reason.ts
 └─ cli/      cli.ts  config.ts  connection.ts  commands.ts  ui/app.ts  ui/add-provider.ts  ui/info-panel.ts  ui/usage-panel.ts  ui/tasks-panel.ts  ui/mcp-panel.ts  ui/render.ts
 test/
 ├─ *.test.ts
@@ -147,7 +147,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
       - 本机模式下再把环境变量换成 `filterEnv()` 过滤后的副本（去掉名字含 KEY、TOKEN、SECRET、PASSWORD 的），加上前一条的变量和调用方传的，用 `inheritEnv: false` 交给父类；调用方本来就不继承时不加副本。本机的守护进程带着后端的全部环境变量，所以不能让命令继承它；容器里的守护进程只有容器自己的，照常继承，前一条的变量叠加在上面。
   - `EnvConnection` 是 pi-env 的 `Connection` 的子类，只改出错说明：`info()`、`session()`、`request()` 抛出连接类的失败（`isConnectionLost()`）时，换成"执行环境不可用：<原因>"。执行环境的每个操作都经过这三个方法，所以读、写、编辑、bash 的说明一起变。`lostReason()` 从 pi-env 的说明里取出一行原因，导出给测试用；它认 pi-env 1.5.0 在启动命令的输出前面加的那一行 `remote stderr:`。
   - `logOutput()` 把 pi-env 交出的诊断输出逐行写进后端日志：去掉控制序列和控制字符，开头加"执行环境："，截到 200 个字符。
-- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, skills, abortTask, dreaming)` 生成。worker 和子对话选用它，Router 不选用（`harness.ts`）。片段、时间标记、定时任务和后台命令共用 `schedule/cron.ts` 在后端启动时读到的系统时区。
+- `extension.ts`：TGA 的扩展 `tga`，由 `tgaExtension(dataDir, web, memory, skills, abortTask, dreaming)` 生成。worker 和子对话选用它，Router 不选用（`harness.ts`）。片段、时间标记、定时任务和后台命令共用 `shared/time-parts.ts` 的 `SYSTEM_TIME_ZONE`（后端启动时读到的系统时区）。
   - 工具：`createWebSearchTool(web.exa)`、`createWebFetchTool(web.fetch, web.log)`、`createEditTgaMdTool(dataDir)`、`createNoteTool(memory)`、`createRecallTool(memory)`、`createScheduleTool(schedule, timeZone, abortTask)` 和 `createSubagentTool(relay)`，按这个顺序。CodingTools 先装，新加的工具都排在工具清单的最后，pi-durable 对已有的对话只是加上它们。
   - 任务：定时任务的定义 `scheduleTask(timeZone)`（`schedule/task.ts`）和后台命令的定义 `backgroundTask(timeZone)`（`background/command.ts`）放在扩展的 `tasks` 里，还有送信任务 `relayTask(subagentReport)`（`relay.ts`，送回的消息按 `subagent/text.ts` 写）和锚任务 `anchorTask`（`subagent/child.ts`），pi-durable 按名字 `tga.schedule`、`tga.bg-command`、`tga.relay`、`tga.subagent-anchor` 找到它们；同一个定义也交给建任务的工具用（`schedule` 工具、改装后的 bash、`subagent` 工具）。记忆整理任务的定义 `dreaming`（`tga.dreaming`）由 `serve.ts` 用 `dreamingTask()` 建好传进来：任务建在 #1 上，#1 不选用这个扩展，pi-durable 找任务的定义时照样按名字在所有装上的扩展里找到它。后台命令的定义两种系统都装：Windows 上的 bash 不建这种任务，但打开 Linux 上建的 tga.db 时留下的任务照常能结束。
   - `ToolTask` 的 `afterTool` 钩子 `markExternal()` 在网页工具成功时给 `output` 加上 `EXTERNAL_CONTENT_NOTICE`。`mcp__` 开头的工具只要带回服务原文就加上 `MCP_CONTENT_NOTICE`，包括服务给出的工具错误。本地诊断和其他工具结果保持原样。
@@ -186,7 +186,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 **记忆（server/memory/）**
 
 - `notes.ts`：笔记文件的格式，不碰索引、不排队。
-  - 纯函数：`parseNoteFile()` 把一个文件解析成按行的几段（认不出的行原样留着；笔记记下原来的行，没改过的照抄回去），`formatNoteFile()` 写回；`withNote()`、`replacingNote()`、`withoutNote()` 加、换、删一条；`noteMeta()`、`noteLine()` 是括号里的说明和给模型看的一行，`scopeLabel()` 是范围的说法；`minuteText()` 写来源里的时间；`normalizeContent()`、`charCount()` 整理和数内容。
+  - 纯函数：`parseNoteFile()` 把一个文件解析成按行的几段（认不出的行原样留着；笔记记下原来的行，没改过的照抄回去），`formatNoteFile()` 写回；`withNote()`、`replacingNote()`、`withoutNote()` 加、换、删一条；`noteMeta()`、`noteLine()` 是括号里的说明和给模型看的一行，`scopeLabel()` 是范围的说法；`normalizeContent()`、`charCount()` 整理和数内容。
   - 编号：来源行开头的编号；没有来源行（手写的）、来源行改坏了、编号和别的文件重了的，用 `handwrittenId()` 按内容算。解析时传入别的文件已占用的编号（`taken`），所以解析的先后（`byScope()`：global 在前，对话按编号从小到大）决定重复的编号归谁。
   - `NoteFiles`：内存里的笔记文件。`refresh(scopes)` 比较文件的大小和修改时间（`fileStamp()`，纳秒）；有变了的，再把其他笔记文件也比一遍，变了的放进同一轮，按 `byScope()` 的顺序重新读、解析，这一轮的文件旧内容里的编号不算占用（手工把一条笔记剪到另一个文件时，不会和旧内容里的自己撞上编号），返回重新读过的范围；读不了的记一行日志、记下原因，下一次 `refresh()` 不管文件变没变都再读一次（一时的读错误自己恢复），文件和原因都没变时不重复记日志。`state()` 给出一个范围现在的大小、修改时间和笔记，读不了的给不出，调用方就不动它的索引。`file()` 在读不了时抛错，免得在读不了的文件上改写；`find()` 按编号在所有文件里找；`write()` 恢复 BOM 和换行，经 `writeAtomically()` 写入，第一次写时建目录（0o700）。
 - `search-index.ts`：全文索引 `memory/index.db`，用 `node:sqlite` 的同步接口。
@@ -211,7 +211,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `#recordsOf()` 是 `attach()` 和 `attachedNotes()` 取附上记录的入口：还没核对过的对话，先 `#refresh("all")`，按编号在所有笔记文件里找；找不到、笔记文件又都读得了的，用 `#purge()` 从这个对话的记录里清掉，记成核对过；有笔记文件读不了（`NoteFiles.anyUnreadable()`）或者没清成时，返回去掉这几条的副本，下次再核对。删笔记时没清成的记录、索引重建以后比不出的手工删除，都靠它挡住。
   - `attachedNotes()` 给协议的请求用；`onAttached()` 登记监听者，写了有笔记的记录、`#purge()` 改了记录时由 `#emit()` 通知（网关推送）。
   - `backfill()` 补对话的索引：一次只读提交读出各对话最新的条目编号，和 `historyProgress()` 一样的不扫；要补的每批读 `BACKFILL_BATCH` 条、写进索引，再用 `setImmediate()` 让出事件循环。只收条目自己的对话编号等于这个对话的。`startBackfill()` 在后台补一次，补进了消息时记一行日志；`stopBackground()` 设上 `#closing`，正在补的补完这一批就停，等它停下。`searchHistory()` 先 `backfill()` 再查（BM25，没有结果再按字面），每条带上标题、时间和 `snippet()`；`readHistory()` 交给 `readStretch()`。
-  - `addNote()`、`editNote()`、`deleteNote()` 写文件、更新索引，`deleteNote()` 再交给 `#purge()` 从各对话的附上记录里清掉这一条；来源由 `#source()` 从调用方给的 `Writer`（对话、条目、时钟）生成，时间按启动时读到的系统时区写。`searchNotes()` 先 BM25，没有结果再按字面。命中的编号回到 `NoteFiles` 里取笔记，读不了的文件里的不返回。
+  - `addNote()`、`editNote()`、`deleteNote()` 写文件、更新索引，`deleteNote()` 再交给 `#purge()` 从各对话的附上记录里清掉这一条；来源由 `#source()` 从调用方给的 `Writer`（对话、条目、时钟）生成，时间按 `SYSTEM_TIME_ZONE`（`shared/time-parts.ts`）写，`Memory` 不自己取时区。`searchNotes()` 先 BM25，没有结果再按字面。命中的编号回到 `NoteFiles` 里取笔记，读不了的文件里的不返回。
   - 笔记的向量（B-5b）：`startVectors(load)` 在后台拿到向量器（`Vectorizer`），在队列里读出存着的向量（`vectorModel()` 和向量器的名字不同就先 `resetVectors()`）放进内存（`#vectors`：编号 → 内容的哈希和向量），`#refresh("all")` 以后用 `#checkVectors()` 把还没有向量、内容变了的放进待算（`#pendingVectors`），再 `#kickFill()`；加载失败记一行日志，这次运行照关键词。`#fillVectors()` 在后台一条一条补算：在队列里取笔记，在队列外算（向量器自己排队），回到队列里内容没变才存（`#storeVector()`），每条之间 `setImmediate()`。`#kickFill()` 保证同一时间只有一个补算的循环，把它并进 `#vectorWork`；`vectorsIdle()` 等 `#vectorWork` 做完（关闭和测试用）。`stopBackground()` 另外中止加载（`#stop`）、等向量的工作停下，再关掉向量器。
   - 三处用打分（`scoring.ts` 的 `rank()`，候选由 `#ranked()` 从 `NoteFiles` 取、关键词分用 BM25 前 `KEYWORD_CANDIDATES` 条）：`#attachable()` 取 ≥ `ATTACH_MIN_SCORE` 的前 `ATTACH_LIMIT` 条；`searchNotes()` 取分数大于 0 的前 `limit` 条；`addNote()` 先 `#embedNote()` 当场算新笔记的向量，再在全局和写它的对话里取 ≥ `SIMILAR_MIN_SCORE` 的前 `SIMILAR_LIMIT` 条（开头先 `#refresh()` 这两个范围）。`textVector()` 算用户消息和搜索词的向量，没有向量器或出错（记一行日志）时为 `undefined`，这时三处照 B-5 的关键词；后台整理给候选算临时向量也用它（`dreaming/batches.ts`），算出来的不存进笔记索引。`editNote()` 也 `#embedNote()`；`deleteNote()` 和 `#refresh()` 发现的手工删除连同向量一起删。
 - `scoring.ts`：打分（B-5b）。`vectorScore()` 把余弦相似度 0.80–0.95 换到 0–1，`keywordScore()` 把 BM25 的分数 b 换成 b ÷ (b + 10)，`rank()` 按 0.7 × 向量分 + 0.3 × 关键词分给候选排序，只要分数大于 0 的。`ATTACH_MIN_SCORE`（0.45）、`SIMILAR_MIN_SCORE`（0.8）、`KEYWORD_CANDIDATES`（50）是常量，不做成配置。
@@ -346,7 +346,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
 - `extract.ts`：`extractArticle()` 用 linkedom 解析 HTML，插入或补全 `<base>`，交给 Readability 找正文，再用 Turndown 转成 Markdown。`parseDocument()` 先看有没有根元素、再读 body：没有根元素（空页面、只有注释等，这时读 body 会抛错）或 body 是空的页面，包上 `<body>` 再解析一次。Turndown 的实例和规则在模块里建一次。它在提取正文的线程里运行，主线程不加载它。
 - `extract-thread.ts`：提取正文的线程入口。`web-fetch.ts` 的线程池在单独的线程里加载它，默认导出的函数对每个任务调用一次 `extractArticle()`；结果和抛出的异常经结构化克隆传回主线程。`ExtractTask` 是交给线程的任务（解码后的 HTML 和最终网址）。
 - `web-fetch.ts`：`createWebFetchTool(options, log)` 建 web_fetch。下载器在这里建一次，所有对话共用。
-  - `readPage()` 先自己下载、按内容类型处理（`handle()`），需要时改用 Jina（`readWithJina()`，走同一个下载器）；`finish()` 写结果开头几行（标题用 `clip()` 截到 200 个字符），用 `truncate()` 截断，全文经这次调用的执行环境（`api.env.writeFile()`）写进工作文件夹。
+  - `readPage()` 先自己下载、按内容类型处理（`handle()`），需要时改用 Jina（`readWithJina()`，走同一个下载器）；`finish()` 写结果开头几行（标题用 `shared/text.ts` 的 `clip()` 截到 200 个字符），用 `truncate()` 截断，全文经这次调用的执行环境（`api.env.writeFile()`）写进工作文件夹。
   - 正文提取的线程池（piscina）整个模块一个，`extractInThread()` 第一次调用时才建：一开始没有线程，最多 2 个，空闲 30 秒的线程退出。空闲的线程不拖住进程退出，所以后端关闭时不用专门关它；正在提取的线程，在 Harness 关闭、中止正在执行的工具时随之结束。
   - 提取正文经过 `extractOrNothing()`：把开发者的中止信号和 10 秒的超时合起来交给 piscina，触发时 piscina 结束正在执行的线程（排队中的移出队列）。开发者中止时抛"已中止"；超时或出错都当作没有提取到正文、改用 Jina，交给 `log` 记一行（写任务编号，不写网址）。`log` 由 `startServer()` 经 `WebTools` 传进来。
   - `WebFetchOptions` 是只给测试用的参数：地址规则、DNS 解析、Jina 的地址、下载超时、提取超时、换掉线程里执行的文件。
@@ -354,7 +354,6 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
   - `ExaConnection` 管 Exa 的连接：第一次搜索时用 pi-mcp 的 `McpClient` 加 `StreamableHttpTransport` 连接，之后复用；同时到达的搜索共用一次连接过程。连接层面的失败（`isConnectionFailure()`）丢掉客户端，重连再试一次。整个连接过程由 `mcp/connect.ts` 的 `connectWithin()` 限时，和单个请求的超时一样：pi-mcp 只给 initialize 设了超时，之后的 notifications/initialized 没有；到时关闭客户端，按 `McpTimeoutError` 出错，不重试。等连接时用 chord 的 `awaitWithContext()`，中止只结束这一次等待。连接过程一建好就挂一个空的 `catch`：开始时中止信号已经触发的调用不等它，没有别的调用在等时，连接失败会成为未处理的拒绝，Node 会因此结束后端进程。`close()` 断开，之后不再连接。`ExaOptions` 是只给测试用的地址和超时。
   - `createWebSearchTool()` 建 web_search；`describeFailure()` 把 pi-mcp 的错误换成中文说明。出错说明里 Exa 给的文字经过 `firstLine()`：只取第一行，截到 200 个字符。
 - `error-reason.ts`：`errorReason()` 取错误的原因，`AggregateError`（一个主机名的几个地址都连不上）时列出每个地址的原因。两个工具共用。
-- `clip.ts`：`clip()` 把文字截到固定长度（按码点算），末尾加"…"。web_fetch 的标题和 web_search 出错说明里 Exa 的文字共用。
 
 **共用（shared/）**
 
@@ -362,8 +361,8 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
   - `writeAtomically()` 先写同一目录的临时文件 `<文件名>.<UUID>.tmp`（0o600）并落盘，再用 `renameWithRetry()` 改名替换：Windows 上遇到 EPERM、EACCES、EBUSY 时稍等再试，最多 10 次，按次数算、不按时间（后端被同步任务占住时计时器等不到）。失败时删掉临时文件，再把错误抛出去。后端的 models.json、TGA.md、笔记文件和 CLI 的配置文件共用。
   - 路径是符号链接时，`resolveTarget()` 先用 `realpath()` 找到它最终指向的文件，临时文件写在那个文件旁边，改名替换的也是它，链接保留；解析不了时（比如文件还不存在）用给定的路径。npm 的 write-file-atomic 也这样做。
   - `removeLeftoverTemps()` 删掉一个文件上次没写完留下的临时文件（进程在写入中途被强行结束时会留下），删不掉的交给日志，不抛错。它也经 `resolveTarget()`，到临时文件实际所在的目录去找。`startServer()` 拿到单实例锁以后，对 models.json 和 TGA.md 各调一次；CLI 不清理配置文件的残留（SPEC 第 2 节）。`removeLeftoverTempsIn()` 删掉一个目录里所有的残留临时文件，不进子目录，给里面文件很多的 `memory/` 用（`Memory.open()` 调用）。
-- `time-parts.ts`：只用 JavaScript 自带的 `Intl`，`server/` 和 `cli/` 都用它。`dateTimeText()` 写成 `2026-12-12 周六 09:00`（定时任务的时间、后台命令的起于几点）；`durationText()` 写用时（为零的单位不写、满 1 小时不写秒，后台命令和子 agent 的用时、时限）。`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。后端的时间标记（`extension.ts`）、定时任务（`schedule/`）、后台命令（`background/command.ts`）和 CLI 的 `schedule` 结果行（`ui/render.ts`）都用它。
-- `text.ts`：处理文字的小函数，只用 JavaScript 自带的功能，`server/` 和 `cli/` 都可以用。`collapseSpaces()` 把连续的空白（包括换行）合成一个空格、去掉首尾空白；`charCount()` 按码点数字数。要放进一行的文字（标题、备注、摘要）先经 `collapseSpaces()`。
+- `time-parts.ts`：只用 JavaScript 自带的 `Intl`，`server/` 和 `cli/` 都用它。`dateTimeText()` 写成 `2026-12-12 周六 09:00`（定时任务的时间、后台命令的起于几点）；`durationText()` 写用时（为零的单位不写、满 1 小时不写秒，后台命令和子 agent 的用时、时限）；`minuteText()` 写成 `2026-12-10 20:15`（笔记的来源、搜对话的结果、定时任务清单里的建于几点）。`SYSTEM_TIME_ZONE` 是进程启动时读到的系统时区，后端的时间标记、定时任务、记忆和记忆整理都用这一个。`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。后端的时间标记（`extension.ts`）、定时任务（`schedule/`）、后台命令（`background/command.ts`）和 CLI 的 `schedule` 结果行（`ui/render.ts`）都用它。
+- `text.ts`：处理文字的小函数，只用 JavaScript 自带的功能，`server/` 和 `cli/` 都可以用。`collapseSpaces()` 把连续的空白（包括换行）合成一个空格、去掉首尾空白；`charCount()` 按码点数字数；`clip()` 把文字截到固定长度（按码点算），末尾加"…"，网页标题、Exa 的出错说明、后台命令和子 agent 的摘要都用它。要放进一行的文字（标题、备注、摘要）先经 `collapseSpaces()`。
 
 **CLI（cli/）**
 

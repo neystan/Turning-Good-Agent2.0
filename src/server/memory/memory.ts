@@ -10,6 +10,7 @@ import { setImmediate } from "node:timers/promises";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Cursor, EntryId, EntryRecord, Page } from "@earendil-works/pi-durable";
 import { removeLeftoverTempsIn } from "../../shared/atomic-write.ts";
+import { minuteText, SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
 import { DIMENSIONS, type EmbedKind, type Vectorizer } from "./embedder.ts";
 import {
@@ -25,7 +26,6 @@ import {
 } from "./history.ts";
 import {
 	byScope,
-	minuteText,
 	type Note,
 	NoteFiles,
 	type NoteScope,
@@ -167,7 +167,6 @@ export class Memory {
 	readonly #files: NoteFiles;
 	readonly #index: SearchIndex;
 	readonly #records: AttachedRecords;
-	readonly #timeZone: string;
 	readonly #log: (line: string) => void;
 	readonly #listeners = new Set<(event: AttachedEvent) => void>();
 	#queue: Promise<unknown> = Promise.resolve();
@@ -194,7 +193,6 @@ export class Memory {
 		this.#files = new NoteFiles(dir, log);
 		this.#index = index;
 		this.#records = new AttachedRecords(join(dir, "attached"), log);
-		this.#timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 		this.#log = log;
 	}
 
@@ -373,7 +371,7 @@ export class Memory {
 			return found.map((message) => ({
 				message,
 				title: this.#index.historyTitle(message.conversationId),
-				when: minuteText(message.time, this.#timeZone),
+				when: minuteText(message.time, SYSTEM_TIME_ZONE),
 				snippet: snippet(message.content, needles),
 			}));
 		});
@@ -387,7 +385,7 @@ export class Memory {
 		after: number,
 		titleFor?: TitleFor,
 	): Promise<HistoryStretch> {
-		return readStretch(read, entryId, before, after, this.#timeZone, titleFor);
+		return readStretch(read, entryId, before, after, SYSTEM_TIME_ZONE, titleFor);
 	}
 
 	/** 有新的附上记录、或者删笔记让某条记录变了时调用 listener（网关推送给 CLI）。返回取消的函数。 */
@@ -793,7 +791,7 @@ export class Memory {
 		return {
 			conversationId: writer.conversationId,
 			...(writer.entryId === undefined ? {} : { entryId: writer.entryId }),
-			time: minuteText(writer.time, this.#timeZone),
+			time: minuteText(writer.time, SYSTEM_TIME_ZONE),
 		};
 	}
 

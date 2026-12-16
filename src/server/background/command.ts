@@ -8,10 +8,10 @@ import { stripVTControlCharacters } from "node:util";
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineTask, type RunningTask, type TaskRuntime } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { clip } from "../../shared/text.ts";
 import { dateTimeText, durationText } from "../../shared/time-parts.ts";
 import { type Place, WorkspaceEnv } from "../execution-env.ts";
 import { BACKGROUND_HEADER, HEADER_END } from "../header-line.ts";
-import { clip } from "../web/clip.ts";
 
 /** 任务种类，存在任务记录的 kind 里；上限按它找。 */
 export const BACKGROUND_KIND = "tga.bg-command";

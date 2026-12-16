@@ -7,9 +7,9 @@ import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall, type Messag
 import type { Conversation } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
 import { snippet } from "../src/server/memory/history.ts";
-import { minuteText } from "../src/server/memory/notes.ts";
 import { dispatchContent } from "../src/server/router/dispatch.ts";
 import { WorkerDoc } from "../src/server/router/worker.ts";
+import { minuteText } from "../src/shared/time-parts.ts";
 import { ask, calls, entries, newConversation, results, start, tempDataDir } from "./fixtures/memory-server.ts";
 
 const systemZone = Intl.DateTimeFormat().resolvedOptions().timeZone;

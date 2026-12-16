@@ -1,8 +1,8 @@
 // 子 agent（阶段文档 B-7 的 6.5、6.7）不碰后端的部分：编号、一段话的开头、送回主对话的三种消息、子 agent 的说明。
+import { clip } from "../../shared/text.ts";
 import { durationText } from "../../shared/time-parts.ts";
 import { HEADER_END, SUBAGENT_HEADER, SUBAGENT_NOTICE } from "../header-line.ts";
 import type { RelayInput, RelayResult } from "../relay.ts";
-import { clip } from "../web/clip.ts";
 
 /** 开头那行里，它在回答的那条消息最多写几个字。 */
 export const PREVIEW_LIMIT = 30;

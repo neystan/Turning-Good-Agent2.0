@@ -9,8 +9,7 @@ import {
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { dateTimeText } from "../../shared/time-parts.ts";
-import { minuteText } from "../memory/notes.ts";
+import { dateTimeText, minuteText } from "../../shared/time-parts.ts";
 import { latestUserEntry } from "../memory/tools.ts";
 import { checkCron } from "./cron.ts";
 import {

@@ -1,8 +1,9 @@
 // B-10：所有主对话共用一个整理模型和一份后台调度。进度按对话编号分开，和客户端当前看的对话无关。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineTask, type Harness, type ModelRef, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { latestEntries } from "../memory/history.ts";
-import { nextRun, SYSTEM_TIME_ZONE } from "../schedule/cron.ts";
+import { nextRun } from "../schedule/cron.ts";
 import { errorCode } from "../text-file.ts";
 import { type Checkpoint, runDreaming, type Services } from "./run.ts";
 import { DreamingDoc } from "./state.ts";

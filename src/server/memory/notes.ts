@@ -288,28 +288,6 @@ export function noteLine(note: Note, current?: number): string {
 	return `- ${note.content}${noteMeta(note, current)}`;
 }
 
-/** 各时区"年-月-日 时:分"的格式化器，每个时区只建一次。 */
-const minuteFormatters = new Map<string, Intl.DateTimeFormat>();
-
-/** 来源里的时间：按给定的时区写成 YYYY-MM-DD HH:mm，不带时差。 */
-export function minuteText(timestamp: number, timeZone: string): string {
-	let format = minuteFormatters.get(timeZone);
-	if (format === undefined) {
-		format = new Intl.DateTimeFormat("en-US", {
-			timeZone,
-			year: "numeric",
-			month: "2-digit",
-			day: "2-digit",
-			hour: "2-digit",
-			minute: "2-digit",
-			hourCycle: "h23",
-		});
-		minuteFormatters.set(timeZone, format);
-	}
-	const parts = Object.fromEntries(format.formatToParts(timestamp).map((part) => [part.type, part.value]));
-	return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
-}
-
 /** 内存里的一个笔记文件：上次读时的大小和修改时间，解析好的内容（文件不存在时没有），原文（写回时恢复 BOM 和换行），读不了时的原因。 */
 type Cached = {
 	readonly stamp: string | undefined;

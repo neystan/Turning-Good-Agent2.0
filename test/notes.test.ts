@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
 	charCount,
 	formatNoteFile,
-	minuteText,
 	type Note,
 	normalizeContent,
 	noteLine,
@@ -193,12 +192,5 @@ describe("括号里的说明", () => {
 		expect(noteLine({ ...recorded, scope: 12 }, 12)).toBe(
 			"- 用户的车险 2027-03-15 到期。（n5130，本对话，记于 2026-12-10，对话 12 条目 5123）",
 		);
-	});
-
-	it("来源里的时间按给定的时区写到分钟，不带时差", () => {
-		const time = Date.UTC(2026, 11, 10, 12, 15, 59);
-		expect(minuteText(time, "Asia/Shanghai")).toBe("2026-12-10 20:15");
-		expect(minuteText(time, "UTC")).toBe("2026-12-10 12:15");
-		expect(minuteText(Date.UTC(2026, 11, 31, 16, 0), "Asia/Shanghai")).toBe("2027-01-01 00:00");
 	});
 });

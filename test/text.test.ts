@@ -1,6 +1,6 @@
-// 处理文字的小函数（src/shared/text.ts）：合并空白、按码点数字数。
+// 处理文字的小函数（src/shared/text.ts）：合并空白、按码点数字数、截到固定长度。
 import { describe, expect, it } from "vitest";
-import { charCount, collapseSpaces } from "../src/shared/text.ts";
+import { charCount, clip, collapseSpaces } from "../src/shared/text.ts";
 
 describe("collapseSpaces", () => {
 	it("换行、回车、制表符和连续的空格都合成一个空格，首尾的空白去掉", () => {
@@ -18,5 +18,14 @@ describe("charCount", () => {
 		expect(charCount("")).toBe(0);
 		expect(charCount("车险abc")).toBe(5);
 		expect(charCount("好😀")).toBe(2);
+	});
+});
+
+describe("clip", () => {
+	it("正好到上限时原样保留，多一个才截断，末尾加…；按码点算，表情不从中间截开", () => {
+		expect(clip("字".repeat(200), 200)).toBe("字".repeat(200));
+		expect(clip("字".repeat(201), 200)).toBe(`${"字".repeat(200)}…`);
+		expect(clip("好😀吗", 2)).toBe("好😀…");
+		expect(clip("", 3)).toBe("");
 	});
 });

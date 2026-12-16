@@ -7,8 +7,8 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { Piscina } from "piscina";
+import { clip } from "../../shared/text.ts";
 import { type AddressRule, checkUrl, isBlockedAddress } from "./address.ts";
-import { clip } from "./clip.ts";
 import {
 	createDownloader,
 	DownloadError,
