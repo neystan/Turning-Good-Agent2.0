@@ -16,7 +16,17 @@ import type { ReadCommit } from "../memory/history.ts";
 import { readStatuses, statusLine } from "./cards.ts";
 import { carriedMessages, dispatchContent, dispatchTask, NOTE_LIMIT, type Notes, PREVIOUS_LIMIT } from "./dispatch.ts";
 import { WORKER_TOOL_DESCRIPTION } from "./prompt.ts";
-import { firstMessageTitle, isWorker, ROUTER_ID, storedTitle, TITLE_LIMIT, WorkerDoc, workerLabel } from "./worker.ts";
+import {
+	DAILY_TITLE,
+	dailyId,
+	firstMessageTitle,
+	isWorker,
+	ROUTER_ID,
+	storedTitle,
+	TITLE_LIMIT,
+	WorkerDoc,
+	workerLabel,
+} from "./worker.ts";
 
 /** 每个动作缺参数时的说明。 */
 const USAGE = {
@@ -59,6 +69,26 @@ function titleOf(raw: string | undefined, required: boolean): string | undefined
 	const count = charCount(title);
 	if (count > TITLE_LIMIT) throw new Error(`title 最多 ${TITLE_LIMIT} 个字，现在 ${count} 个字，写短一点`);
 	return title;
+}
+
+/**
+ * 标题"日常"留给《日常》（阶段文档 C-1 的 9.7）：new 不能用它，send 不能把别的 worker 改成它。实测里 Router 把零碎的话
+ * new 成了第二个、第三个《日常》，只靠说明拦不住。出错时写明《日常》是几号。target 是 send 的对象，new 时为 undefined；
+ * 标题不是"日常"时不读文档。
+ */
+async function checkDailyTitle(
+	api: ToolExecutionApi,
+	context: Context,
+	title: string | undefined,
+	target: ConversationId | undefined,
+): Promise<void> {
+	if (title !== DAILY_TITLE) return;
+	const daily = await dailyId(api, context);
+	if (daily === undefined || target === daily) return;
+	if (target === undefined) {
+		throw new Error(`《日常》已经有了，是 #${daily}：零碎的话用 send 发给它；要新开一块事，换一个具体的标题`);
+	}
+	throw new Error(`标题"日常"留给 #${daily}《日常》，换一个标题`);
 }
 
 /** 一栏备注：去掉首尾空白，只有空白时当作没写；超过 50 个字时出错。 */
@@ -116,6 +146,7 @@ async function checkedTitle(tx: Tx, id: ConversationId, stored: string | undefin
  */
 async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
 	const title = titleOf(args.title, true) as string;
+	await checkDailyTitle(api, context, title, undefined);
 	const notes = notesOf(args);
 	const previous = previousOf(args.previous);
 	const { model } = await api.agent(context);
@@ -135,6 +166,7 @@ async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context)
 async function send(args: WorkerArgs, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
 	const id = idOf(args.id, USAGE.send);
 	const title = titleOf(args.title, false);
+	await checkDailyTitle(api, context, title, id);
 	const notes = notesOf(args);
 	const previous = previousOf(args.previous);
 	const stored = await storedTitle(api, id, context);

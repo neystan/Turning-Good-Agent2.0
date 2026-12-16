@@ -53,6 +53,14 @@ export const RouterDoc = defineDoc<RouterState>({
 	checkpointWhen: () => true,
 });
 
+/**
+ * 《日常》的编号（#1 上的 tga.router）；还没建时为 undefined。读的是已提交的文档，不会新建，所以不能在提交的回调里调用。
+ * 卡片给它那一行加标记、工具 worker 不让别的 worker 叫"日常"时用（阶段文档 C-1 的 9.7）。
+ */
+export async function dailyId(read: DocumentReader, context: Context): Promise<number | undefined> {
+	return (await read.snapshot(RouterDoc, ROUTER_ID, context))?.daily;
+}
+
 /** 是不是 worker：除 #1 以外没有归属的对话。子 agent 的子对话归它的锚任务，不是 worker。 */
 export function isWorker(record: ConversationRecord | undefined): boolean {
 	return record !== undefined && record.id !== ROUTER_ID && record.owner === undefined;

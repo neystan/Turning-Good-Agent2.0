@@ -27,10 +27,12 @@ import { assistantText, unansweredText } from "../relay.ts";
 import { liveSchedules } from "../schedule/tool.ts";
 import { activeChildren } from "../subagent/tool.ts";
 import { errorCode, readRawText } from "../text-file.ts";
-import { firstMessageTitle, isWorker, storedTitle } from "./worker.ts";
+import { dailyId, firstMessageTitle, isWorker, storedTitle } from "./worker.ts";
 
 /** 卡片的第一行。 */
 export const CARD_HEAD = "（以下是现在各 worker 的情况，后端自动附的，不是用户说的）";
+/** 《日常》那一行标在标题后面的话：说明里的"交给《日常》"指的就是它（阶段文档 C-1 的 9.7）。 */
+const DAILY_MARK = "（零碎的话都交给它）";
 /** 回答不超过这么多个字时整段写出，超过时只写开头和结尾。 */
 const ANSWER_FULL = 200;
 /** 开头、结尾各取几个字。 */
@@ -45,6 +47,8 @@ export type WorkerStatus = {
 	readonly id: number;
 	/** 标题（6.4）；没有时为空字符串。 */
 	readonly title: string;
+	/** 是不是《日常》：第一行在标题后面标上 DAILY_MARK。 */
+	readonly daily?: boolean;
 	/** 正在做时是这一轮第一条条目的时间，拿不到时为 null；闲着时没有。 */
 	readonly runningSince?: number | null;
 	/** 最后一条回答的时间；从没回答过时没有。 */
@@ -68,9 +72,9 @@ function clockText(time: number, now: number, timeZone: string): string {
 }
 
 /**
- * 一个 worker 的第一行（6.6）：编号、标题，接着用"｜"隔开的几项状态：在做（几点开始）、闲着（几点答完）或还没有回答过；
- * 上一轮没答成的原因；排着几条消息；后台的子 agent、后台命令、定时任务，为 0 的不写。时间一律写绝对时间，
- * 同一条用户消息的几次请求里卡片的文字不变。list 也用这一行。
+ * 一个 worker 的第一行（6.6）：编号、标题（《日常》后面加标记），接着用"｜"隔开的几项状态：在做（几点开始）、
+ * 闲着（几点答完）或还没有回答过；上一轮没答成的原因；排着几条消息；后台的子 agent、后台命令、定时任务，为 0 的不写。
+ * 时间一律写绝对时间，同一条用户消息的几次请求里卡片的文字不变。list 也用这一行。
  */
 export function statusLine(status: WorkerStatus, now: number, timeZone: string): string {
 	const parts: string[] = [];
@@ -89,7 +93,8 @@ export function statusLine(status: WorkerStatus, now: number, timeZone: string):
 		...(status.schedules > 0 ? [`${status.schedules} 个定时任务在等`] : []),
 	];
 	if (background.length > 0) parts.push(`后台：${background.join("、")}`);
-	return `#${status.id}${status.title === "" ? "" : ` ${status.title}`}｜${parts.join("｜")}`;
+	const mark = status.daily === true ? DAILY_MARK : "";
+	return `#${status.id}${status.title === "" ? "" : ` ${status.title}`}${mark}｜${parts.join("｜")}`;
 }
 
 /**
@@ -201,6 +206,7 @@ async function readRows(tx: Tx): Promise<Row[]> {
 /**
  * 读出所有 worker 现在的情况，按编号排（卡片和 list 用）。read 是只读提交，reader 读已提交的文档：标题从 tga.worker 读，
  * 不在提交里读，免得给没有这个文档的 worker 建一个；没有记着标题的，再开一次提交用第一条用户消息的开头。
+ * 《日常》的编号从 #1 的 tga.router 读，给它那一段标上 daily。
  */
 export async function readStatuses(
 	read: ReadCommit,
@@ -208,6 +214,7 @@ export async function readStatuses(
 	context: Context,
 ): Promise<WorkerStatus[]> {
 	const rows = await read(readRows);
+	const daily = await dailyId(reader, context);
 	const stored = await Promise.all(rows.map((row) => storedTitle(reader, row.id as ConversationId, context)));
 	const missing = rows.filter((_, index) => stored[index] === undefined).map((row) => row.id as ConversationId);
 	const fallback =
@@ -218,7 +225,11 @@ export async function readStatuses(
 					for (const id of missing) titles.set(id, await firstMessageTitle(tx, id));
 					return titles;
 				});
-	return rows.map((row, index) => ({ ...row, title: stored[index] ?? fallback.get(row.id) ?? "" }));
+	return rows.map((row, index) => ({
+		...row,
+		title: stored[index] ?? fallback.get(row.id) ?? "",
+		...(row.id === daily ? { daily: true } : {}),
+	}));
 }
 
 /** 留底的一行：用户消息的时间、它的条目编号（找得到时）和卡片的全文。 */

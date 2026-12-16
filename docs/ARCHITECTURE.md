@@ -293,7 +293,7 @@ C-1 的 Router 层（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list`
   - 文档 `WorkerDoc`（`tga.worker`，对话范围、只留最新、分叉时不带）：`{ title }`，Router 新建 worker 时写，`send` 改名时改。`RouterDoc`（`tga.router`，在 #1 上）：`{ daily }`，《日常》的编号。
   - `storedTitle()` 用 `DocumentReader.snapshot()` 读 `tga.worker`，不在提交里读：提交里的 `tx.doc()` 遇到没有的文档会建一个，读一次标题就给 `/new` 建的 worker 写了一份空文档。`firstMessageTitle()` 在提交里从前往后找第一条 `pi.user`，用 `conversations.ts` 的 `titleOf()`。
   - `shownTitle()`：`/list` 和 `/tasks` 组头上的标题，#1 是 `ROUTER_TITLE`（"Router"），有 `tga.worker` 标题的用它，其余用传进来的第一条用户消息的开头。放在这里而不是 `conversations.ts`：`conversations.ts` 要是引用这里，两个模块就互相引用了（这里用它的 `titleOf()`）。
-  - `ensureDaily()`：一次 `harness.commit()` 里读 `RouterDoc`，没有编号就建没有归属的对话、`configure()` 设模型、写标题、记编号，后端在中间退出也不会建出两个。
+  - `ensureDaily()`：一次 `harness.commit()` 里读 `RouterDoc`，没有编号就建没有归属的对话、`configure()` 设模型、写标题、记编号，后端在中间退出也不会建出两个。`dailyId()` 用 `snapshot()` 读这个编号，给卡片的标记和工具的检查用。
   - `taskTitle()`：派活任务、回报任务在任务里读标题：先 `snapshot()`，没有时开一次只读的 `runtime.commit()`（回调不返回值）取第一条用户消息。
 - `prompt.ts`：`ROUTER_PROMPT`（片段 `router` 的全文）、`WORKER_TOOL_DESCRIPTION`（工具说明，英文）。`readRouterMd()` 用 `text-file.ts` 的 `readRawText()`、`normalizeText()`，读法和 `readTgaMd()` 一样，不存在时是空字符串；`routerMdSection()` 拼片段 `router_md`，只有空白时为 `undefined`。
 - `dispatch.ts`：派活。
@@ -301,12 +301,12 @@ C-1 的 Router 层（规格 3.21；CLI 的显示见 `cli/ui/render.ts`，`/list`
   - `dispatchContent()` 拼放进 worker 的消息：全是文字时拼成一段，有图片时拼成内容列表；备注和提示行用 `header-line.ts` 里的固定文字拼，认的一边（`withoutDispatchTail()`）也在那里，改写法时两边一起变。
   - 派活任务 `dispatchTask`（`tga.dispatch`，版本 1），输入 `{ target, content }`，只有一个阶段 `deliver`：`runtime.conversation(target)` 的 `submit()`（不在提交里，`whenBusy: "steer"`，`requestId` 是 `dispatch:<任务编号>`，重跑时 pi-durable 认出同一条、返回原来的回执），`wait()` 等回执被结算。回执没答成、原因又不是 `aborted` 时，在结束任务的同一次 `runtime.commit()` 里往 #1 写一条 `report.ts` 的 `failedEntry()`（`requestId` 是 `worker-failed:dispatch:<任务编号>`），标题在提交外用 `taskTitle()` 读。对话不在时 `runtime.report()` 记一行；`abort` 以 aborted 结束。照送信任务（`relay.ts`）的写法，但没有截止时间、不送回回答。
 - `cards.ts`：卡片。
-  - `readStatuses()`：一次只读提交（`readRows()`）里扫出所有 worker，读各自的 `LiveDoc`、`InboxDoc`、最近的回答（`latestAnswer()`，从新到旧最多 `ANSWER_PAGES` 页）和后台的活（`liveSchedules()`、`runningCommands()`、`activeChildren()`，和 `/tasks` 同一套）。`pi.live`、`pi.inbox` 是每个对话建好时就有的，用 `tx.doc()` 读不会新建。标题在提交外用 `storedTitle()` 读，没有的再开一次只读提交取第一条用户消息。
-  - `statusLine()`、`answerLines()`、`cardText()` 写文字，纯函数，测试直接测；`list` 也用 `statusLine()`。没答成的原因用 `relay.ts` 的 `unansweredText()`，回答的文字用它的 `assistantText()`。
+  - `readStatuses()`：一次只读提交（`readRows()`）里扫出所有 worker，读各自的 `LiveDoc`、`InboxDoc`、最近的回答（`latestAnswer()`，从新到旧最多 `ANSWER_PAGES` 页）和后台的活（`liveSchedules()`、`runningCommands()`、`activeChildren()`，和 `/tasks` 同一套）。`pi.live`、`pi.inbox` 是每个对话建好时就有的，用 `tx.doc()` 读不会新建。标题在提交外用 `storedTitle()` 读，没有的再开一次只读提交取第一条用户消息；《日常》的编号用 `dailyId()` 读，给它那一段标上 `daily`。
+  - `statusLine()`、`answerLines()`、`cardText()` 写文字，纯函数，测试直接测；`list` 也用 `statusLine()`。带 `daily` 的一段在标题后面加 `DAILY_MARK`。没答成的原因用 `relay.ts` 的 `unansweredText()`，回答的文字用它的 `assistantText()`。
   - `CardRecords` 是 `router/cards.jsonl`，照 `memory/recall.ts` 的 `AttachedRecords`：第一次用到时读进内存（按消息的时间），认不出的行跳过；之后只往末尾加行，加行排成一队。
   - `Cards.attach()` 是 Router 的 `beforeRequest` 钩子调用的：最后一条用户消息（`compaction-summary.ts` 认出的压缩摘要不算）有留底就照原样附上，没有就 `readStatuses()` 现拼、留底再附上。读 tga.db 用 `harness.commit()`（钩子的 `HookApi` 没有提交），读文档用 `HookApi.snapshot()`。
 - `tool.ts`：`createWorkerTool(timeZone)` 建 `worker`：参数用 pi-schema 写成一层，`prepareArguments` 把数字的 `id` 转成文字；按顺序执行，不声明可以重跑；结果和出错用中文，`details` 给 CLI 的调用行用（`cli/ui/render.ts` 的 `workerArgument()`）。
-  - `create()`、`send()`：先在提交外检查参数、读 Router 的模型（`api.agent()`）和标题（`storedTitle()`），再在一次 `api.commit()` 里先读（`checkedTitle()`、`carriedMessages()`）、后写（建对话、`configure()`、`WorkerDoc`、`tx.createTask(dispatchTask)`，属于 #1、标成后台）。消息由派活任务放：一次提交只能放一条消息，而且要排在第一次写表之前（阶段文档 9.1）。
+  - `create()`、`send()`：先在提交外检查参数（标题是"日常"时 `checkDailyTitle()` 用 `dailyId()` 读《日常》的编号，不是给它自己的就出错）、读 Router 的模型（`api.agent()`）和标题（`storedTitle()`），再在一次 `api.commit()` 里先读（`checkedTitle()`、`carriedMessages()`）、后写（建对话、`configure()`、`WorkerDoc`、`tx.createTask(dispatchTask)`，属于 #1、标成后台）。消息由派活任务放：一次提交只能放一条消息，而且要排在第一次写表之前（阶段文档 9.1）。
   - `stop()`：在只读提交里读 `LiveDoc`、`InboxDoc` 判断忙不忙，忙时 `api.conversation(id).abort()`。`list()` 用 `readStatuses()` 和 `statusLine()`。
 - `extension.ts`：`routerExtension({ dataDir, log, now, harness })` 生成扩展 `tga-router`：片段 `router`、`router_md`，工具 `worker`，任务 `dispatchTask`，`GenerationTask` 的 `beforeRequest` 钩子先 `Cards.attach()`、再用 `extension.ts` 的 `stampMessage()` 加时间标记。`harness` 是函数：扩展在 Harness 打开之前装，卡片用到时才取。
 - `report.ts`：回报。`reportExtension(scan)` 生成扩展 `tga-report`（在默认选用里，Router 不选用）：回报任务 `reportTask(scan)`（`tga.worker-report`，版本 1）和 `GenerationTask` 的 `afterRun` 钩子。
