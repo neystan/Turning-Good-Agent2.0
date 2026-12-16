@@ -990,7 +990,7 @@ skill 是针对某类任务的操作手册，格式是 Agent Skills 的 SKILL.md
 
 ### 3.21 Router
 
-阶段 C 的 C-1 做的部分（`docs/phases/done/phase-c-1.md`）；取舍见 DECISIONS 2026-12-15"Router 层（阶段 C）"、2026-12-16"派活不再带前几句"。
+阶段 C 的 C-1 做的部分（`docs/phases/done/phase-c-1.md`）；取舍见 DECISIONS 2026-12-15"Router 层（阶段 C）"、2026-12-16"派活不再带前几句"和"分不清时不问，派错了靠开发者指出"。
 
 **三种对话**
 
@@ -1014,6 +1014,8 @@ skill 是针对某类任务的操作手册，格式是 Agent Skills 的 SKILL.md
    读法和 TGA.md 一样（3.13）：后端不创建它，也没有修改它的工具；每次准备请求时读一次，严格按 UTF-8，去掉 BOM，换行统一；不存在或只有空白时不放；读不了时沿用已经显示的内容，日志记一行 `后台报告 extension_error（…；扩展 tga-router）：…`。
 
 Router 没有 TGA.md、笔记的说明、运行环境和 skill 的目录，不附笔记。用户消息开头照样加发送时间（3.11）。
+
+基本说明里的要求都靠模型照做，后端不检查，只有"标题'日常'留给《日常》"由工具挡住（下面"工具 `worker`"）。分不清时问是尽量做：实测 deepseek-flash 很少问，派错了由开发者说一句"不是这个，是 X 那个"，Router 把这一句发给 X，背景写上派错的那句（DECISIONS 2026-12-16）。
 
 **工具 `worker`**
 
