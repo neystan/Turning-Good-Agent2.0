@@ -91,23 +91,37 @@ export function backgroundFiles(dir: string, taskId: number): BackgroundFiles {
 	return { script: `${base}.sh`, log: `${base}.log`, pid: `${base}.pid`, exit: `${base}.exit` };
 }
 
+/** 只有这些字符的文字写进 shell 命令时不用加引号（Python 标准库 shlex.quote 认的安全字符）。 */
+const SHELL_SAFE = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/**
+ * 把一段文字写成 shell 里的一个词，照 Python 标准库 shlex.quote 的规则：只有安全字符时原样写，否则用单引号包起来，
+ * 里面的单引号写成 '"'"'。本机模式下文件放在系统临时文件夹里，它的路径可能带空格或 shell 的特殊字符，直接拼进命令会被拆开。
+ * 容器里的 /tmp/tga-bg 只有安全字符，写出来和不加引号时一样。
+ */
+export function shellQuote(text: string): string {
+	if (SHELL_SAFE.test(text)) return text;
+	return `'${text.replaceAll("'", `'"'"'`)}'`;
+}
+
 /** 停止命令：结束包装脚本所在的整个进程组（pi-env 给每条命令开一个新会话，包装脚本就是组长，第 1 步核实）。 */
 export function stopCommand(files: BackgroundFiles): string {
-	return `kill -- -$(cat ${files.pid})`;
+	return `kill -- -$(cat ${shellQuote(files.pid)})`;
 }
 
 /**
  * 包装脚本（6.2）：删掉目录里 7 天前的文件；把自己的进程号写进 .pid；用 bash 执行 .sh，输出都写进 .log；
  * 把退出码写进 .exit，以同样的退出码退出。时限交给执行命令时的超时。被停止命令或超时结束时整组被结束，不写 .exit。
- * 用 -mmin 不用 -mtime：-mtime 按整天截断，+7 要满 8 天才删。
+ * 用 -mmin 不用 -mtime：-mtime 按整天截断，+7 要满 8 天才删。路径都经 shellQuote()。
  */
 export function wrapperScript(dir: string, files: BackgroundFiles): string {
+	const q = shellQuote;
 	return [
-		`find ${dir} -maxdepth 1 -type f -mmin +${KEEP_MINUTES} -delete 2>/dev/null`,
-		`echo $$ > ${files.pid}`,
-		`bash ${files.script} > ${files.log} 2>&1`,
+		`find ${q(dir)} -maxdepth 1 -type f -mmin +${KEEP_MINUTES} -delete 2>/dev/null`,
+		`echo $$ > ${q(files.pid)}`,
+		`bash ${q(files.script)} > ${q(files.log)} 2>&1`,
 		"code=$?",
-		`echo $code > ${files.exit}`,
+		`echo $code > ${q(files.exit)}`,
 		"exit $code",
 	].join("\n");
 }

@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall, type Context as ModelContext } from "@earendil-works/pi-ai";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { backgroundDir } from "../src/server/background/command.ts";
+import { backgroundDir, shellQuote } from "../src/server/background/command.ts";
 import { killChild, spawnServer } from "./fixtures/child-server.ts";
 import { ask, calls, entries, newConversation, results, start, tempDataDir } from "./fixtures/memory-server.ts";
 import { connect, createWorker } from "./fixtures/test-client.ts";
@@ -112,7 +112,8 @@ describe.runIf(linux)("后台命令：起、跑完、停、超时", () => {
 			[
 				`后台命令 ${id} 开始跑了，最多跑 30 分；跑完后会收到一条以［后台命令 ${id} …］开头的消息。`,
 				`输出写在 ${dir}/${id}.log，随时可以读。`,
-				`要停掉它：kill -- -$(cat ${dir}/${id}.pid)`,
+				// 系统临时文件夹的路径带空格时（比如设了 TMPDIR），停止命令里的路径带单引号。
+				`要停掉它：kill -- -$(cat ${shellQuote(`${dir}/${id}.pid`)})`,
 			].join("\n"),
 		);
 
@@ -256,11 +257,13 @@ describe.runIf(linux)("后台命令：上限、清理和 Esc", () => {
 		expect(lines.some((line) => line.endsWith("后台命令最多同时跑 10 条，现在已经有 10 条："))).toBe(true);
 		const listed = lines.filter((line) => line.startsWith("- b"));
 		expect(listed).toHaveLength(10);
+		// 路径只有安全字符时不加引号，否则用单引号包起来（shellQuote()）。
+		const quote = shellQuote(dir) === dir ? "" : "'";
 		listed.forEach((line, index) => {
 			const head = index === 0 ? `sleep 30 # ${"x".repeat(49)}…` : "sleep 30";
 			expect(line).toMatch(
 				new RegExp(
-					`^- (b\\d+)（本对话，跑了 (不到 1 秒|\\d+ 秒)）${literal(head)}；停止：kill -- -\\$\\(cat ${literal(dir)}/\\1\\.pid\\)$`,
+					`^- (b\\d+)（本对话，跑了 (不到 1 秒|\\d+ 秒)）${literal(head)}；停止：kill -- -\\$\\(cat ${quote}${literal(dir)}/\\1\\.pid${quote}\\)$`,
 					"u",
 				),
 			);

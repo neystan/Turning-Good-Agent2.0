@@ -20,6 +20,7 @@ import {
 	commandLine,
 	outputTail,
 	reportText,
+	shellQuote,
 	stopCommand,
 	TAIL_LIMIT,
 	wrapperScript,
@@ -125,6 +126,23 @@ describe("文件和包装脚本", () => {
 			"bash /tmp/tga-bg/b5300.sh > /tmp/tga-bg/b5300.log 2>&1",
 			"code=$?",
 			"echo $code > /tmp/tga-bg/b5300.exit",
+			"exit $code",
+		]);
+	});
+
+	it("路径带空格或 shell 的特殊字符时用单引号包起来，里面的单引号另外转义；只有安全字符时原样写", () => {
+		expect(shellQuote("/tmp/tga-bg/b5300.pid")).toBe("/tmp/tga-bg/b5300.pid");
+		expect(shellQuote("/tmp/my dir/b5300.pid")).toBe("'/tmp/my dir/b5300.pid'");
+		expect(shellQuote("/tmp/it's;$(x)/a")).toBe(`'/tmp/it'"'"'s;$(x)/a'`);
+		expect(shellQuote("/tmp/缓存/a")).toBe("'/tmp/缓存/a'");
+		const files = backgroundFiles("/tmp/my dir/tga-bg-1a2b3c4d", 5300);
+		expect(stopCommand(files)).toBe("kill -- -$(cat '/tmp/my dir/tga-bg-1a2b3c4d/b5300.pid')");
+		expect(wrapperScript("/tmp/my dir/tga-bg-1a2b3c4d", files).split("\n")).toEqual([
+			"find '/tmp/my dir/tga-bg-1a2b3c4d' -maxdepth 1 -type f -mmin +10080 -delete 2>/dev/null",
+			"echo $$ > '/tmp/my dir/tga-bg-1a2b3c4d/b5300.pid'",
+			"bash '/tmp/my dir/tga-bg-1a2b3c4d/b5300.sh' > '/tmp/my dir/tga-bg-1a2b3c4d/b5300.log' 2>&1",
+			"code=$?",
+			"echo $code > '/tmp/my dir/tga-bg-1a2b3c4d/b5300.exit'",
 			"exit $code",
 		]);
 	});

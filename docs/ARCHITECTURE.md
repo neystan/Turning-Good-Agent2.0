@@ -257,7 +257,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 **后台命令（server/background/）**
 
 - `command.ts`：后台命令的任务 `backgroundTask(timeZone)`，种类 `BACKGROUND_KIND`（`tga.bg-command`），版本 1；输入是 `BackgroundInput`（送回的对话、命令、时限、建的时间），checkpoint 是 `start`、`check`、`report`（带结局 `BackgroundOutcome`：跑完了、超时、被打断、没能跑起来）。
-  - 文件放在 `backgroundDir(place)`：容器模式 `/tmp/tga-bg`，本机模式是系统临时文件夹里的 `tga-bg-<数据目录路径的哈希前 8 位>`；`backgroundFiles()` 按编号算出 `.sh`、`.log`、`.pid`、`.exit`，`stopCommand()` 是 `kill -- -$(cat <.pid>)`，`wrapperScript()` 是包装脚本（删 7 天前的文件、记进程号、输出进日志、写退出码）。
+  - 文件放在 `backgroundDir(place)`：容器模式 `/tmp/tga-bg`，本机模式是系统临时文件夹里的 `tga-bg-<数据目录路径的哈希前 8 位>`；`backgroundFiles()` 按编号算出 `.sh`、`.log`、`.pid`、`.exit`，`stopCommand()` 是 `kill -- -$(cat <.pid>)`，`wrapperScript()` 是包装脚本（删 7 天前的文件、记进程号、输出进日志、写退出码）。两处的路径都经 `shellQuote()`：照 Python 标准库 `shlex.quote` 的规则，只有安全字符时原样写，否则用单引号包起来（本机模式下系统临时文件夹的路径可能带空格）。
   - `start()`：先用 `clearStaleExit()` 删掉同名的旧 `.exit`（tga.db 换回备份以后编号会重用；删不掉就按"没能跑起来"收尾，不起命令），再 `runtime.commit()` 下一步是 `check`，然后 `run()`：经 `runtime.env()`（`WorkspaceEnv`）写 `.sh`、执行包装脚本，超时交给执行命令的 `timeout`；结局提交进 `report`。阶段的 context 被中止（Harness 关闭）时直接抛出，不提交，重开以后从 `check` 接着做（pi-durable spec 5.2）。
   - `check()`：只读 `.exit`，是整数就是"跑完了"（不知道用了多久），不然是"被打断了"。不起命令。
   - `report()`：删掉 `.pid`，`readTail()` 按位置只读日志最后 `TAIL_BYTES` 个字节（跳过被截开的那个字），`outputTail()` 去掉控制字符、留最后 `TAIL_LIMIT` 个字；`reportText()` 拼消息，在一次 `runtime.commit()` 里 `handle.submit()`（`whenBusy: "steer"`，`requestId` 是 `bg-command:<任务编号>`）并结束。要送到的对话不在时 `runtime.report()` 记一行，以失败结束。
