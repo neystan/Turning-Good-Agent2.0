@@ -1,5 +1,5 @@
 // 送信部件 tga.relay（阶段文档 B-7 的 6.6）：往一个对话送一条消息，等这一条的回答（有截止时间），把结果送回另一个对话。
-// 子 agent 用它把任务和追问送进子对话、把回答送回主对话；阶段 C 的 Router 给 worker 派活时复用。
+// 子 agent 用它把任务和追问送进子对话、把回答送回主对话。
 // 任务属于收回答的对话，标成后台：那个对话的 Esc、空闲等待碰不到它。后端重启以后 deliver 从头重跑，用同一个 requestId 送，
 // pi-durable 认出是同一条，返回原来的回执接着等（第 1 步核实）。
 import type { Context, JsonValue } from "@earendil-works/chord";
@@ -14,6 +14,7 @@ import {
 	type TaskRuntime,
 } from "@earendil-works/pi-durable";
 import { clip } from "../shared/text.ts";
+import { relayAnswerRequestId, relayReportRequestId, relayRequestId } from "./header-line.ts";
 
 /** 任务种类，存在任务记录的 kind 里；子 agent 的上限按它找。 */
 export const RELAY_KIND = "tga.relay";
@@ -156,7 +157,7 @@ async function deliver(task: RelayRecord<"deliver">, runtime: RelayRuntime, cont
 		outcome = { kind: "error", reason: `要送去的对话 ${input.target} 不存在` };
 	} else {
 		const submission = await handle.submit(
-			{ type: "input", content: input.message, whenBusy: "steer", requestId: `relay:${runtime.taskId}` },
+			{ type: "input", content: input.message, whenBusy: "steer", requestId: relayRequestId(runtime.taskId) },
 			context,
 		);
 		const settled = await waitUntil(submission, runtime, input.deadline, context);
@@ -208,7 +209,8 @@ async function report(
 			type: "input",
 			content: format(input, result),
 			whenBusy: "steer",
-			requestId: outcome.kind === "answer" ? `relay-answer:${outcome.answer}` : `relay:${runtime.taskId}:report`,
+			requestId:
+				outcome.kind === "answer" ? relayAnswerRequestId(outcome.answer) : relayReportRequestId(runtime.taskId),
 		});
 		return { status: "terminal", outcome: { status: "completed", result: null } };
 	}, context);

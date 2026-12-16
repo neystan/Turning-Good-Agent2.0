@@ -11,7 +11,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { clip } from "../../shared/text.ts";
 import { dateTimeText, durationText } from "../../shared/time-parts.ts";
 import { type Place, WorkspaceEnv } from "../execution-env.ts";
-import { BACKGROUND_HEADER, HEADER_END } from "../header-line.ts";
+import { BACKGROUND_HEADER, backgroundLabel, backgroundRequestId, HEADER_END } from "../header-line.ts";
 
 /** 任务种类，存在任务记录的 kind 里；上限按它找。 */
 export const BACKGROUND_KIND = "tga.bg-command";
@@ -61,11 +61,6 @@ type BackgroundTaskRecord<P extends BackgroundCheckpoint["phase"]> = RunningTask
 	Extract<BackgroundCheckpoint, { phase: P }>,
 	null
 >;
-
-/** 后台命令的编号：b 加任务编号（pi-durable 分配，全局唯一），比如 b5300。 */
-export function backgroundLabel(taskId: number): string {
-	return `b${taskId}`;
-}
 
 /**
  * 后台命令的文件放在哪（执行环境里的路径）：容器里是 /tmp/tga-bg；本机模式（Linux）是系统临时文件夹里的
@@ -329,7 +324,7 @@ async function report(
 			type: "input",
 			content,
 			whenBusy: "steer",
-			requestId: `bg-command:${runtime.taskId}`,
+			requestId: backgroundRequestId(runtime.taskId),
 		});
 		return { status: "terminal", outcome: { status: "completed", result: null } };
 	}, context);

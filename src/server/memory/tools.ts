@@ -1,9 +1,13 @@
 // 记忆的两个工具（阶段文档 B-5 的 6.2、6.5）和系统提示片段 memory（6.6）：
 // note 记、改、删笔记；recall 找记忆。说明用英文（和 edit_tga_md 一样），给模型的结果和报错用中文。
 import type { Context } from "@earendil-works/chord";
-import { type ConversationId, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import {
+	type ConversationId,
+	type DocumentReader,
+	defineTool,
+	type ToolExecutionApi,
+} from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { shownTitle } from "../router/worker.ts";
 import { latestUserEntry, type ReadCommit } from "../storage.ts";
 import type { TitleFor } from "./history.ts";
 import type { Memory, Writer } from "./memory.ts";
@@ -142,10 +146,21 @@ export function createNoteTool(memory: Memory) {
 }
 
 /**
+ * 取一个对话给人看的标题，和 /list、卡片上的一样：#1 写 Router，Router 起过标题的 worker 用那个标题，其余用 fallback。
+ * 由 serve.ts 接上 router/worker.ts 的 shownTitle()：标题归 Router 管，记忆不引 Router。不能在提交的回调里调用。
+ */
+export type ShownTitle = (
+	read: DocumentReader,
+	id: ConversationId,
+	fallback: string,
+	context: Context,
+) => Promise<string>;
+
+/**
  * 建 recall 工具（6.5）：搜笔记、搜对话、看前后文。只读，可以和别的只读工具同时执行；声明可以重跑（后端重启后重新执行）。
  * limit、before、after 超过上限时按上限。读条目都用这次调用的只读提交（api.commit）。
  */
-export function createRecallTool(memory: Memory) {
+export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
 	return defineTool({
 		name: "recall",
 		description: RECALL_DESCRIPTION,

@@ -26,7 +26,7 @@ import {
 	type RequestOptions,
 } from "@earendil-works/pi-env";
 import { clip } from "../shared/text.ts";
-import { subagentLabel } from "./subagent/text.ts";
+import { subagentLabel } from "./header-line.ts";
 
 /** 名字里带这些词（不分大小写）的环境变量，不交给执行环境里起的进程。 */
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD/i;

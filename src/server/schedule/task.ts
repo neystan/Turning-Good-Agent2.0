@@ -4,14 +4,14 @@
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineTask, type RunningTask, type TaskRuntime } from "@earendil-works/pi-durable";
 import { dateTimeText } from "../../shared/time-parts.ts";
-import { HEADER_END, SCHEDULE_HEADER } from "../header-line.ts";
+import { HEADER_END, SCHEDULE_HEADER, scheduleLabel, scheduleRequestId } from "../header-line.ts";
 import { lateText, nextRun } from "./cron.ts";
 
 /** 任务种类，存在任务记录的 kind 里；列出、取消、上限都按它找。 */
 export const SCHEDULE_KIND = "tga.schedule";
 
 /**
- * 任务的输入，建好以后不变（6.1）：送到哪个对话（就是建它的对话；阶段 C 要改送到别处时只改这一项）、整理好的 cron、
+ * 任务的输入，建好以后不变（6.1）：送到哪个对话（就是建它的对话）、整理好的 cron、
  * 是否周期、内容、第一次的时间和建的时间（都是 Harness 时钟的毫秒数），以及建它时正在回答的用户消息的条目编号（找不到时没有）。
  */
 export type ScheduleInput = {
@@ -32,11 +32,6 @@ export type ScheduleCheckpoint =
 /** 送消息那一步看到的任务和运行接口。 */
 type DeliverTask = RunningTask<ScheduleInput, Extract<ScheduleCheckpoint, { phase: "deliver" }>, null>;
 type ScheduleRuntime = TaskRuntime<ScheduleInput, ScheduleCheckpoint, null, object>;
-
-/** 定时任务的编号：s 加任务编号（pi-durable 分配，全局唯一），比如 s5200。 */
-export function scheduleLabel(taskId: number): string {
-	return `s${taskId}`;
-}
 
 /**
  * 到点送进对话的那条消息（6.4）：第一行是开头"［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］"，一次性的写"只一次"，
@@ -81,7 +76,7 @@ async function deliver(task: DeliverTask, runtime: ScheduleRuntime, context: Con
 			type: "input",
 			content,
 			whenBusy: "followUp",
-			requestId: `schedule:${runtime.taskId}:${due}`,
+			requestId: scheduleRequestId(runtime.taskId, due),
 		});
 		if (next === undefined) return { status: "terminal", outcome: { status: "completed", result: null } };
 		return { status: "sleeping", until: next, checkpoint: { phase: "deliver", due: next } };

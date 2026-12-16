@@ -1,7 +1,7 @@
 // 子 agent（阶段文档 B-7 的 6.5、6.7）不碰后端的部分：编号、一段话的开头、送回主对话的三种消息、子 agent 的说明。
 import { clip } from "../../shared/text.ts";
 import { durationText } from "../../shared/time-parts.ts";
-import { HEADER_END, SUBAGENT_HEADER, SUBAGENT_NOTICE } from "../header-line.ts";
+import { HEADER_END, SUBAGENT_HEADER, SUBAGENT_NOTICE, subagentLabel } from "../header-line.ts";
 import type { RelayInput, RelayResult } from "../relay.ts";
 
 /** 开头那行里，它在回答的那条消息最多写几个字。 */
@@ -10,11 +10,6 @@ export const PREVIEW_LIMIT = 30;
 export const ANSWER_LIMIT = 20_000;
 /** 出错原因最多写几个字。 */
 const REASON_LIMIT = 300;
-
-/** 子 agent 的编号：a 加子对话的编号，比如 a5400。也是它的工作文件夹在主对话的文件夹里的名字。 */
-export function subagentLabel(conversationId: number): string {
-	return `a${conversationId}`;
-}
 
 /** 放进一行里的文字：空白（包括换行）合成一个空格，"］"换成半角（免得开头那行提前结束），超过 max 个字截断，加"…"。 */
 function oneLine(text: string, max: number): string {

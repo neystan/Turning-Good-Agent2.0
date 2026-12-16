@@ -24,7 +24,7 @@ import { isCompactionSummary } from "./compaction-summary.ts";
 import type { DreamingTask } from "./dreaming/task.ts";
 import { SANDBOX_WORKSPACE, WorkspaceEnv } from "./execution-env.ts";
 import type { Memory } from "./memory/memory.ts";
-import { createNoteTool, createRecallTool, MEMORY_SECTION } from "./memory/tools.ts";
+import { createNoteTool, createRecallTool, MEMORY_SECTION, type ShownTitle } from "./memory/tools.ts";
 import { relayTask } from "./relay.ts";
 import { scheduleTask } from "./schedule/task.ts";
 import { createScheduleTool } from "./schedule/tool.ts";
@@ -245,6 +245,7 @@ export function tgaExtension(
 	skills: Skills,
 	abortTask: AbortTask,
 	dreaming: DreamingTask,
+	shownTitle: ShownTitle,
 ): Extension<ToolRegistration> {
 	const timeZone = SYSTEM_TIME_ZONE;
 	const schedule = scheduleTask(timeZone);
@@ -257,7 +258,7 @@ export function tgaExtension(
 			createWebFetchTool(web.fetch, web.log),
 			createEditTgaMdTool(dataDir, (work) => memory.queued(work)),
 			createNoteTool(memory),
-			createRecallTool(memory),
+			createRecallTool(memory, shownTitle),
 			createScheduleTool(schedule, timeZone, abortTask),
 			createSubagentTool(relay),
 		],

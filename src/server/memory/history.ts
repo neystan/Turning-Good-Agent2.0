@@ -182,7 +182,7 @@ export type HistoryStretch = {
 
 /**
  * 对话在结果里写的标题：conversationId 是哪个对话，fallback 是它第一条用户消息的开头。recall 给的是 Router 起的标题
- * （router/worker.ts 的 shownTitle()，阶段文档 C-2 的 6.4）；不给时就用 fallback。在只读提交之外调用。
+ * （memory/tools.ts 的 ShownTitle）；不给时就用 fallback。在只读提交之外调用。
  */
 export type TitleFor = (conversationId: number, fallback: string) => Promise<string>;
 

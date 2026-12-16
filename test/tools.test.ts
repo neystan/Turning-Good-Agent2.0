@@ -280,6 +280,7 @@ describe("bash 的超时", () => {
 			undefined as never,
 			undefined as never,
 			undefined as never,
+			undefined as never,
 		).wraps?.find((item) => "tool" in item && item.tool === "bash");
 		if (wrap === undefined || !("tool" in wrap)) throw new Error("TGA 扩展没有改装 bash");
 		// 用一个只记下超时的 bash 代替 pi 的 bash，看改装后交给它的值。

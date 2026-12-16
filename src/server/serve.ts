@@ -19,7 +19,7 @@ import { fileModelConfig, fixedModelConfig } from "./model-config.ts";
 import { loadModels, type ModelSetup } from "./models.ts";
 import { routerExtension } from "./router/extension.ts";
 import { reportExtension } from "./router/report.ts";
-import { ensureDaily } from "./router/worker.ts";
+import { ensureDaily, shownTitle } from "./router/worker.ts";
 import { writeBuiltinSkills } from "./skills/builtin.ts";
 import { Skills } from "./skills/catalog.ts";
 import { StartupError } from "./startup-error.ts";
@@ -134,7 +134,15 @@ export async function startServer(options: ServerOptions): Promise<Server> {
 				if (report.kind === "storage_failed") failed.resolve(report.error);
 			},
 			(abortTask) => [
-				tgaExtension(dataDir, { exa, fetch: options.web?.fetch, log }, notes, skills, abortTask, dreaming),
+				tgaExtension(
+					dataDir,
+					{ exa, fetch: options.web?.fetch, log },
+					notes,
+					skills,
+					abortTask,
+					dreaming,
+					shownTitle,
+				),
 				reportExtension(() => backend.scanSubmissions),
 				routerExtension({ dataDir, log, now, harness: () => backend.harness }),
 			],

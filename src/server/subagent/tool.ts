@@ -13,9 +13,10 @@ import {
 import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { durationText } from "../../shared/time-parts.ts";
 import { MAX_TIMEOUT } from "../background/bash.ts";
+import { subagentLabel } from "../header-line.ts";
 import { RELAY_KIND, type RelayInput, type RelayTask } from "../relay.ts";
 import { anchorTask, SubagentDoc } from "./child.ts";
-import { previewOf, subagentInstructions, subagentLabel } from "./text.ts";
+import { previewOf, subagentInstructions } from "./text.ts";
 
 /** 同一个对话里同时在干活的子 agent 最多几个。 */
 export const SUBAGENT_LIMIT = 10;

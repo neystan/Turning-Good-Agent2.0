@@ -13,13 +13,13 @@ import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
 import { durationText } from "../../shared/time-parts.ts";
 import { WorkspaceEnv } from "../execution-env.ts";
+import { backgroundLabel } from "../header-line.ts";
 import {
 	BACKGROUND_KIND,
 	type BackgroundInput,
 	type BackgroundTask,
 	backgroundDir,
 	backgroundFiles,
-	backgroundLabel,
 	commandLine,
 	stopCommand,
 } from "./command.ts";

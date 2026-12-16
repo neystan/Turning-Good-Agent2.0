@@ -15,13 +15,13 @@ import {
 } from "@earendil-works/pi-durable";
 import {
 	BACKGROUND_LABEL,
-	DISPATCH_PREFIX,
+	dispatchRequestId,
 	HINT_END,
 	HINT_MIDDLE,
 	HINT_START,
 	NOTES_HEAD,
 	SCOPE_LABEL,
-	WORKER_FAILED_PREFIX,
+	workerFailedRequestId,
 } from "../header-line.ts";
 import { unansweredText } from "../relay.ts";
 import { failedEntry } from "./report.ts";
@@ -152,7 +152,7 @@ async function deliver(
 	context: Context,
 ): Promise<void> {
 	const { target, content } = task.input;
-	const requestId = `${DISPATCH_PREFIX}${runtime.taskId}`;
+	const requestId = dispatchRequestId(runtime.taskId);
 	const handle = await runtime.conversation(target as ConversationId, context);
 	let failure: string | undefined;
 	if (handle === undefined) {
@@ -171,7 +171,7 @@ async function deliver(
 	await runtime.commit(async (tx) => {
 		if (failure !== undefined && router !== undefined) {
 			const entry = failedEntry(target, title, failure, runtime.now());
-			await router.submit(tx, { type: "write", requestId: `${WORKER_FAILED_PREFIX}${requestId}`, entry });
+			await router.submit(tx, { type: "write", requestId: workerFailedRequestId(runtime.taskId), entry });
 		}
 		return { status: "terminal", outcome: { status: "completed", result: null } };
 	}, context);

@@ -24,11 +24,15 @@ import {
 } from "@earendil-works/pi-durable";
 import {
 	BACKGROUND_HEADER,
+	BACKGROUND_PREFIX,
 	DISPATCH_PREFIX,
+	RELAY_ANSWER_PREFIX,
+	RELAY_PREFIX,
 	SCHEDULE_HEADER,
+	SCHEDULE_PREFIX,
 	SUBAGENT_HEADER,
-	WORKER_ANSWER_PREFIX,
-	WORKER_INPUT_PREFIX,
+	workerAnswerRequestId,
+	workerInputRequestId,
 } from "../header-line.ts";
 import { assistantText } from "../relay.ts";
 import type { ScanSubmissions } from "../storage.ts";
@@ -54,15 +58,15 @@ const PAGE_SIZE = 50;
 export type Cause = "router" | "direct" | "schedule" | "background" | "subagent";
 
 /**
- * 请求编号的前缀对应的起因，前缀见 header-line.ts（AUTOMATIC_REQUEST_PREFIXES 和 DISPATCH_PREFIX）；都对不上的是开发者
+ * 请求编号的前缀对应的起因，前缀都在 header-line.ts；都对不上的是开发者
  * 直接说的（CLI 的请求编号是随机的 UUID）。
  */
 const CAUSES: readonly (readonly [prefix: string, cause: Cause])[] = [
 	[DISPATCH_PREFIX, "router"],
-	["schedule:", "schedule"],
-	["bg-command:", "background"],
-	["relay-answer:", "subagent"],
-	["relay:", "subagent"],
+	[SCHEDULE_PREFIX, "schedule"],
+	[BACKGROUND_PREFIX, "background"],
+	[RELAY_ANSWER_PREFIX, "subagent"],
+	[RELAY_PREFIX, "subagent"],
 ];
 
 /** 后端送来的消息开头那行的前缀，起因的编号紧跟在后面。 */
@@ -243,7 +247,7 @@ async function report(
 		if (causeOf(requestIds.get(item.entry)) !== "direct") continue;
 		const text = plainText(item.content);
 		writes.push({
-			requestId: `${WORKER_INPUT_PREFIX}${item.entry}`,
+			requestId: workerInputRequestId(item.entry),
 			entry: {
 				kind: INPUT_ENTRY,
 				data: { worker, title, entry: item.entry, text },
@@ -256,7 +260,7 @@ async function report(
 	const label = first === undefined ? undefined : causeLabel(cause, first.content);
 	const text = clippedAnswer(assistantText(answer), worker, title);
 	writes.push({
-		requestId: `${WORKER_ANSWER_PREFIX}${task.input.answer}`,
+		requestId: workerAnswerRequestId(task.input.answer),
 		entry: {
 			kind: ANSWER_ENTRY,
 			data: {

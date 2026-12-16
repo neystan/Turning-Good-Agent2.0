@@ -10,15 +10,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { dateTimeText, minuteText } from "../../shared/time-parts.ts";
+import { scheduleLabel } from "../header-line.ts";
 import { type AbortTask, latestUserEntry, PAGE_SIZE, scanAll } from "../storage.ts";
 import { checkCron } from "./cron.ts";
-import {
-	SCHEDULE_KIND,
-	type ScheduleCheckpoint,
-	type ScheduleInput,
-	type ScheduleTask,
-	scheduleLabel,
-} from "./task.ts";
+import { SCHEDULE_KIND, type ScheduleCheckpoint, type ScheduleInput, type ScheduleTask } from "./task.ts";
 
 /** 所有对话里同时还在等的定时任务最多几个。 */
 export const SCHEDULE_LIMIT = 50;

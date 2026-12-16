@@ -5,11 +5,9 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { ResultValue, TaskGroup, TaskItem } from "../protocol/messages.ts";
 import { runningCommands } from "./background/bash.ts";
-import { backgroundLabel } from "./background/command.ts";
 import { summarizeConversation } from "./conversations.ts";
-import { scheduleLabel } from "./schedule/task.ts";
+import { backgroundLabel, scheduleLabel, subagentLabel } from "./header-line.ts";
 import { liveSchedules } from "./schedule/tool.ts";
-import { subagentLabel } from "./subagent/text.ts";
 import { activeChildren } from "./subagent/tool.ts";
 
 /** 内容、命令、消息最多送几个字（按码点数）：CLI 按终端宽度截断，不用送全文。 */

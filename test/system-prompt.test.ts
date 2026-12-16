@@ -223,6 +223,7 @@ describe("系统提示片段的内容", () => {
 			new Skills("data", () => {}),
 			undefined as never,
 			undefined as never,
+			undefined as never,
 		).sections;
 		const environment = sections?.find((item) => item.key === "environment");
 		const skills = sections?.find((item) => item.key === "skills");

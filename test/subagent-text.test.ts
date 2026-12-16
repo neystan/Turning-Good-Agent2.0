@@ -2,15 +2,9 @@
 // 没被回答的原因、回答条目的文字。
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { withoutHeaderLine } from "../src/server/header-line.ts";
+import { subagentLabel, withoutHeaderLine } from "../src/server/header-line.ts";
 import { assistantText, type RelayInput, relayTask, unansweredText } from "../src/server/relay.ts";
-import {
-	ANSWER_LIMIT,
-	previewOf,
-	subagentInstructions,
-	subagentLabel,
-	subagentReport,
-} from "../src/server/subagent/text.ts";
+import { ANSWER_LIMIT, previewOf, subagentInstructions, subagentReport } from "../src/server/subagent/text.ts";
 import { createSubagentTool, SUBAGENT_LIMIT } from "../src/server/subagent/tool.ts";
 
 /** 2026-12-12 14:05（上海时间）。 */
