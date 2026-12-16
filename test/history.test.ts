@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { snippet } from "../src/server/memory/history.ts";
 import { minuteText } from "../src/server/memory/notes.ts";
 import { dispatchContent } from "../src/server/router/dispatch.ts";
+import { WorkerDoc } from "../src/server/router/worker.ts";
 import { ask, calls, entries, newConversation, results, start, tempDataDir } from "./fixtures/memory-server.ts";
 
 const systemZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -100,11 +101,11 @@ describe("找记忆：recall 的搜对话", () => {
 		expect(user).toEqual({
 			toolName: "recall",
 			isError: false,
-			text: `找到 1 条消息：\n1. 对话 ${daily.id}「${question}」· 条目 ${asked?.id} · ${asked?.when} · 用户：${question}`,
+			text: `找到 1 条消息：\n1. 对话 ${daily.id}「日常」· 条目 ${asked?.id} · ${asked?.when} · 用户：${question}`,
 			details: { action: "search_history", query: "紫金山", count: 1 },
 		});
 		expect(answer?.text).toBe(
-			`找到 1 条消息：\n1. 对话 ${daily.id}「${question}」· 条目 ${answered?.id} · ${answered?.when} · TGA：钥匙扣在银杏大道的家里`,
+			`找到 1 条消息：\n1. 对话 ${daily.id}「日常」· 条目 ${answered?.id} · ${answered?.when} · TGA：钥匙扣在银杏大道的家里`,
 		);
 		expect(none.map((result) => result.text)).toEqual([NOTHING, NOTHING, NOTHING]);
 		expect(none[0]?.details).toEqual({ action: "search_history", query: "琥珀色", count: 0 });
@@ -172,8 +173,8 @@ describe("找记忆：recall 的搜对话", () => {
 			"找到 4 条消息：",
 			`1. 对话 ${other.id}「猫粮快吃完了」· 条目 ${otherAnswer?.id} · ${otherAnswer?.when} · TGA：记得买猫粮`,
 			`2. 对话 ${other.id}「猫粮快吃完了」· 条目 ${otherUser?.id} · ${otherUser?.when} · 用户：猫粮快吃完了`,
-			`3. 对话 ${daily.id}「家里的猫叫豆豆」· 条目 ${rootAnswer?.id} · ${rootAnswer?.when} · TGA：好的，猫叫豆豆`,
-			`4. 对话 ${daily.id}「家里的猫叫豆豆」· 条目 ${rootUser?.id} · ${rootUser?.when} · 用户：家里的猫叫豆豆`,
+			`3. 对话 ${daily.id}「日常」· 条目 ${rootAnswer?.id} · ${rootAnswer?.when} · TGA：好的，猫叫豆豆`,
+			`4. 对话 ${daily.id}「日常」· 条目 ${rootUser?.id} · ${rootUser?.when} · 用户：家里的猫叫豆豆`,
 		]);
 		expect(new Set(entryIdsIn(beans?.text))).toEqual(new Set([rootUser?.id, rootAnswer?.id]));
 		expect(entryIdsIn(onlyOther?.text)).toEqual([otherAnswer?.id, otherUser?.id]);
@@ -232,7 +233,7 @@ describe("找记忆：recall 的看前后文", () => {
 			toolName: "recall",
 			isError: false,
 			text: [
-				`对话 ${daily.id}「第 1 句」，条目 ${at(1).id} 到 ${at(5).id}：`,
+				`对话 ${daily.id}「日常」，条目 ${at(1).id} 到 ${at(5).id}：`,
 				`[${at(1).when}] TGA（条目 ${at(1).id}）：回答 1`,
 				`[${at(2).when}] 用户（条目 ${at(2).id}）：第 2 句 ←`,
 				`[${at(3).when}] TGA（条目 ${at(3).id}）调用了 recall（结果略）`,
@@ -249,7 +250,7 @@ describe("找记忆：recall 的看前后文", () => {
 			},
 		});
 		expect(alone?.text).toBe(
-			`对话 ${daily.id}「第 1 句」，条目 ${at(6).id} 到 ${at(6).id}：\n\n[${at(6).when}] TGA（条目 ${at(6).id}）：我查一下（另外调用了 recall，结果略） ←`,
+			`对话 ${daily.id}「日常」，条目 ${at(6).id} 到 ${at(6).id}：\n\n[${at(6).when}] TGA（条目 ${at(6).id}）：我查一下（另外调用了 recall，结果略） ←`,
 		);
 		expect(clipped?.text.split("\n\n").slice(1)).toEqual([
 			`[${at(8).when}] 用户（条目 ${at(8).id}）：${"长".repeat(3000)}……（截断了，后面还有 500 字） ←`,
@@ -337,7 +338,7 @@ describe("对话的索引", () => {
 		expect(again.logs).toContainEqual(expect.stringMatching(/^对话的索引补好了：收进 2 条消息，用了 \d+\.\d 秒$/));
 		const daily = first.server.daily.id;
 		expect(again.text).toMatch(
-			new RegExp(`^找到 1 条消息：\\n1\\. 对话 ${daily}「我在学弹吉他」· 条目 \\d+ · .+ · 用户：我在学弹吉他$`),
+			new RegExp(`^找到 1 条消息：\\n1\\. 对话 ${daily}「日常」· 条目 \\d+ · .+ · 用户：我在学弹吉他$`),
 		);
 
 		await writeFile(indexPath, "坏掉的索引".repeat(100));
@@ -408,5 +409,51 @@ describe("只认 worker（阶段文档 C-2 的 6.1、6.2）", () => {
 		expect(imageStretch?.text).toBe(
 			`对话 ${image.id}「[图片]」，条目 ${imageEntry} 到 ${imageEntry}：\n\n[${imageItem!.when}] 用户（条目 ${imageEntry}）：（只有图片） ←`,
 		);
+	});
+});
+
+describe("结果里的标题（阶段文档 C-2 的 6.4）", () => {
+	it("和 /list 一样：Router 起过标题的用它（现读，改了名就是新的），/new 建的用第一句，#1 是 Router", async () => {
+		const { server, faux } = await start(await tempDataDir());
+		const { root, harness } = server;
+		const named = await newConversation(server);
+		await harness.commit(async (tx) => {
+			(await tx.doc(WorkerDoc, named.id)).title = "吉他";
+		}, BACKGROUND_CONTEXT);
+		const plain = await newConversation(server);
+		faux.setResponses([fauxAssistantMessage("好的"), fauxAssistantMessage("加油"), fauxAssistantMessage("记下了")]);
+		await ask(root, "Router 里说的话");
+		await ask(named, "我在学弹吉他");
+		await ask(plain, "我在学画水彩");
+		const [rootEntry] = (await messageEntries(root)).filter((item) => item.kind === "pi.user");
+		const [namedEntry] = await messageEntries(named);
+
+		const other = await newConversation(server);
+		faux.setResponses([
+			calls(
+				["recall", { action: "search_history", query: "吉他 水彩" }],
+				["recall", { action: "read_history", entryId: namedEntry!.id, before: 0, after: 0 }],
+				["recall", { action: "read_history", entryId: rootEntry!.id, before: 0, after: 0 }],
+			),
+			fauxAssistantMessage("查完了"),
+		]);
+		await ask(other, "以前学过什么");
+		const [search, namedStretch, routerStretch] = await results(other);
+		expect(search?.text).toContain(`对话 ${named.id}「吉他」· 条目 ${namedEntry!.id} ·`);
+		expect(search?.text).toContain(`对话 ${plain.id}「我在学画水彩」·`);
+		const head = (text: string | undefined) => text?.split("\n")[0];
+		expect(head(namedStretch?.text)).toBe(`对话 ${named.id}「吉他」，条目 ${namedEntry!.id} 到 ${namedEntry!.id}：`);
+		expect(head(routerStretch?.text)).toBe(`对话 ${root.id}「Router」，条目 ${rootEntry!.id} 到 ${rootEntry!.id}：`);
+
+		// Router 后来给它改了名：索引里存的还是第一句，结果里的标题现读，是新的。
+		await harness.commit(async (tx) => {
+			(await tx.doc(WorkerDoc, named.id)).title = "乐器";
+		}, BACKGROUND_CONTEXT);
+		faux.setResponses([
+			calls(["recall", { action: "search_history", query: "吉他" }]),
+			fauxAssistantMessage("查完了"),
+		]);
+		await ask(other, "再查一次");
+		expect((await results(other)).at(-1)?.text).toContain(`对话 ${named.id}「乐器」· 条目 ${namedEntry!.id} ·`);
 	});
 });

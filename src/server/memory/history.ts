@@ -182,20 +182,28 @@ export type HistoryStretch = {
 };
 
 /**
+ * 对话在结果里写的标题：conversationId 是哪个对话，fallback 是它第一条用户消息的开头。recall 给的是 Router 起的标题
+ * （router/worker.ts 的 shownTitle()，阶段文档 C-2 的 6.4）；不给时就用 fallback。在只读提交之外调用。
+ */
+export type TitleFor = (conversationId: number, fallback: string) => Promise<string>;
+
+/**
  * 看前后文（6.5）：按编号读这个条目，得到它在哪个对话；它不在、或者不是用户消息或回答时出错。
  * 再读那个对话里它前面 before 条、后面 after 条消息（用户消息和回答，工具结果、系统提示等不算），写成：
- * 开头一行"对话 12「标题」，条目 5101 到 5140："，下面每条消息一段，段与段之间空一行。在一次只读提交里读完。
+ * 开头一行"对话 12「标题」，条目 5101 到 5140："，下面每条消息一段，段与段之间空一行。条目在一次只读提交里读完；
+ * 标题在提交之后用 titleFor 取（Router 起的标题要用 snapshot() 读，不能在提交里读，C-1 阶段文档 9.2）。
  * 各段加起来超过 STRETCH_LIMIT 字时，从离起点最远的一头少列几条（一样远时先少列前面的），起点那条总是留着，
  * 开头一行写明前面、后面各少列了几条。
  */
-export function readStretch(
+export async function readStretch(
 	read: ReadCommit,
 	entryId: number,
 	before: number,
 	after: number,
 	timeZone: string,
+	titleFor: TitleFor = async (_conversationId, fallback) => fallback,
 ): Promise<HistoryStretch> {
-	return read(async (tx) => {
+	const found = await read(async (tx) => {
 		const entry = await tx.entry(entryId as EntryId);
 		if (entry === undefined) throw new Error(`找不到条目 ${entryId}`);
 		if (messageParts(entry) === undefined) {
@@ -225,10 +233,12 @@ export function readStretch(
 			first > 0 || left > 0
 				? `（加起来太长，前面少列了 ${first} 条，后面少列了 ${left} 条；要看就从两头的条目接着看前后文）`
 				: "";
-		const head = `对话 ${conversationId}「${title}」，条目 ${from} 到 ${to}${omitted}：`;
-		const text = [head, ...blocks.slice(first, last + 1)].join("\n\n");
-		return { conversationId, from, to, count: last - first + 1, text };
+		return { conversationId, title, from, to, omitted, blocks: blocks.slice(first, last + 1) };
 	});
+	const { conversationId, from, to, omitted, blocks } = found;
+	const title = await titleFor(conversationId, found.title);
+	const head = `对话 ${conversationId}「${title}」，条目 ${from} 到 ${to}${omitted}：`;
+	return { conversationId, from, to, count: blocks.length, text: [head, ...blocks].join("\n\n") };
 }
 
 /**

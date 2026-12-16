@@ -1,9 +1,10 @@
 // 记忆的两个工具（阶段文档 B-5 的 6.2、6.5）和系统提示片段 memory（6.6）：
 // note 记、改、删笔记；recall 找记忆。说明用英文（和 edit_tga_md 一样），给模型的结果和报错用中文。
 import type { Context } from "@earendil-works/chord";
-import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { type ConversationId, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import type { ReadCommit } from "./history.ts";
+import { shownTitle } from "../router/worker.ts";
+import type { ReadCommit, TitleFor } from "./history.ts";
 import type { Memory, Writer } from "./memory.ts";
 import { checkedContent, NOTE_LIMIT, type Note, noteLine, scopeLabel } from "./notes.ts";
 
@@ -217,6 +218,8 @@ export function createRecallTool(memory: Memory) {
 		execute: async (args, api, context) => {
 			const current = api.conversationId;
 			const read: ReadCommit = (work) => api.commit(work, context);
+			// 结果里对话的标题和 /list、卡片的一样（阶段文档 C-2 的 6.4）：#1 写 Router，Router 起过标题的 worker 用那个标题。
+			const titleFor: TitleFor = (id, fallback) => shownTitle(api, id as ConversationId, fallback, context);
 			if (args.action === "read_history") {
 				if (args.entryId === undefined) {
 					throw new Error(
@@ -225,7 +228,7 @@ export function createRecallTool(memory: Memory) {
 				}
 				const before = Math.min(args.before ?? DEFAULT_AROUND, MAX_AROUND);
 				const after = Math.min(args.after ?? DEFAULT_AROUND, MAX_AROUND);
-				const stretch = await memory.readHistory(read, args.entryId, before, after);
+				const stretch = await memory.readHistory(read, args.entryId, before, after, titleFor);
 				return {
 					output: text(stretch.text),
 					details: {
@@ -253,9 +256,15 @@ export function createRecallTool(memory: Memory) {
 				if (found.length === 0) {
 					return { output: text("没有找到相关的消息；换几个词再试，或者用 search_notes 搜笔记"), details };
 				}
+				// 每个对话取一次标题，现读：Router 后来改了名，结果里就是新的。
+				const titles = new Map<number, string>();
+				for (const { message, title } of found) {
+					const id = message.conversationId;
+					if (!titles.has(id)) titles.set(id, await titleFor(id, title));
+				}
 				const lines = found.map(
-					({ message, title, when, snippet }, index) =>
-						`${index + 1}. 对话 ${message.conversationId}「${title}」· 条目 ${message.entryId} · ${when} · ${message.role === "user" ? "用户" : "TGA"}：${snippet}`,
+					({ message, when, snippet }, index) =>
+						`${index + 1}. 对话 ${message.conversationId}「${titles.get(message.conversationId)}」· 条目 ${message.entryId} · ${when} · ${message.role === "user" ? "用户" : "TGA"}：${snippet}`,
 				);
 				return { output: text([`找到 ${found.length} 条消息：`, ...lines].join("\n")), details };
 			}

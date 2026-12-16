@@ -21,6 +21,7 @@ import {
 	type ReadCommit,
 	readStretch,
 	snippet,
+	type TitleFor,
 } from "./history.ts";
 import {
 	byScope,
@@ -98,7 +99,10 @@ export type AttachedEvent = {
 	readonly notes: readonly AttachedNoteView[];
 };
 
-/** 搜对话的一条结果：消息、它所在对话的标题、时间（按系统时区写到分钟）、一段原文。 */
+/**
+ * 搜对话的一条结果：消息、它所在对话的标题、时间（按系统时区写到分钟）、一段原文。标题是索引里存的第一条用户消息的开头；
+ * recall 写结果时再换成 Router 起的标题（有的话，阶段文档 C-2 的 6.4）。
+ */
 export type HistoryHit = {
 	readonly message: IndexedMessage;
 	readonly title: string;
@@ -375,9 +379,15 @@ export class Memory {
 		});
 	}
 
-	/** 看前后文（recall 的 read_history），见 history.ts 的 readStretch()；时间按系统时区写。 */
-	readHistory(read: ReadCommit, entryId: number, before: number, after: number): Promise<HistoryStretch> {
-		return readStretch(read, entryId, before, after, this.#timeZone);
+	/** 看前后文（recall 的 read_history），见 history.ts 的 readStretch()；时间按系统时区写，标题用 titleFor 取。 */
+	readHistory(
+		read: ReadCommit,
+		entryId: number,
+		before: number,
+		after: number,
+		titleFor?: TitleFor,
+	): Promise<HistoryStretch> {
+		return readStretch(read, entryId, before, after, this.#timeZone, titleFor);
 	}
 
 	/** 有新的附上记录、或者删笔记让某条记录变了时调用 listener（网关推送给 CLI）。返回取消的函数。 */
