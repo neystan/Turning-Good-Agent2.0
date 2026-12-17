@@ -119,26 +119,13 @@ sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl restart tga
   | `deploy/tga-backup.service`、`deploy/tga-backup.timer` | 重新执行 7.2 第 3 步的前两条命令 |
   | `deploy/backup.sh` | 不用另做什么，下次备份就用新的 |
 
-### 3.1 更新到 C-1（Router）：换成全新的数据，只做一次
+### 3.1 清掉数据，从头开始
 
-C-1 起根对话 #1 是 Router，旧的对话不做兼容，服务器上换成全新的数据（[DECISIONS.md](../docs/DECISIONS.md) 2026-12-15"Router 层（阶段 C）"）。旧的对话、笔记和工作文件夹只留在这次的备份里。
+在服务器上实测完、要清掉测试留下的对话和笔记时这样做。删掉的东西只有备份里还有。
 
-1. 手动备份一次，等它做完（命令会等到备份结束才返回），再看日志：
+1. 先看库里有什么：在 CLI 里 `/list`，除了测试用的对话，有没有你自己用过、想留下的内容；有就先别往下做。想留个底，先手动备份一次（7.2 第 4 步）。
 
-   ```bash
-   sudo systemctl start tga-backup
-   sudo journalctl -u tga-backup -n 20 -o cat
-   ```
-
-   最后两行要是"已上传 backup-……"和"已上传工作文件夹"。少了后一行，工作文件夹没进备份，先别往下做：照日志里的原因处理（比如超过上限时先清理，9.4），再备份一次。
-
-2. 更新代码（第 3 节的第一条命令），先不重启：
-
-   ```bash
-   cd /opt/tgagent && sudo git pull --ff-only && sudo env ONNXRUNTIME_NODE_INSTALL=skip npm ci --omit=dev
-   ```
-
-3. 停后端，删掉旧数据：tga.db 连同 `-wal`、`-shm`，笔记 `memory/` 整个目录，Router 的卡片留底 `router/`（C-1 以后才有），整理的简报 `dreaming.jsonl`，工作文件夹里每个对话的文件夹（`skills/` 留着）。models.json、mcp.json、token、TGA.md、TGA-Router.md、向量模型 `models/` 和 skill 都留着。
+2. 停后端，删掉数据：tga.db 连同 `-wal`、`-shm`，笔记 `memory/` 整个目录，Router 的卡片留底 `router/`，整理的简报 `dreaming.jsonl`，工作文件夹里每个对话的文件夹（`skills/` 留着）。models.json、mcp.json、token、TGA.md、TGA-Router.md、向量模型 `models/` 和 skill 都留着。
 
    ```bash
    sudo systemctl stop tga
@@ -148,7 +135,7 @@ C-1 起根对话 #1 是 Router，旧的对话不做兼容，服务器上换成�
    sudo ls -A /home/tga/.tgagent/server /home/tga/.tgagent/server/workspace   # 工作文件夹里只剩 skills
    ```
 
-4. 启动（容器也重启：`npm ci` 换掉了 `node_modules`，第 3 节），看日志：
+3. 重启容器、启动后端，看日志。容器一起重启：新库里对话的编号从头开始，旧对话在容器里还在跑的进程一起结束，免得新对话碰上它们。
 
    ```bash
    sudo systemctl --user -M tga@ restart tga-sandbox && sudo systemctl start tga
@@ -157,24 +144,14 @@ C-1 起根对话 #1 是 Router，旧的对话不做兼容，服务器上换成�
 
    后端新建 #1（Router）和《日常》。
 
-5. 你的电脑上：代码更新到同一个提交；CLI 配置里的 `currentConversation` 改回 `1`（第 4 节）。旧的编号在新库里可能正好是别的对话。打开 CLI 就在 Router，`/list` 里有 `#1  Router` 和《日常》。
+4. 你的电脑上：CLI 配置里的 `currentConversation` 改回 `1`（第 4 节）。旧的编号在新库里可能正好是别的对话。打开 CLI 就在 Router，`/list` 里有 `#1  Router` 和《日常》。
 
-6. 记忆整理的模型选择随旧库清掉了。C-1 时转给 worker 的原话在 Router 和 worker 里各有一份，会被整理两遍，所以更新到 C-2（3.2）以后再用 `/model dream` 选。
+5. 记忆整理的模型选择随 tga.db 一起清掉了，要用就再用 `/model dream` 选一次（第 5 节的"启用和检查记忆整理"）。
 
-以后在服务器上实测完、要清掉测试数据时，照第 3、4 步再做一遍，不用再备份。TGA.md 不删，可测试时 worker 可能把测试里说的偏好写进它的用户一节（2026-12-16 复测就写进过一行），清完看一眼，删掉测试写进去的行：`sudoedit -u tga /home/tga/.tgagent/server/TGA.md`。
-
-### 3.2 更新到 C-2（记忆跟上 Router）：清掉测试数据，开启记忆整理
-
-C-2 起记忆整理和搜对话只读 worker，派来的消息只取你的原话，Router 压缩时用专用的摘要（[SPEC.md](../docs/SPEC.md) 3.14、3.19、3.21）。派活消息备注的写法也变了，旧写法的消息不再认得，所以 C-1 留下的测试数据这时清掉（[DECISIONS.md](../docs/DECISIONS.md) 2026-12-16"C-1 留下的几件"）。只做一次：
-
-1. 先看库里有什么：在 CLI 里 `/list`，除了测试用的对话，有没有你自己用过、想留下的内容；有就先别往下做。TGA.md 也看一眼，有没有被测试改过（3.1 最后一段）。
-2. 照第 3 节更新代码、重启。
-3. 照 3.1 第 3、4 步清掉数据、启动，不用再备份。后端新建 #1（Router）和《日常》，日志里没有出错的行。
-4. 你的电脑上：代码更新到同一个提交；CLI 配置里的 `currentConversation` 改回 `1`（第 4 节）。
-5. 用 `/model dream` 选整理模型，开启记忆整理：从这时各 worker 的末尾起算，下一个凌晨 3 点第一次整理（SPEC 3.19）。第二天看一眼简报的最后一行，`status` 是 `completed` 或 `idle`，`failedBatches` 是 0：
+6. TGA.md 没删，但测试时 worker 可能把测试里说的偏好写进它的用户一节。清完看一眼，删掉测试写进去的行：
 
    ```bash
-   sudo tail -n 1 /home/tga/.tgagent/server/dreaming.jsonl
+   sudoedit -u tga /home/tga/.tgagent/server/TGA.md
    ```
 
 ## 4. 从你的电脑连接
@@ -273,7 +250,6 @@ C-2 起记忆整理和搜对话只读 worker，派来的消息只取你的原话
 
 **启用和检查记忆整理（Dreaming）**
 
-- C-2 做完之前先不要开（3.1 第 6 步）。
 - 默认关闭。开发者在 CLI 用 `/model dream` 选择整理模型，所有主对话共用，聊天模型不受影响。第一次只记下当时的末尾。以后每天按服务器的系统时区在凌晨 3 点整理新增内容，停机错过几天也只补一次。重复选择或更换模型不会重置进度。
 - `/model dream off` 关闭整理，保留已有记忆，清空待办。已发出的请求仍可能计费，已保存的写入清单会继续完成。重新用 `/model dream` 选择模型时，从当时的对话末尾重新开始。
 - 模型选择、进度、待重做的范围和批次在 `tga.db`。整理只改数据目录的 `TGA.md` 用户一节和 `memory/` 下的笔记。启用后，新增的用户原话、助手回复、当前档案和检索出的相关笔记会按阶段发给选择的整理模型，费用单独计算。

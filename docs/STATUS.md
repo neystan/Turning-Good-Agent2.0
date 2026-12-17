@@ -63,7 +63,7 @@ B-11（MCP）已于 2026-12-13 [完成云端隔离验收](./phases/done/phase-b-
 
 **阶段 C（Router 层）**　决定见 DECISIONS 2026-12-15"Router 层（阶段 C）"。
 
-1. C-2 上线以后：开发者用 `/model dream` 开启记忆整理（部署说明 3.2 第 5 步）；第一次凌晨整理以后看 `dreaming.jsonl` 的最后一行，没有失败（[阶段文档](./phases/done/phase-c-2.md)完成标准第 6 条的后半）。
+1. C-2 上线以后：开发者用 `/model dream` 开启记忆整理（部署说明第 5 节的"启用和检查记忆整理"）；第一次凌晨整理以后看 `dreaming.jsonl` 的最后一行，没有失败（[阶段文档](./phases/done/phase-c-2.md)完成标准第 6 条的后半）。
 2. [C-2 整体审查](./reviews/2026-12-16-c-2.md)第 2 条：拆开的那句话，worker 末尾还说"不归我"，或者把另一件也做了。先在正式使用中看，常出现再由开发者定要不要把备注写具体。（第 1 条 2026-12-16 已按开发者定的整组分批改了。）
 
 **MVP 全仓审阅后的整理（2026-12-16）**　审阅报告开发者定了不提交。头八个提交已做完：三处缺陷修复（备注和标题里的换行、后台命令的路径加引号、测试时限），通用的函数和类型归位（`shared/text.ts`、`shared/time-parts.ts`、`shared/serial-queue.ts`、`server/storage.ts`），编号和请求编号集中到 `header-line.ts`，工具结果和回报条目的类型约定（`protocol/details.ts`），依赖方向写进架构说明第 3 节并由 `test/dependencies.test.ts` 检查。README 也已更新。剩下的：
