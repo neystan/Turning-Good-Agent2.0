@@ -16,7 +16,7 @@ function columnOf(line: string, word: string): number {
 	return visibleWidth(line.slice(0, at));
 }
 
-describe("/tasks 的面板（阶段文档 B-8 的 6.3）", () => {
+describe("/tasks 的面板（规格 6.8）", () => {
 	it("每组先是组头，下面每项一行：种类和编号、状态、内容；时间按这台电脑的时区写，用时按后端的 now 算；前两段在所有组里对齐，列宽按所有组里最宽的算", () => {
 		const result: ResultValue["tasks"] = {
 			now: NOW,

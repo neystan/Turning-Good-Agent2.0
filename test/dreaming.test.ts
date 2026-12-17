@@ -1,4 +1,4 @@
-// B-10 第 1 步：经过网关选模型，观察 pi-durable 实际存下的起点和任务。只拨测试时钟，不等真的凌晨。
+// 记忆整理（规格 3.19）：经过网关选模型，观察 pi-durable 实际存下的起点和任务。只拨测试时钟，不等真的凌晨。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -172,7 +172,7 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		faux.setResponses([fauxAssistantMessage("甲的回答"), fauxAssistantMessage("乙的回答")]);
 		await ask(server.daily, "甲的旧消息");
 		await ask(other, "乙的旧消息");
-		// 整理只认 worker（C-2 的 6.1）：两个 worker 答完往 Router（#1）写了回报，但起点里没有 #1。
+		// 整理只认 worker（规格 3.19）：两个 worker 答完往 Router（#1）写了回报，但起点里没有 #1。
 		expect((await entries(server.root)).length).toBeGreaterThan(0);
 		const positions = {
 			[server.daily.id]: (await entries(server.daily)).at(-1)?.id,
@@ -231,7 +231,7 @@ describe("记忆整理的模型、起点和唤醒", () => {
 		expect(await client.request(select)).toMatchObject({ ok: true });
 		await sleeping(server, atThree(13));
 		const state = await server.harness.snapshot(DreamingDoc, ctx);
-		// 建的 100 个、最后一个，加上《日常》；Router（#1）不算（C-2 只读 worker）。
+		// 建的 100 个、最后一个，加上《日常》；Router（#1）不算（整理只读 worker）。
 		expect(Object.keys(state!.positions)).toHaveLength(102);
 		expect(state!.positions).not.toHaveProperty(String(server.root.id));
 		expect(state!.positions[last.id]).toBe((await entries(last)).at(-1)?.id);

@@ -1,5 +1,5 @@
 // 单独一个文件：这里把 node:fs/promises 的 rename 换成可以控制失败的版本（只对附上记录失败），不影响其他测试文件。
-// 阶段 B 全仓审阅第 3 项：删笔记时写不了某个对话的附上记录，删除照常完成，删掉的笔记也不再发给模型。
+// 删笔记时写不了某个对话的附上记录：删除照常完成，删掉的笔记也不再发给模型。
 import { readFile, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";

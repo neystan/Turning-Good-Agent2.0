@@ -1,5 +1,5 @@
-// 子 agent（阶段文档 B-7 的 6.4–6.8）经过后端的测试：主对话和子对话共用一个假模型，按最后一条消息的内容决定怎么回答；
-// 子 agent 的时限、模型请求的重试用假时钟拨（B-6 的做法），别的都是真的 Harness、tga.db 和本机模式的执行环境。
+// 子 agent（规格 3.17）经过后端的测试：主对话和子对话共用一个假模型，按最后一条消息的内容决定怎么回答；
+// 子 agent 的时限、模型请求的重试用假时钟拨（和定时任务的测试一样），别的都是真的 Harness、tga.db 和本机模式的执行环境。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";

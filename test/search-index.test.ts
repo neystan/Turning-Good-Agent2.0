@@ -33,7 +33,7 @@ describe("切词", () => {
 	it("其他文字用 Intl.Segmenter 切，两个字以上、换成小写；数字也收；常见的虚词和代词去掉", () => {
 		expect(indexTerms("用 DeepSeek-Flash 跑 TGA.md 的 Notes")).toEqual(["deepseek", "flash", "tga.md", "notes"]);
 		expect(indexTerms("A 公司报价 4200")).toEqual(["公司", "司报", "报价", "4200"]);
-		// "我看"是跨词拼出来的两字，照收（阶段文档 B-5 第 8 节的误附）。
+		// "我看"是跨词拼出来的两字，照收（规格第 8 节"相邻两字的误配"）。
 		expect(indexTerms("这个是什么，帮我看一下 the plan and notes")).toEqual(["我看", "看一", "plan", "notes"]);
 	});
 

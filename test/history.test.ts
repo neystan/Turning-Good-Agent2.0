@@ -1,4 +1,4 @@
-// 搜对话和看前后文（阶段文档 B-5 的 6.3、6.5）：搜对话结果里原文片段的截法；经过后端，假模型调用 recall，看结果；
+// 搜对话和看前后文（规格 3.14）：搜对话结果里原文片段的截法；经过后端，假模型调用 recall，看结果；
 // 对话的索引在后台怎么补，删掉或改坏以后怎么重建。
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -348,7 +348,7 @@ describe("对话的索引", () => {
 	});
 });
 
-describe("只认 worker（阶段文档 C-2 的 6.1、6.2）", () => {
+describe("只认 worker（规格 3.14）", () => {
 	it("Router（#1）的话搜不到；Router 派来的消息只收原话，看前后文也只给原话；Router 的条目照样能按编号看", async () => {
 		const { server, faux } = await start(await tempDataDir());
 		const { root, harness } = server;
@@ -412,7 +412,7 @@ describe("只认 worker（阶段文档 C-2 的 6.1、6.2）", () => {
 	});
 });
 
-describe("结果里的标题（阶段文档 C-2 的 6.4）", () => {
+describe("结果里的标题（规格 3.14）", () => {
 	it("和 /list 一样：Router 起过标题的用它（现读，改了名就是新的），/new 建的用第一句，#1 是 Router", async () => {
 		const { server, faux } = await start(await tempDataDir());
 		const { root, harness } = server;

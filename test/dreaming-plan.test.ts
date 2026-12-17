@@ -89,7 +89,7 @@ describe("相似分批和旧笔记检索", () => {
 		expect(await memory.searchNotes("alpha", undefined, 10)).toEqual([]);
 	});
 
-	it("来自 Router 同一句的候选排在最前，措辞差得多也进同一批；其余按相似度；同一句来的多于两条时先放相似的（C-2 的 6.3）", async () => {
+	it("来自 Router 同一句的候选排在最前，措辞差得多也进同一批；其余按相似度；同一句来的多于两条时先放相似的（规格 3.19）", async () => {
 		const { memory } = await setup({ "passage: alpha": [1], "passage: delta": [1], "passage: echo": [1] });
 		/** 带来源句的候选。 */
 		const from = (n: number, text: string, origins?: number[]) => ({
@@ -114,7 +114,7 @@ describe("相似分批和旧笔记检索", () => {
 			from(4, "golf", [5140]),
 		]);
 		expect(ids(same)).toEqual([["c1", "c3", "c2"], ["c4"]]);
-		// 补空位时整组一起放（C-2 整体审查第 1 条）：c2、c4 来自同一句，都不是第一条；c2 和第一条像，被选中时 c4 跟着进来，
+		// 补空位时整组一起放（规格 3.19）：c2、c4 来自同一句，都不是第一条；c2 和第一条像，被选中时 c4 跟着进来，
 		// 不再被和第一条同样像的 c3 挤到下一批。
 		const pair = await batches(memory, [
 			from(1, "alpha", [100]),

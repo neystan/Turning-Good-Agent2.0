@@ -100,7 +100,7 @@ describe("list", () => {
 		const items = await list(client);
 		// 《日常》是后端启动时建的，还没有消息，按对话编号排在最后。
 		expect(items.map((item) => item.conversationId)).toEqual([1, empty, second, server.daily.id]);
-		// 标题（C-1 的 6.8）：#1 写 Router；Router 起过标题的 worker（《日常》）用它，/new 建的用第一句的开头。
+		// 标题（规格 3.7）：#1 写 Router；Router 起过标题的 worker（《日常》）用它，/new 建的用第一句的开头。
 		expect(items[0]).toMatchObject({ conversationId: 1, title: "Router", busy: false });
 		expect(items[1]).toEqual({ conversationId: empty, title: "", busy: false });
 		expect(items[2]).toMatchObject({ conversationId: second, title: "第二个 对话 的问题", busy: false });
@@ -176,7 +176,7 @@ describe("titleOf", () => {
 		expect(titleOf("😀".repeat(51))).toBe(`${"😀".repeat(50)}…`);
 	});
 
-	it("Router 派来的消息去掉末尾的备注和提示，只用开发者的原话（阶段文档 C-2 的 6.2）", () => {
+	it("Router 派来的消息去掉末尾的备注和提示，只用开发者的原话（规格 3.7）", () => {
 		const recipient = { id: 12, title: "车险" };
 		const text = dispatchContent([{ entryId: 5140, content: "车险选 B" }], { scope: "只管车险" }, recipient);
 		expect(titleOf(text)).toBe("车险选 B");

@@ -77,7 +77,7 @@ describe("工作文件夹", () => {
 			callTools(["write", { path: "hello.txt", content: "第二个对话" }]),
 			fauxAssistantMessage("第二个对话做完了"),
 		]);
-		// 不调用工具的请求不建文件夹：建执行环境时不做任何读写（B-2 起），写文件、执行命令时才建。
+		// 不调用工具的请求不建文件夹：建执行环境时不做任何读写，写文件、执行命令时才建。
 		await submit(client, worker, "你好");
 		await waitForFinal(client, worker, "你好");
 		expect(existsSync(first)).toBe(false);

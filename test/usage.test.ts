@@ -1,4 +1,4 @@
-// usage 请求（阶段文档 B-8 的 6.2）经过后端的测试：假模型按提示估算 token 数，费用都是 0。
+// usage 请求（规格 3.7）经过后端的测试：假模型按提示估算 token 数，费用都是 0。
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { UsageState } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";

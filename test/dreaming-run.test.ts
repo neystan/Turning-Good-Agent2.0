@@ -236,7 +236,7 @@ describe("定时整理和恢复", () => {
 			await clock.advanceTo(day(n));
 			await asleep(server, day(n + 1));
 			const state = await server.harness.snapshot(DreamingDoc, ctx);
-			// worker 答完往 Router（#1）写的回报不在范围里（C-2 只读 worker）：每晚都停在《日常》，待办是《日常》和 other 两段。
+			// worker 答完往 Router（#1）写的回报不在范围里（整理只读 worker，规格 3.19）：每晚都停在《日常》，待办是《日常》和 other 两段。
 			const pending = state?.pending?.ranges.map((range) => range.conversationId).sort((a, b) => a - b);
 			expect(pending).toEqual([server.daily.id, other.id]);
 			expect(state?.positions[other.id]).toBe((await entries(other)).at(-1)?.id);
@@ -889,7 +889,7 @@ describe("定时整理和恢复", () => {
 		await writeFile(path, new Uint8Array([255]));
 		await clock.advanceTo(day(13));
 		await asleep(server, day(14));
-		// 读不了档案，这一轮一段都没读：待办里只有《日常》那段（Router 的回报记号不在范围里，C-2 只读 worker）。
+		// 读不了档案，这一轮一段都没读：待办里只有《日常》那段（Router 的回报记号不在范围里，整理只读 worker）。
 		const pending = (await server.harness.snapshot(DreamingDoc, ctx))?.pending?.ranges;
 		expect(pending?.map((range) => range.conversationId)).toEqual([server.daily.id]);
 		await writeFile(path, "## 用户\n");
@@ -902,7 +902,7 @@ describe("定时整理和恢复", () => {
 		]);
 	});
 
-	it("候选记着来自 Router 的哪一句，第二阶段失败留到次日时也还在（C-2 的 6.3）", async () => {
+	it("候选记着来自 Router 的哪一句，第二阶段失败留到次日时也还在（规格 3.19）", async () => {
 		const { dir, clock, server, faux } = await setup();
 		const worker = await newConversation(server);
 		const content = dispatchContent(

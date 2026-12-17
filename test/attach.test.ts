@@ -1,4 +1,4 @@
-// 自动附上笔记（阶段文档 B-5 的 6.4、6.7）：假模型记下每次请求的消息，看用户消息后面附了什么；
+// 自动附上笔记（规格 3.14）：假模型记下每次请求的消息，看用户消息后面附了什么；
 // 另外看附上记录、原始对话、协议的请求和推送。
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -324,7 +324,7 @@ describe("自动附上", () => {
 		}
 	});
 
-	it("B-5 以前就有的消息不附；原始对话里没有附上的文字；附上记录每条用户消息一行，没找到的也记", async () => {
+	it("没有附上记录的旧消息不附；原始对话里没有附上的文字；附上记录每条用户消息一行，没找到的也记", async () => {
 		const dataDir = await tempDataDir();
 		const { server, faux } = await start(dataDir);
 		const daily = server.daily;
@@ -332,7 +332,7 @@ describe("自动附上", () => {
 		faux.setResponses([fauxAssistantMessage("好的"), fauxAssistantMessage("好的")]);
 		await ask(daily, "车险快到期了");
 		await ask(daily, "今天天气不错");
-		// 去掉附上记录，当作这两条是 B-5 上线以前的消息。
+		// 去掉附上记录，当作这两条是没有附上记录的旧消息。
 		await rm(join(dataDir, "memory", "attached"), { recursive: true });
 		await server.close();
 
@@ -377,7 +377,7 @@ describe("自动附上", () => {
 	});
 });
 
-describe("删掉的笔记不再随附上记录发出（阶段 B 全仓审阅第 3 项）", () => {
+describe("删掉的笔记不再随附上记录发出", () => {
 	/** 启动后端，让“猫叫什么”附上全局笔记“用户的猫叫豆豆”，再关掉。返回对话编号、那条消息的条目编号、笔记编号和记录文件。 */
 	async function attachedThenClosed(dataDir: string) {
 		const { server, faux } = await start(dataDir);

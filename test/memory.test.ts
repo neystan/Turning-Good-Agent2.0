@@ -564,7 +564,7 @@ describe("全文索引经过后端", () => {
 	});
 });
 
-describe("笔记文件一时读不了（阶段 B 全仓审阅第 10 项）", () => {
+describe("笔记文件一时读不了", () => {
 	it("读错误只出一次、文件没变：下一次用到就恢复，不用重启；一直读不了的每次重读，同一个原因只记一行日志", async () => {
 		const dataDir = await tempDataDir();
 		const { server, logs } = await start(dataDir);

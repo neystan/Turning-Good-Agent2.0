@@ -1,4 +1,4 @@
-// 笔记的向量（阶段文档 B-5b）：用假的向量器启动后端，看自动附上、搜笔记、记一条后列出相似的怎么用打分，
+// 笔记的向量（规格 3.14）：用假的向量器启动后端，看自动附上、搜笔记、记一条后列出相似的怎么用打分，
 // 向量怎么跟着笔记走，向量器出错和关闭时怎么办。假的向量器给出的余弦相似度是测试定的（fixtures/fake-vectorizer.ts）。
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -119,7 +119,7 @@ describe("自动附上（向量）", () => {
 		await ask(server.daily, CAR.unrelated);
 
 		expect(attachedContents(userTexts(requests[0] ?? [])[0] ?? "")).toEqual([CAR.insurance]);
-		// "到期"两个字对得上两条，但向量都不像：关键词分太低，不附（B-5 的做法两条都会附上）。
+		// "到期"两个字对得上两条，但向量都不像：关键词分太低，不附（只按关键词的话两条都会附上）。
 		expect(attachedContents(userTexts(requests[1] ?? []).at(-1) ?? "")).toEqual([]);
 		expect(fake.calls).toContain(`query: ${CAR.paraphrase}`);
 	});
@@ -247,7 +247,7 @@ describe("记一条后列出相似的（向量）", () => {
 		expect(lines[1]).toBe("这几条可能说的是同一件事；是的话，把旧的改掉或删掉；不是就不用理会，也不用告诉用户：");
 		const listed = lines.slice(2).map((line) => line.replace(/^- /, "").replace(/（[^（]+）$/, ""));
 		expect(listed.sort()).toEqual([`${piano}。`, piano].sort());
-		// B-5 只看新笔记的范围（全局），本对话的那条列不出来。
+		// 看全局和写它的对话的笔记（规格 3.14）：新笔记是全局的，本对话的那条也列得出来。
 		expect(lines.slice(2).some((line) => line.endsWith("本对话，手写）"))).toBe(true);
 		expect(fake.calls).toContain(`passage: ${added}`);
 	});

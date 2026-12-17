@@ -249,7 +249,7 @@ describe("记忆整理只读新增原话", () => {
 		]);
 	});
 
-	it("同一句话派给两个 worker：两边的候选都记着来自 Router 的哪一句；直接说的、只引用回答的候选没有（C-2 的 6.3）", async () => {
+	it("同一句话派给两个 worker：两边的候选都记着来自 Router 的哪一句；直接说的、只引用回答的候选没有（规格 3.19）", async () => {
 		const { server, faux, extract } = await start(await tempDataDir());
 		await setDreamModel(server.harness, server.dreaming, dream, Date.now);
 		const a = await newConversation(server);

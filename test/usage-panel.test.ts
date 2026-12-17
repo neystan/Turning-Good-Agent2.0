@@ -10,7 +10,7 @@ function columnOf(line: string, word: string): number {
 	return visibleWidth(line.slice(0, at));
 }
 
-describe("/usage 的面板（阶段文档 B-8 的 6.2）", () => {
+describe("/usage 的面板（规格 6.8）", () => {
 	it("本对话和所有对话的合计各一块，每个模型一行：输入（缓存命中率）、输出、估算的费用；没价格的写价格未知；各列对齐", () => {
 		const current = { models: { "deepseek/deepseek-flash": usage(300_000, 35_000, 900_000, 0, 0.137) }, tools: {} };
 		const total = {

@@ -12,7 +12,7 @@ function shown(panel: InfoPanel, width = 80): string[] {
 	return lines.map((line) => stripTerminalSequences(line));
 }
 
-describe("只读面板（阶段文档 B-8 的 6.4）", () => {
+describe("只读面板（规格 6.8）", () => {
 	it("行不多时全部显示，最后一行灰色写说明和 Esc 关闭；每行超过宽度时截断，加…", () => {
 		const panel = new InfoPanel(["第一行", "很长".repeat(30)], { note: "费用是估算的。", close: vi.fn() });
 		const lines = shown(panel, 30);

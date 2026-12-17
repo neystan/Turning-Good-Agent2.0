@@ -1164,7 +1164,7 @@ describe("列出模型和换模型", () => {
 	});
 });
 
-describe("读取用量和任务（B-8）", () => {
+describe("读取用量和任务", () => {
 	it("读取所有对话的用量合计和后台的任务：内容和后端给的一致，成功时清除上一次的失败原因", async () => {
 		const { server } = await startTestServer();
 		const probe = openProbe({ url: urlOf(server.port), token: server.token, conversationId: 1 });

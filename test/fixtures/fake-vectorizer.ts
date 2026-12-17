@@ -1,4 +1,4 @@
-// 测试用：假的向量器（B-5b），不下载、不加载真实的模型。文字对应的向量由测试给出，余弦相似度可以算得准；
+// 测试用：笔记的假向量器，不下载、不加载真实的模型。文字对应的向量由测试给出，余弦相似度可以算得准；
 // 没给的文字各占一个专属的维度，和别的都不像。
 import { DIMENSIONS, type EmbedKind, type Vectorizer } from "../../src/server/memory/embedder.ts";
 

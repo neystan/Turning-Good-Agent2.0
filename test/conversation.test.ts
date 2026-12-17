@@ -7,7 +7,7 @@ import { answers, entriesOf, inboxIds, isIdle, live, liveText, messageText, user
 
 type ModelMessage = { role: string; content: unknown };
 
-// #1 是 Router（阶段文档 C-1），这里测的是对话本身的机制，每个测试都在新建的 worker 里进行。
+// #1 是 Router（规格 3.21），这里测的是对话本身的机制，每个测试都在新建的 worker 里进行。
 
 /** 一个对话的本地视图。 */
 function viewOf(client: TestClient, conversationId: number): ConversationView | undefined {
@@ -123,7 +123,7 @@ describe("去重", () => {
 describe("忙时与中止", () => {
 	// 这里的回答不调用工具，回答结束是唯一的衔接点。pi-durable 在这里先结算当前 run 的输入，再用排队的消息开始下一个 run，
 	// 两件事在同一次提交里完成，所以对话中间不会空闲（pi-durable 规范 spec.md 的 final boundary）。
-	// C-1 起 worker 答完以后还要跑回报任务（afterRun）：这段时间 run 还在，输入已经结算、是空的，回报做完才开始下一个 run。
+	// worker 答完以后还要跑回报任务（afterRun）：这段时间 run 还在，输入已经结算、是空的，回报做完才开始下一个 run。
 	it("回答过程中再发一条：先进收件箱，当前回答结束后紧接着得到回答，中间对话不空闲", async () => {
 		const { faux, connect } = await startTestServer({ tokensPerSecond: 100 });
 		const first = "这是第一条消息的回答。".repeat(30);

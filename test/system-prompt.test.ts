@@ -33,7 +33,7 @@ function okValue<T>(result: Result): T {
 
 let nextRequest = 0;
 
-/** 新建一个 worker 并开始看它，返回编号（#1 是 Router，TGA 的系统提示在 worker 里，阶段文档 C-1）。 */
+/** 新建一个 worker 并开始看它，返回编号（#1 是 Router，TGA 的系统提示在 worker 里，规格 3.11）。 */
 async function watchWorker(client: TestClient): Promise<number> {
 	const worker = await createWorker(client);
 	okValue(await client.request({ type: "watch", conversationId: worker }));
@@ -319,7 +319,7 @@ describe("发给模型的请求", () => {
 	});
 
 	it("压缩摘要不带时间标记，之后的用户消息照常带", async () => {
-		// 和 A-1 的压缩测试一样：上下文窗口设成 3 万，发几条约 1 万 token 的消息，用 pi-durable 的默认设置触发压缩。
+		// 和 conversation.test.ts 里压缩的测试一样：上下文窗口设成 3 万，发几条约 1 万 token 的消息，用 pi-durable 的默认设置触发压缩。
 		const { faux, connect } = await startTestServer({ contextWindow: 30_000 });
 		let afterCompaction: readonly Message[] | undefined;
 		faux.setResponses(

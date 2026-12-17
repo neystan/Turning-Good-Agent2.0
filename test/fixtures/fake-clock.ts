@@ -1,4 +1,4 @@
-// 测试用：Harness 的假时钟（阶段文档 B-6 的 6.8）。now 返回一个变量；setTimer 记下回调和到期时间，测试拨钟时调用到期的。
+// 测试用：Harness 的假时钟。now 返回一个变量；setTimer 记下回调和到期时间，测试拨钟时调用到期的。
 // pi-durable 没有现成的假时钟，只要求同时换掉 now 和 setTimer（README"Sleeping and Waking Up"）。
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { Clock } from "../../src/server/harness.ts";

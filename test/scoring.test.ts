@@ -11,7 +11,7 @@ import {
 import { unit } from "./fixtures/fake-vectorizer.ts";
 
 describe("打分", () => {
-	it("几个常量和阶段文档一致", () => {
+	it("几个常量和规格一致", () => {
 		expect([ATTACH_MIN_SCORE, SIMILAR_MIN_SCORE, KEYWORD_CANDIDATES]).toEqual([0.45, 0.8, 50]);
 	});
 

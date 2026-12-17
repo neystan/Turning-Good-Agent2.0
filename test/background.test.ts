@@ -1,4 +1,4 @@
-// 后台命令（阶段文档 B-7 的 6.1–6.3）经过后端的测试：假模型调用 bash，命令真的在本机模式的执行环境里跑。
+// 后台命令（规格 3.16）经过后端的测试：假模型调用 bash，命令真的在本机模式的执行环境里跑。
 // 要真起进程、用进程组，只在 Linux 上跑（GitHub Actions、WSL2）；Windows 本机模式不支持后台命令。
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -127,7 +127,7 @@ describe.runIf(linux)("后台命令：起、跑完、停、超时", () => {
 		await waitForAnswer(conversation, "收到了");
 		expect(existsSync(`${dir}/${id}.pid`)).toBe(false);
 		expect(readFileSync(`${dir}/${id}.exit`, "utf8").trim()).toBe("0");
-		// pi 的 bash 声明了结构化输出，后台的结果也要给，不然 pi-durable 每次都报 extension_error（B-7 部署后在服务器的日志里发现）。
+		// pi 的 bash 声明了结构化输出，后台的结果也要给，不然 pi-durable 每次都报 extension_error（服务器的日志里出现过）。
 		expect(logs.filter((line) => line.includes("后台报告"))).toEqual([]);
 	}, 30_000);
 

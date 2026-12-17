@@ -1,4 +1,4 @@
-// 定时任务（阶段文档 B-6）经过后端的测试：假模型调用 schedule，后端用假时钟，拨钟让定时任务到点。
+// 定时任务（规格 3.15）经过后端的测试：假模型调用 schedule，后端用假时钟，拨钟让定时任务到点。
 // 后端按系统时区算时间，期望的时间也按系统时区算（cron.ts 的写法另有固定时区的测试）。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type AssistantMessage, fauxAssistantMessage } from "@earendil-works/pi-ai";

@@ -1,4 +1,4 @@
-// 测试用：记忆（B-5）和定时任务（B-6）的测试共用的后端和读取函数：在临时数据目录上用假模型启动后端，发消息，
+// 测试用：记忆和定时任务的测试共用的后端和读取函数：在临时数据目录上用假模型启动后端，发消息，
 // 读条目、工具结果和笔记文件。
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,7 +30,7 @@ export type Started = {
 
 /**
  * 在 dataDir 上用假模型启动后端，测试结束时关掉（已经关过的不再关）。options 是假模型的设置（比如上下文窗口）；
- * embedder 是笔记的向量器（B-5b，测试里给假的），不给就不用向量；clock 是 Harness 的假时钟（B-6），不给就用真的时钟。
+ * embedder 是笔记的向量器（测试里给假的），不给就不用向量；clock 是 Harness 的假时钟，不给就用真的时钟。
  */
 export async function start(
 	dataDir: string,

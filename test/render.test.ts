@@ -113,7 +113,7 @@ describe("条目的显示", () => {
 		expect(textOf(entryView(entry("test.note")))).toEqual(["test.note"]);
 	});
 
-	it("回报（C-1 的 6.8）：直接说的照用户消息显示，下面一行发给谁；回答是带颜色的一行，下面缩进两格按 Markdown 渲染；没答成一行红字", () => {
+	it("回报（规格 6.8）：直接说的照用户消息显示，下面一行发给谁；回答是带颜色的一行，下面缩进两格按 Markdown 渲染；没答成一行红字", () => {
 		const at = Date.UTC(2026, 11, 15, 1, 52);
 		const time = timeParts(at, Intl.DateTimeFormat().resolvedOptions().timeZone).time;
 		expect(
@@ -181,7 +181,7 @@ describe("条目的显示", () => {
 	});
 });
 
-/** 测试用的回报条目（C-1 的 6.5）：data 是后端写的，model 是给 Router 看的那一行，时间是 timestamp。 */
+/** 测试用的回报条目（规格 3.21）：data 是后端写的，model 是给 Router 看的那一行，时间是 timestamp。 */
 function reportEntry(kind: string, data: unknown, timestamp: number): EntryRecord {
 	const model = [{ role: "user", content: "［给 Router 看的一行］", timestamp }];
 	return { id: nextId++, conversationId: 1, kind, data, model } as unknown as EntryRecord;
@@ -628,7 +628,7 @@ describe("工具调用的显示", () => {
 		]);
 	});
 
-	it("worker（C-1 的 6.8）：调用行写新建、发给、停、列出和哪个 worker，改了标题时接改名；备注在下面每栏一行；结果不另起一行", () => {
+	it("worker（规格 6.8）：调用行写新建、发给、停、列出和哪个 worker，改了标题时接改名；备注在下面每栏一行；结果不另起一行", () => {
 		const shown = (args: CallArgs, details?: unknown) =>
 			textOf(entryView(resultEntry({ name: "worker", output: ["……"], details }), argsAre(args)), 60);
 		const created = { action: "new", id: 14, title: "寿险" };

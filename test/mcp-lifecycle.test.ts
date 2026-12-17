@@ -1,4 +1,4 @@
-// B-11 第 4 步。经真实网关、定时任务和子对话观察工具清单，以服务收到的请求为准。
+// MCP 工具（规格 3.20）：经真实网关、定时任务和子对话观察工具清单，以服务收到的请求为准。
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

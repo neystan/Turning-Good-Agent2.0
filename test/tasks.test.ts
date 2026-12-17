@@ -1,4 +1,4 @@
-// tasks 请求（阶段文档 B-8 的 6.3）经过后端的测试：假模型调用 schedule、subagent 和后台的 bash，建出三种任务，
+// tasks 请求（规格 3.7）经过后端的测试：假模型调用 schedule、subagent 和后台的 bash，建出三种任务，
 // 经网关的 tasks 请求看分组、组的先后、组里的先后和每项的字段。主对话和子对话共用一个假模型，按最后一条消息里的指令回答。
 import { setTimeout as sleep } from "node:timers/promises";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -209,7 +209,7 @@ describe("tasks 请求", () => {
 			{ timeout: 10_000, interval: 50 },
 		);
 
-		// Router 给 worker 起了标题（C-1 的 6.8）：组头和 /list 一样改用这个标题。
+		// Router 给 worker 起了标题（规格 3.7）：组头和 /list 一样改用这个标题。
 		await server.harness.commit(async (tx) => {
 			(await tx.doc(WorkerDoc, second.id)).title = "出差";
 		}, ctx);

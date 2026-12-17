@@ -1,4 +1,4 @@
-// Router（阶段文档 C-1 第 2、3 步）经过后端的测试：Router 的系统提示和工具、《日常》、工具 worker 的四个动作和出错说明、
+// Router（规格 3.21）经过后端的测试：Router 的系统提示和工具、《日常》、工具 worker 的四个动作和出错说明、
 // 派活的消息、派活任务（对方正忙时插话、重启后不重复放）、回报（各种起因、没答成、写入不叫醒 Router）、卡片、
 // 发给 #1 的话一律排队。Router 和 worker 共用一个假模型：按系统提示里有没有片段 router 认出是谁，按消息里的指令回答；
 // 别的都是真的 Harness、tga.db 和本机模式的执行环境。
@@ -288,7 +288,7 @@ describe("Router 的请求", () => {
 		expect(asked?.who).toBe("router");
 		expect(Object.keys(asked!.sections)).toEqual(["router"]);
 		expect(asked!.sections.router).toBe(`<router>\n${ROUTER_PROMPT}\n</router>`);
-		// C-2：问分发的事看卡片（开头写着一共几个）或用 list，历史开头的三栏摘要是后端写的（6.5、6.6）。
+		// 问分发的事看卡片（开头写着一共几个）或用 list，历史开头的三栏摘要是后端写的（规格 3.21）。
 		expect(ROUTER_PROMPT).toContain("看最后那段各 worker 的情况回答，开头一行写着一共几个，也可以用 list 查");
 		expect(ROUTER_PROMPT).toContain("问哪句话给了谁，看历史里你调用 worker 的记录");
 		expect(ROUTER_PROMPT).toContain("历史开头如果有一段分三栏");
@@ -591,7 +591,7 @@ describe("工具 worker", () => {
 		expect((await dispatches(server)).map((task) => task.state)).toMatchObject([
 			{ status: "terminal", outcome: { status: "completed" } },
 		]);
-		// 被停下的一轮：没有回答了，派活任务也不写没答成（6.5）。
+		// 被停下的一轮：没有回答了，派活任务也不写没答成（规格 3.21）。
 		expect(await markers(router)).toEqual([]);
 		script.release("w1");
 	});
@@ -986,7 +986,7 @@ describe("回报的写法", () => {
 	});
 
 	it("找笔记前去掉派活消息末尾的备注和提示，只用开发者的原话", () => {
-		// 备注的第一行写明不用向用户复述（C-2 的 6.6），拼和认用的是同一个常量。
+		// 备注的第一行写明不用向用户复述（规格 3.21），拼和认用的是同一个常量。
 		expect(NOTES_HEAD).toBe("（Router 的备注，不是用户说的，不用向用户复述；和用户的话不一致时以用户的话为准）");
 		const tail = hint(5140, "#12《车险》");
 		expect(withoutDispatchTail(`车险选 B\n\n${tail}`)).toBe("车险选 B");
@@ -1017,7 +1017,7 @@ describe("回报的写法", () => {
 		expect(userText({ role: "user", content: blocks, timestamp: 0 })).toBe("看看这张图");
 	});
 
-	it("从提示行取出原话在 Router 里的条目编号，认法和去掉提示一样（阶段文档 C-2 的 6.3）", () => {
+	it("从提示行取出原话在 Router 里的条目编号，认法和去掉提示一样（规格 3.21）", () => {
 		const tail = hint(5140, "#12《车险》");
 		expect(dispatchOrigin(`车险选 B\n\n${tail}`)).toBe(5140);
 		expect(dispatchOrigin(`查机票\n\n${NOTES_HEAD}\n范围：只管机票\n${hint(77, "#12《《活着》读书笔记》")}`)).toBe(
@@ -1074,7 +1074,7 @@ describe("卡片", () => {
 		);
 		expect(statusLine({ ...base, commands: 2 }, now, zone)).toBe("#12 车险｜还没有回答过｜后台：2 条后台命令在跑");
 		expect(statusLine({ ...base, queued: 1 }, now, zone)).toBe("#12 车险｜还没有回答过｜有 1 条消息排着");
-		// 《日常》在标题后面加标记（9.7）。
+		// 《日常》在标题后面加标记（规格 3.21）。
 		expect(statusLine({ ...base, id: 8, title: "日常", daily: true }, now, zone)).toBe(
 			"#8 日常（零碎的话都交给它）｜还没有回答过",
 		);
@@ -1104,7 +1104,7 @@ describe("卡片", () => {
 				"#13 出差｜还没有回答过",
 			].join("\n"),
 		);
-		// 没有 worker 时只有第一行，写一共 0 个（C-2 的 6.6）。
+		// 没有 worker 时只有第一行，写一共 0 个（规格 3.21）。
 		expect(cardText([], now, zone)).toBe("（以下是现在各 worker 的情况，一共 0 个，后端自动附的，不是用户说的）");
 	});
 

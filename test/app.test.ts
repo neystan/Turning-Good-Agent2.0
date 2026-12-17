@@ -151,7 +151,7 @@ async function openConnected(port: number, token: string, ready: string, convers
 }
 
 /**
- * 在假终端上打开界面，连上后端的《日常》：#1 是 Router，只有工具 worker（阶段文档 C-1），要让模型调用 TGA 的工具时用它。
+ * 在假终端上打开界面，连上后端的《日常》：#1 是 Router，只有工具 worker（规格 3.21），要让模型调用 TGA 的工具时用它。
  * 等到显示已连接再返回。
  */
 function openDaily(server: Server): Promise<FakeTerminal> {

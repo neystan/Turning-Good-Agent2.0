@@ -1,4 +1,4 @@
-// Router 压缩时的摘要（阶段文档 C-2 的 6.5）：Router 压缩时按 Router 专用的三栏说明请模型写摘要，写不成时这一次用
+// Router 压缩时的摘要（规格 3.21）：Router 压缩时按 Router 专用的三栏说明请模型写摘要，写不成时这一次用
 // pi-durable 内置的摘要；worker 压缩照旧用内置的。假模型按请求的系统提示认出是写 Router 摘要的、写内置摘要的、
 // Router 还是 worker；别的都是真的 Harness 和 tga.db。压缩用 Conversation.compact() 手动触发。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";

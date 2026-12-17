@@ -1,4 +1,4 @@
-// 子 agent 和送信部件（阶段文档 B-7 的 6.5–6.7）不碰后端的部分：编号、开头、送回的三种消息、截断、子 agent 的说明，
+// 子 agent 和送信部件（规格 3.17）不碰后端的部分：编号、开头、送回的三种消息、截断、子 agent 的说明，
 // 没被回答的原因、回答条目的文字。
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
