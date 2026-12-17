@@ -10,11 +10,11 @@ import {
 	ROOT_CONVERSATION_ID,
 	type Tx,
 } from "@earendil-works/pi-durable";
+import { charCount, collapseSpaces } from "../../shared/text.ts";
 import { minuteText } from "../../shared/time-parts.ts";
 import { titleOf } from "../conversations.ts";
 import { dispatchOrigin, withoutDispatchTail } from "../header-line.ts";
 import type { ReadCommit } from "../storage.ts";
-import { charCount } from "./notes.ts";
 import type { IndexedMessage } from "./search-index.ts";
 
 /** 补索引时每批读多少条条目（一次只读提交）：第 1 步实测，一批最慢约 80 毫秒。 */
@@ -245,7 +245,7 @@ export async function readStretch(
  * 前后有删掉的部分时加"…"。一个词也找不到时从开头截。换行换成空格。
  */
 export function snippet(content: string, needles: readonly string[], length = 300): string {
-	const flat = content.replace(/\s+/gu, " ").trim();
+	const flat = collapseSpaces(content);
 	const lower = flat.toLowerCase();
 	let first = -1;
 	for (const needle of needles) {

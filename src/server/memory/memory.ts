@@ -10,6 +10,7 @@ import { setImmediate } from "node:timers/promises";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Cursor, EntryId, EntryRecord, Page } from "@earendil-works/pi-durable";
 import { removeLeftoverTempsIn } from "../../shared/atomic-write.ts";
+import { collapseSpaces } from "../../shared/text.ts";
 import { minuteText, SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
 import type { ReadCommit } from "../storage.ts";
@@ -29,7 +30,6 @@ import {
 	type Note,
 	NoteFiles,
 	type NoteScope,
-	normalizeContent,
 	noteMeta,
 	notesOf,
 	replacingNote,
@@ -407,7 +407,7 @@ export class Memory {
 		return this.queued(async () => {
 			await this.#refresh(nearby);
 			const file = this.#files.file(scope);
-			const same = notesOf(file).find((note) => normalizeContent(note.content) === content);
+			const same = notesOf(file).find((note) => collapseSpaces(note.content) === content);
 			if (same !== undefined) return { kind: "duplicate", note: same };
 			// 编号来自任务号；数据库换回更早的备份以后，任务号会重新用到，编号可能撞上后来才有的笔记（全仓审阅第 1 项）。
 			// 撞上了不写：同一个文件里两条同号的，改和删会一起动。模型再调用一次就是新的任务号。

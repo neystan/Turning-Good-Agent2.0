@@ -12,6 +12,7 @@ import {
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { BackgroundBashDetails } from "../../protocol/details.ts";
+import { clip } from "../../shared/text.ts";
 import { durationText } from "../../shared/time-parts.ts";
 import { WorkspaceEnv } from "../execution-env.ts";
 import { backgroundLabel } from "../header-line.ts";
@@ -155,8 +156,7 @@ function limitText(running: readonly Running[], current: number, now: number, di
 	const lines = running.map((item) => {
 		const scope = item.conversationId === current ? "本对话" : `对话 ${item.conversationId}`;
 		const command = commandLine(item.command);
-		const head =
-			[...command].length > LIST_COMMAND_LIMIT ? `${[...command].slice(0, LIST_COMMAND_LIMIT).join("")}…` : command;
+		const head = clip(command, LIST_COMMAND_LIMIT);
 		const stop = stopCommand(backgroundFiles(dir, item.id));
 		return `- ${backgroundLabel(item.id)}（${scope}，跑了 ${durationText(now - item.createdAt)}）${head}；停止：${stop}`;
 	});

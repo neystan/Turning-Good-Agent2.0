@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-	charCount,
 	formatNoteFile,
 	type Note,
-	normalizeContent,
 	noteLine,
 	noteMeta,
 	notesOf,
@@ -143,11 +141,6 @@ describe("笔记文件的解析和写回", () => {
 			),
 		);
 		expect(formatNoteFile(withoutNote(file, handwritten.id))).toBe(GLOBAL.replace("-  老婆对花生过敏。  \n", ""));
-	});
-
-	it("内容：换行和连续的空白合成一个空格，去掉首尾空白；字数按码点数", () => {
-		expect(normalizeContent("  第一行\n第二行\t\t第三行　 ")).toBe("第一行 第二行 第三行");
-		expect(charCount("😀车险 a")).toBe(5);
 	});
 });
 

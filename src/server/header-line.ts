@@ -4,6 +4,7 @@
 // 三种任务的编号、后端自己往对话放消息时用的 requestId（前缀和整条的写法）也都在这里：生成和识别放在一处，
 // 加一种后端送的消息时不会漏改。备注里"范围：""背景："两栏的开头 CLI 也要用，放在 protocol/details.ts。
 import { BACKGROUND_LABEL, SCOPE_LABEL } from "../protocol/details.ts";
+import { clip, collapseSpaces } from "../shared/text.ts";
 
 /** 定时任务的开头那行以它开头，后面紧跟任务编号：［定时任务 s5200，…］。 */
 export const SCHEDULE_HEADER = "［定时任务 s";
@@ -13,6 +14,11 @@ export const BACKGROUND_HEADER = "［后台命令 b";
 export const SUBAGENT_HEADER = "［子 agent a";
 /** 开头那行的结尾。 */
 export const HEADER_END = "］";
+
+/** 放进开头那行里的文字（出错原因、一段话的开头）：合成一行，"］"换成半角（免得开头那行提前结束），超过 max 个字截断，加"…"。 */
+export function headerText(text: string, max: number): string {
+	return clip(collapseSpaces(text).replaceAll(HEADER_END, "]"), max);
+}
 
 /** 定时任务的编号：s 加任务编号（pi-durable 分配，全局唯一），比如 s5200。 */
 export function scheduleLabel(taskId: number): string {

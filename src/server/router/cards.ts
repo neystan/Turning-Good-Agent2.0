@@ -19,6 +19,7 @@ import {
 	type RunFailure,
 	type Tx,
 } from "@earendil-works/pi-durable";
+import { collapseSpaces } from "../../shared/text.ts";
 import { timeParts } from "../../shared/time-parts.ts";
 import { runningCommands } from "../background/bash.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
@@ -104,7 +105,7 @@ export function statusLine(status: WorkerStatus, now: number, timeZone: string):
  * "结尾："取后 100 个字，截掉的一头加"……"。按码点数字。没有文字时不写。
  */
 export function answerLines(text: string): string[] {
-	const flat = text.replace(/\s+/gu, " ").trim();
+	const flat = collapseSpaces(text);
 	if (flat === "") return [];
 	const chars = [...flat];
 	if (chars.length <= ANSWER_FULL) return [`  回答：${flat}`];

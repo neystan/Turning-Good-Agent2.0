@@ -6,6 +6,7 @@ import { createEditTool } from "@earendil-works/pi-durable/tools";
 import { arr, obj, str } from "@earendil-works/pi-schema";
 import type { TgaMdDetails } from "../protocol/details.ts";
 import { writeAtomically } from "../shared/atomic-write.ts";
+import { charCount } from "../shared/text.ts";
 import { errorCode, normalizeText, readRawText, restoreFormat, toLf } from "./text-file.ts";
 
 /** 工具改完以后，TGA.md 最多这么多个字符（按 Unicode 码点数）。手工编辑不限。 */
@@ -50,11 +51,6 @@ export async function readTgaMd(dataDir: string): Promise<string> {
 export function tgaMdSection(text: string): string | undefined {
 	const body = text.trimEnd();
 	return body === "" ? undefined : `${TGA_MD_LEAD}\n\n${body}`;
-}
-
-/** 字符数，按 Unicode 码点数：一个汉字、一个字母都算一个。 */
-function charCount(text: string): number {
-	return [...text].length;
 }
 
 /** part 在 text 里出现的次数，互相重叠的也算。 */

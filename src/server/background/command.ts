@@ -8,10 +8,10 @@ import { stripVTControlCharacters } from "node:util";
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineTask, type RunningTask, type TaskRuntime } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { clip } from "../../shared/text.ts";
+import { clip, collapseSpaces } from "../../shared/text.ts";
 import { dateTimeText, durationText } from "../../shared/time-parts.ts";
 import { type Place, WorkspaceEnv } from "../execution-env.ts";
-import { BACKGROUND_HEADER, backgroundLabel, backgroundRequestId, HEADER_END } from "../header-line.ts";
+import { BACKGROUND_HEADER, backgroundLabel, backgroundRequestId, HEADER_END, headerText } from "../header-line.ts";
 
 /** 任务种类，存在任务记录的 kind 里；上限按它找。 */
 export const BACKGROUND_KIND = "tga.bg-command";
@@ -123,7 +123,7 @@ export function wrapperScript(dir: string, files: BackgroundFiles): string {
 
 /** 命令的写法：空白（包括换行）合成一个空格，超过 200 个字只写前 200 个，加"…"。 */
 export function commandLine(command: string): string {
-	return clip(command.trim().replace(/\s+/gu, " "), COMMAND_LIMIT);
+	return clip(collapseSpaces(command), COMMAND_LIMIT);
 }
 
 /**
@@ -185,13 +185,8 @@ export function reportText(
 				tail,
 			].join("\n");
 		case "failed":
-			return [head(`没能跑起来：${oneLine(outcome.reason)}`), command].join("\n");
+			return [head(`没能跑起来：${headerText(outcome.reason, REASON_LIMIT)}`), command].join("\n");
 	}
-}
-
-/** 出错原因合成一行、截到 200 个字，放进开头那行。 */
-function oneLine(reason: string): string {
-	return clip(reason.replace(/\s+/gu, " ").replaceAll(HEADER_END, "]").trim(), REASON_LIMIT);
 }
 
 /** 任务所在对话的执行环境；TGA 的执行环境都是 WorkspaceEnv，拿不到时（正常不会发生）为 undefined。 */

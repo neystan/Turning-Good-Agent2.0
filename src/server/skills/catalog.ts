@@ -5,6 +5,7 @@ import { constants, type Dirent, type Stats } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, YAMLParseError } from "yaml";
+import { charCount, clip, collapseSpaces } from "../../shared/text.ts";
 import { errorCode, toLf } from "../text-file.ts";
 
 /** 开头那段只在 SKILL.md 的前这么多字节里找，正文不读：正文再长也照样加载，后端也不会被一个大文件拖慢。 */
@@ -61,16 +62,10 @@ export function byCodePoint(a: string, b: string): number {
 	return x.length - y.length;
 }
 
-/** 控制字符换成空格，连续的空白（包括换行）合成一个空格，去掉首尾空白，再按码点数截到 limit 个，截了的加"…"。 */
-function oneLine(text: string, limit: number, ellipsis: boolean): string {
-	const chars = [
-		...text
-			.replace(/\p{Cc}/gu, " ")
-			.replace(/\s+/gu, " ")
-			.trim(),
-	];
-	if (chars.length <= limit) return chars.join("");
-	return chars.slice(0, limit).join("") + (ellipsis ? "…" : "");
+/** 开头那段里的一个字段：控制字符换成空格，再合成一行，按码点数截到 limit 个；ellipsis 时截了的加"…"。 */
+function fieldText(text: string, limit: number, ellipsis: boolean): string {
+	const flat = collapseSpaces(text.replace(/\p{Cc}/gu, " "));
+	return ellipsis ? clip(flat, limit) : [...flat].slice(0, limit).join("");
 }
 
 /** bytes 里 [from, to) 这一行去掉行尾的 \r、空格和制表符以后，是不是正好三个减号。 */
@@ -112,7 +107,7 @@ function nameWarnings(declared: unknown, name: string, folder: string): string[]
 	if (declared === undefined || declared === null) return ["没写 name，用文件夹名"];
 	if (typeof declared !== "string" || declared.trim() === "") return ["name 不是一段文字，用文件夹名"];
 	const warnings: string[] = [];
-	if (!NAME_PATTERN.test(declared) || [...declared].length > MAX_NAME) {
+	if (!NAME_PATTERN.test(declared) || charCount(declared) > MAX_NAME) {
 		warnings.push("name 不合规范（规范：小写字母、数字和连字符，最多 64 个字符）");
 	}
 	if (name !== folder) warnings.push("name 和文件夹名不一样");
@@ -146,9 +141,9 @@ export function parseSkill(folder: string, head: Uint8Array, complete: boolean):
 	}
 	const fields = typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
 	const { name: declared, description: rawDescription } = fields as { name?: unknown; description?: unknown };
-	const description = typeof rawDescription === "string" ? oneLine(rawDescription, MAX_DESCRIPTION, true) : "";
+	const description = typeof rawDescription === "string" ? fieldText(rawDescription, MAX_DESCRIPTION, true) : "";
 	if (description === "") return { kind: "problem", reason: "开头那段没有 description" };
-	const cleaned = typeof declared === "string" ? oneLine(declared, MAX_NAME, false) : "";
+	const cleaned = typeof declared === "string" ? fieldText(declared, MAX_NAME, false) : "";
 	const name = cleaned === "" ? folder : cleaned;
 	return { kind: "skill", skill: { folder, name, description }, warnings: nameWarnings(declared, name, folder) };
 }

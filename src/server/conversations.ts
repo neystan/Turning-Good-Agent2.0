@@ -3,6 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { UserMessage } from "@earendil-works/pi-ai";
 import { type ConversationId, type EntryRecord, type Harness, LiveDoc, type Tx } from "@earendil-works/pi-durable";
 import type { ConversationSummary } from "../protocol/messages.ts";
+import { clip, collapseSpaces } from "../shared/text.ts";
 import { withoutDispatchTail } from "./header-line.ts";
 import { scanAll } from "./storage.ts";
 
@@ -80,6 +81,5 @@ export function titleOf(content: UserMessage["content"]): string {
 			? content
 			: content.map((block) => (block.type === "text" ? block.text : "[图片]")).join(""),
 	);
-	const chars = Array.from(text.replace(/\s+/g, " ").trim());
-	return chars.length > TITLE_MAX_CHARS ? `${chars.slice(0, TITLE_MAX_CHARS).join("")}…` : chars.join("");
+	return clip(collapseSpaces(text), TITLE_MAX_CHARS);
 }

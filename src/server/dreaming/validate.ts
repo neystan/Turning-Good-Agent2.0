@@ -1,5 +1,6 @@
 // 先校验整批，算出最终归属和 TGA.md 全文。这里不接触文件系统。
 import { arr, compile, lit, obj, oneOf, opt, type Static, str, union } from "@earendil-works/pi-schema";
+import { charCount } from "../../shared/text.ts";
 import { checkedContent, type Note, type NoteScope } from "../memory/notes.ts";
 import { toLf } from "../text-file.ts";
 import { applyTgaMdEdits, TGA_MD_LIMIT, type TgaMdEdit } from "../tga-md.ts";
@@ -65,7 +66,7 @@ export function userSection(text: string) {
 function editUser(text: string, edits: readonly TgaMdEdit[]): string {
 	if (!edits.length) return text;
 	const next = applyTgaMdEdits(text, edits);
-	if ([...next].length > TGA_MD_LIMIT && [...next].length >= [...text].length) throw new Error("超长档案只能缩短");
+	if (charCount(next) > TGA_MD_LIMIT && charCount(next) >= charCount(text)) throw new Error("超长档案只能缩短");
 	const after = userSection(next);
 	const before = text.trim() ? userSection(text) : undefined;
 	if (before) {

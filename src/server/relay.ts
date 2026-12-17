@@ -13,7 +13,7 @@ import {
 	type Submission,
 	type TaskRuntime,
 } from "@earendil-works/pi-durable";
-import { clip } from "../shared/text.ts";
+import { clip, collapseSpaces } from "../shared/text.ts";
 import { relayAnswerRequestId, relayReportRequestId, relayRequestId } from "./header-line.ts";
 
 /** 任务种类，存在任务记录的 kind 里；子 agent 的上限按它找。 */
@@ -77,7 +77,7 @@ export function assistantText(entry: EntryRecord | undefined): string {
 export function unansweredText(reason: string, detail: JsonValue | undefined): string {
 	const raw =
 		typeof detail === "string" ? detail : detail === undefined || detail === null ? "" : JSON.stringify(detail);
-	const extra = clip(raw.replace(/\s+/gu, " ").trim(), DETAIL_LIMIT);
+	const extra = clip(collapseSpaces(raw), DETAIL_LIMIT);
 	const withExtra = (text: string) => (extra === "" ? text : `${text}：${extra}`);
 	switch (reason) {
 		case "model_error":

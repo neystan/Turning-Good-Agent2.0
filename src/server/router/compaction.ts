@@ -12,6 +12,7 @@ import {
 	type EntryRecord,
 	type HookApi,
 } from "@earendil-works/pi-durable";
+import { collapseSpaces } from "../../shared/text.ts";
 import { dateTimeText } from "../../shared/time-parts.ts";
 import { SUMMARY_OPENING } from "../compaction-summary.ts";
 
@@ -50,15 +51,10 @@ export type SummaryOptions = {
 	readonly now: () => number;
 };
 
-/** 一段文字合成一行：连续的空白（包括换行）换成一个空格，去掉首尾空白。 */
-function oneLine(text: string): string {
-	return text.replace(/\s+/gu, " ").trim();
-}
-
-/** 最多 limit 个字（按码点数），超过的截掉，末尾加"……"。 */
-function clip(text: string, limit: number): string {
+/** 工具结果最多 RESULT_LIMIT 个字（按码点数），超过的截掉，末尾加"……"（和 shared/text.ts 的 clip() 加的"…"不同）。 */
+function clipResult(text: string): string {
 	const chars = [...text];
-	return chars.length <= limit ? text : `${chars.slice(0, limit).join("")}……`;
+	return chars.length <= RESULT_LIMIT ? text : `${chars.slice(0, RESULT_LIMIT).join("")}……`;
 }
 
 /** 用户消息（包括后端写给 Router 的那几种）的文字，图片写成"[图片]"。 */
@@ -70,7 +66,7 @@ function userText(content: UserMessage["content"]): string {
 
 /** 回答或工具结果里的文字段合成一行（思考、工具调用、图片不算）。 */
 function textLine(content: readonly { type: string; text?: string }[]): string {
-	return oneLine(content.flatMap((block) => (block.type === "text" ? [block.text ?? ""] : [])).join(" "));
+	return collapseSpaces(content.flatMap((block) => (block.type === "text" ? [block.text ?? ""] : [])).join(" "));
 }
 
 /** 上一次的摘要正文：去掉 pi-durable 包在外面的那句英文和 <summary> 标签。 */
@@ -88,7 +84,7 @@ function callArguments(args: Record<string, unknown>): string {
 	for (const key of ["id", "title", "scope", "background"]) {
 		const value = args[key];
 		if ((typeof value === "string" || typeof value === "number") && String(value).trim() !== "") {
-			parts.push(`${key}=${oneLine(String(value))}`);
+			parts.push(`${key}=${collapseSpaces(String(value))}`);
 		}
 	}
 	return parts.join("，");
@@ -115,11 +111,11 @@ export function summaryRecord(entries: readonly EntryRecord[], timeZone: string)
 			}
 		} else if (message.role === "toolResult") {
 			const text = textLine(message.content);
-			lines.push(`${at} 结果${message.isError ? "（出错）" : ""}：${clip(text, RESULT_LIMIT)}`);
+			lines.push(`${at} 结果${message.isError ? "（出错）" : ""}：${clipResult(text)}`);
 		} else if (message.role === "user" && entry.kind === "pi.compaction") {
 			lines.unshift(`上一次的摘要：\n${innerSummary(userText(message.content))}`);
 		} else if (message.role === "user") {
-			const text = oneLine(userText(message.content));
+			const text = collapseSpaces(userText(message.content));
 			if (text !== "") lines.push(entry.kind === "pi.user" ? `${at} 用户：${text}` : `${at} ${text}`);
 		}
 	}

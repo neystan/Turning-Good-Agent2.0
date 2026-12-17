@@ -58,7 +58,7 @@ function text(value: string) {
  * 标题：连续的空白（包括换行）合成一个空格、去掉首尾空白，1 到 20 个字。没给时 required 就出错，否则为 undefined。
  * 标题和备注都要放进派活消息末尾按行认的那几行（header-line.ts 的 withoutDispatchTail()），里面不能留换行。
  */
-function titleOf(raw: string | undefined, required: boolean): string | undefined {
+function newTitle(raw: string | undefined, required: boolean): string | undefined {
 	if (raw === undefined) {
 		if (required) throw new Error(USAGE.new);
 		return undefined;
@@ -135,7 +135,7 @@ async function checkedTitle(tx: Tx, id: ConversationId, stored: string | undefin
  * 派活任务把消息放进去（一次提交只能放一条消息，而且要排在建对话之前，9.1）。
  */
 async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
-	const title = titleOf(args.title, true) as string;
+	const title = newTitle(args.title, true) as string;
 	await checkDailyTitle(api, context, title, undefined);
 	const notes = notesOf(args);
 	const { model } = await api.agent(context);
@@ -158,7 +158,7 @@ async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context)
 /** 发（6.3）：id 要是一个 worker。在一次提交里先读，再改标题（给了 title 而且和原来的不同时）、建派活任务。 */
 async function send(args: WorkerArgs, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
 	const id = idOf(args.id, USAGE.send);
-	const title = titleOf(args.title, false);
+	const title = newTitle(args.title, false);
 	await checkDailyTitle(api, context, title, id);
 	const notes = notesOf(args);
 	const stored = await storedTitle(api, id, context);

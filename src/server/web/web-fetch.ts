@@ -7,7 +7,7 @@ import { defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@ea
 import { obj, str } from "@earendil-works/pi-schema";
 import { Piscina } from "piscina";
 import type { WebFetchDetails } from "../../protocol/details.ts";
-import { clip } from "../../shared/text.ts";
+import { clip, collapseSpaces } from "../../shared/text.ts";
 import { type AddressRule, checkUrl, isBlockedAddress } from "./address.ts";
 import {
 	createDownloader,
@@ -236,7 +236,7 @@ function jinaReason(error: unknown): string {
  */
 async function finish(page: Page, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
 	const body = page.body.replace(/\r\n?/g, "\n").trimEnd();
-	const spaced = page.title?.replace(/\s+/g, " ").trim();
+	const spaced = collapseSpaces(page.title ?? "");
 	const title = spaced ? clip(spaced, TITLE_MAX_CHARS) : undefined;
 	const head = truncate(body);
 	const details: WebFetchDetails = { url: page.url, via: page.via, truncated: head !== undefined };

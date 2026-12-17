@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeAtomically } from "../../shared/atomic-write.ts";
+import { charCount, collapseSpaces } from "../../shared/text.ts";
 import { errorCode, normalizeText, readRawText, restoreFormat } from "../text-file.ts";
 
 /** 笔记的范围：全局，或者某个对话独享（对话编号）。 */
@@ -75,19 +76,9 @@ function fileTitle(scope: NoteScope): string {
 	return scope === "global" ? "# 全局笔记" : `# 对话 ${scope} 的笔记`;
 }
 
-/** 笔记的内容：去掉首尾空白，换行和连续的空白合成一个空格（一条一行）。 */
-export function normalizeContent(text: string): string {
-	return text.replace(/\s+/gu, " ").trim();
-}
-
-/** 字符数，按 Unicode 码点数：一个汉字、一个字母都算一个。 */
-export function charCount(text: string): number {
-	return [...text].length;
-}
-
-/** 检查并整理笔记的内容：换行和连续的空白合成一个空格，去掉首尾空白；不能是空的，最多 NOTE_LIMIT 个字。 */
+/** 检查并整理笔记的内容：换行和连续的空白合成一个空格，去掉首尾空白（一条一行）；不能是空的，最多 NOTE_LIMIT 个字。 */
 export function checkedContent(content: string): string {
-	const normalized = normalizeContent(content);
+	const normalized = collapseSpaces(content);
 	if (normalized === "") throw new Error("笔记的内容是空的");
 	const count = charCount(normalized);
 	if (count > NOTE_LIMIT) {

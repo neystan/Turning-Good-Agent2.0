@@ -4,6 +4,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { ResultValue, TaskGroup, TaskItem } from "../protocol/messages.ts";
+import { collapseSpaces } from "../shared/text.ts";
 import { runningCommands } from "./background/bash.ts";
 import { summarizeConversation } from "./conversations.ts";
 import { backgroundLabel, scheduleLabel, subagentLabel } from "./header-line.ts";
@@ -18,7 +19,7 @@ type Tasks = { schedules: TaskItem[]; commands: TaskItem[]; subagents: TaskItem[
 
 /** 空白（包括换行）合成一个空格，去掉首尾空白；超过 PREVIEW_LIMIT 个字只留前面的，不加省略号（CLI 截断时会加）。 */
 function preview(text: string): string {
-	return [...text.replace(/\s+/gu, " ").trim()].slice(0, PREVIEW_LIMIT).join("");
+	return [...collapseSpaces(text)].slice(0, PREVIEW_LIMIT).join("");
 }
 
 /**

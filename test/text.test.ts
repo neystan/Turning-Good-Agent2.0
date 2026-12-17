@@ -5,6 +5,7 @@ import { charCount, clip, collapseSpaces } from "../src/shared/text.ts";
 describe("collapseSpaces", () => {
 	it("换行、回车、制表符和连续的空格都合成一个空格，首尾的空白去掉", () => {
 		expect(collapseSpaces("  只管机票\n  这一件\t\r\n周三  去 ")).toBe("只管机票 这一件 周三 去");
+		expect(collapseSpaces("  第一行\n第二行\t\t第三行　 ")).toBe("第一行 第二行 第三行");
 	});
 
 	it("全角空格和 Unicode 的行分隔符也算空白；只有空白时得到空字符串", () => {
@@ -18,6 +19,7 @@ describe("charCount", () => {
 		expect(charCount("")).toBe(0);
 		expect(charCount("车险abc")).toBe(5);
 		expect(charCount("好😀")).toBe(2);
+		expect(charCount("😀车险 a")).toBe(5);
 	});
 });
 

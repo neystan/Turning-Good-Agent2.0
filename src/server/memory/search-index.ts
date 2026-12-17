@@ -4,6 +4,7 @@
 // 切词在这里（indexTerms()）：汉字按相邻两字，其他文字用 Intl.Segmenter；写入和查询用同一个函数。
 import { existsSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { charCount } from "../../shared/text.ts";
 
 /** 切法的版本号：改了切词的规则（indexTerms()）就加一，旧的索引在启动时删掉重建。 */
 export const TOKENIZER_VERSION = 1;
@@ -147,7 +148,7 @@ export function indexTerms(text: string): string[] {
 			continue;
 		}
 		for (const { segment, isWordLike } of segmenter.segment(part)) {
-			if (isWordLike && [...segment].length >= 2) terms.push(segment.toLowerCase());
+			if (isWordLike && charCount(segment) >= 2) terms.push(segment.toLowerCase());
 		}
 	}
 	return terms.filter((term) => !STOP_WORDS.has(term));

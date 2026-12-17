@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { ScheduleDetails } from "../../protocol/details.ts";
+import { charCount, clip, collapseSpaces } from "../../shared/text.ts";
 import { dateTimeText, minuteText } from "../../shared/time-parts.ts";
 import { scheduleLabel } from "../header-line.ts";
 import { type AbortTask, latestUserEntry, PAGE_SIZE, scanAll } from "../storage.ts";
@@ -63,11 +64,11 @@ function text(value: string) {
 	return [{ type: "text" as const, text: value }];
 }
 
-/** 检查并整理内容：去掉首尾空白，换行保留；不能是空的，最多 CONTENT_LIMIT 个字（按码点数）。 */
-function checkedContent(content: string): string {
+/** 检查并整理定时任务的内容：去掉首尾空白，换行保留；不能是空的，最多 CONTENT_LIMIT 个字（按码点数）。 */
+function checkedScheduleContent(content: string): string {
 	const trimmed = content.trim();
 	if (trimmed === "") throw new Error("content 是空的：写明到点时要做什么");
-	const count = [...trimmed].length;
+	const count = charCount(trimmed);
 	if (count > CONTENT_LIMIT) {
 		throw new Error(`content 最多 ${CONTENT_LIMIT} 个字，这次有 ${count} 个；写得简短一些`);
 	}
@@ -118,8 +119,7 @@ function scheduleMeta(item: LiveSchedule, current: ConversationId): string {
 
 /** 列出、取消时内容的写法：空白（包括换行）合成一个空格，超过 SUMMARY_LIMIT 个字截断，加"…"。 */
 function summary(content: string): string {
-	const chars = [...content.replace(/\s+/gu, " ")];
-	return chars.length > SUMMARY_LIMIT ? `${chars.slice(0, SUMMARY_LIMIT).join("")}…` : chars.join("");
+	return clip(collapseSpaces(content), SUMMARY_LIMIT);
 }
 
 /** 建（create）的参数。 */
@@ -132,7 +132,7 @@ type CreateArgs = { readonly cron?: string; readonly content?: string; readonly 
  */
 async function create(args: CreateArgs, api: ToolExecutionApi, context: Context, task: ScheduleTask, timeZone: string) {
 	if (args.cron === undefined || args.content === undefined) throw new Error(SCHEDULE_USAGE.create);
-	const content = checkedContent(args.content);
+	const content = checkedScheduleContent(args.content);
 	const now = api.now();
 	const { pattern, runs } = checkCron(args.cron, timeZone, now, 3);
 	const recurring = args.recurring ?? true;

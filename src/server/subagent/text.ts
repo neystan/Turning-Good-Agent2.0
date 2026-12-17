@@ -1,7 +1,6 @@
 // 子 agent（阶段文档 B-7 的 6.5、6.7）不碰后端的部分：编号、一段话的开头、送回主对话的三种消息、子 agent 的说明。
-import { clip } from "../../shared/text.ts";
 import { durationText } from "../../shared/time-parts.ts";
-import { HEADER_END, SUBAGENT_HEADER, SUBAGENT_NOTICE, subagentLabel } from "../header-line.ts";
+import { HEADER_END, headerText, SUBAGENT_HEADER, SUBAGENT_NOTICE, subagentLabel } from "../header-line.ts";
 import type { RelayInput, RelayResult } from "../relay.ts";
 
 /** 开头那行里，它在回答的那条消息最多写几个字。 */
@@ -11,14 +10,9 @@ export const ANSWER_LIMIT = 20_000;
 /** 出错原因最多写几个字。 */
 const REASON_LIMIT = 300;
 
-/** 放进一行里的文字：空白（包括换行）合成一个空格，"］"换成半角（免得开头那行提前结束），超过 max 个字截断，加"…"。 */
-function oneLine(text: string, max: number): string {
-	return clip(text.replace(/\s+/gu, " ").replaceAll(HEADER_END, "]").trim(), max);
-}
-
 /** 一段话的开头：合成一行，最多 30 个字。开头那行、上限的出错说明里用。 */
 export function previewOf(text: string): string {
-	return oneLine(text, PREVIEW_LIMIT);
+	return headerText(text, PREVIEW_LIMIT);
 }
 
 /** 正文最多 2 万字，超过的截掉，末尾写还有多少字、完整的在哪个子对话里。 */
@@ -52,7 +46,7 @@ export function subagentReport(input: RelayInput, result: RelayResult): string {
 			return result.last === "" ? line : `${line}\n${SUBAGENT_NOTICE}\n最后说到：${bounded(result.last, label)}`;
 		}
 		case "error":
-			return head(`出错了：${oneLine(result.reason, REASON_LIMIT)}`);
+			return head(`出错了：${headerText(result.reason, REASON_LIMIT)}`);
 	}
 }
 
