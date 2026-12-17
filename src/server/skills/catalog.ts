@@ -28,7 +28,7 @@ const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 
 /**
  * 打开 SKILL.md 时不等待（Linux 上有这个标志；Windows 上没有，按 0 算），对普通文件没有影响。看过以后、打开之前被换成
- * 命名管道时，不带它的打开会一直等写入方：卡住后端的一个文件线程，进程也退不掉（B-9 整体审查第 1 条）。
+ * 命名管道时，不带它的打开会一直等写入方：卡住后端的一个文件线程，进程也退不掉。
  */
 const NO_WAIT = constants.O_NONBLOCK ?? 0;
 
@@ -234,7 +234,7 @@ export class Skills {
 		try {
 			result = await readSkill(folder, path, stats.size);
 		} catch (error) {
-			// 打不开、读到一半出错多半是一时的：不记进缓存，文件的样子没变下次也再试（全仓审阅第 10 项）。
+			// 打不开、读到一半出错多半是一时的：不记进缓存，文件的样子没变下次也再试。
 			return { kind: "problem", reason: `读不了 SKILL.md（${errorCode(error)}）` };
 		}
 		this.#cache.set(folder, { stamp, result });

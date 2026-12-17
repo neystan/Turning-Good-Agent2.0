@@ -1,4 +1,4 @@
-// B-10：所有主对话共用一个整理模型和一份后台调度。进度按对话编号分开，和客户端当前看的对话无关。
+// 记忆整理的调度（规格 3.19）：所有主对话共用一个整理模型和一份后台调度。进度按对话编号分开，和客户端当前看的对话无关。
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineTask, type Harness, type ModelRef, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
@@ -24,7 +24,7 @@ function nextWake(after: number): number {
  * 整理任务 tga.dreaming 的定义。第一次先睡到启用时算出的时间。重启错过多天时只醒一次，时钟往回拨时也不再安排同一个时间。
  * 每份清单写入或更新索引中断后按分钟恢复三次。仍未成功就保留清单，等次日再恢复。
  * services 是整理要用的后端服务，Harness 打开以后才拿得到，任务醒来时才调用。定义里直接带着，不经钩子：任务挂在
- * #1（Router）名下，钩子只在 #1 选用的扩展里找，而 pi-durable 找任务的定义是按名字在所有装上的扩展里找（阶段文档 C-1 的 9.4）。
+ * #1（Router）名下，钩子只在 #1 选用的扩展里找，而 pi-durable 找任务的定义是按名字在所有装上的扩展里找（规格 3.19）。
  * 装进扩展（extension.ts）和建任务（setDreamModel()）用的是同一个定义。
  */
 export function dreamingTask(services: () => Services) {
@@ -73,7 +73,7 @@ export type DreamingTask = ReturnType<typeof dreamingTask>;
 
 /**
  * 首次启用时在同一次提交里记下起点、创建后台任务、保存模型。关闭后保留唯一任务，重新启用只重设起点。
- * 每次选模型都核对还有没有没结束的整理任务，没有就在这次提交里补建一条（全仓审阅第 7 项）：任务连续异常退出
+ * 每次选模型都核对还有没有没结束的整理任务，没有就在这次提交里补建一条：任务连续异常退出
  * 达到 pi 的重启上限会被结束，只凭“启用过”推断它还在的话，之后怎么选模型都不会再整理。进度、待办和没写完的
  * 清单都在 DreamingDoc 里，补建的任务接着用。task 是后端装上的那个整理任务的定义（dreamingTask()）。
  */

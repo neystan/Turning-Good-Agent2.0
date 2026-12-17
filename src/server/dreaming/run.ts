@@ -143,7 +143,7 @@ export async function runDreaming(
 	}
 	/**
 	 * 整批因冲突放弃时，清单里档案那一步已经写成的，保留它的来源，只计档案的修改；这批的候选照旧留到下次重新判断。
-	 * 不然已经生效的档案文字追不到依据（全仓审阅第 6 项）。还没保存清单（没开始写）时没有可保留的。
+	 * 不然已经生效的档案文字追不到依据。还没保存清单（没开始写）时没有可保留的。
 	 */
 	async function keepWrittenProfile(intent: Intent | undefined) {
 		if (!intent || !(await profileWritten(dataDir, intent))) return;

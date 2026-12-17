@@ -216,7 +216,7 @@ async function unwatch(peer: Peer, request: UnwatchRequest): Promise<ResultValue
  * 同一对话里 requestId 相同的提交，pi-durable 返回已有的那一个，不会存两次。
  * requestId 不能以后端自己放消息用的前缀开头（RESERVED_REQUEST_PREFIXES），回 bad_request、不存。
  * 发给 Router（#1）的一律排队（followUp），不管客户端要不要插话：Router 每一轮正好回应开发者的一句话，
- * 派活带的就是这一句（阶段文档 C-1 的 6.1，DECISIONS 2026-12-15）。别的对话照客户端说的，省略时插话。
+ * 派活带的就是这一句（规格 3.7，DECISIONS 2026-12-15）。别的对话照客户端说的，省略时插话。
  */
 async function submit(harness: Harness, request: SubmitRequest): Promise<ResultValue["submit"]> {
 	const reserved = RESERVED_REQUEST_PREFIXES.find((prefix) => request.requestId.startsWith(prefix));
@@ -276,7 +276,7 @@ async function create(harness: Harness, request: CreateRequest): Promise<ResultV
 }
 
 /**
- * 列出所有对话，最近有活动的在前。标题按 shownTitle()（阶段文档 C-1 的 6.8）：#1 写 Router，worker 用 Router 起的标题。
+ * 列出所有对话，最近有活动的在前。标题按 shownTitle()（规格 3.7）：#1 写 Router，worker 用 Router 起的标题。
  * 标题在列表的那次只读提交之后读：提交里读 worker 的文档会新建它。
  */
 async function list(harness: Harness): Promise<ResultValue["list"]> {
@@ -304,7 +304,7 @@ async function tasks(harness: Harness, now: number): Promise<ResultValue["tasks"
 }
 
 /**
- * 所有对话的用量合计（阶段文档 B-8 的 6.2）：pi-durable 把每个对话的 pi.usage 加起来，包括子 agent 的子对话。
+ * 所有对话的用量合计（规格 3.7）：pi-durable 把每个对话的 pi.usage 加起来，包括子 agent 的子对话。
  * 只读，不写任何东西，也不开启 pi-durable 的调度（规范 2.2）。
  */
 function usage(harness: Harness): Promise<ResultValue["usage"]> {
@@ -329,8 +329,8 @@ async function listModels({ models: config, harness }: HandlerContext): Promise<
 const dreamQueues = new WeakMap<Harness, Promise<unknown>>();
 
 /**
- * 换模型。整理模型是所有对话共用的一个开关，它的选择和关闭按请求到达的顺序排队，一个做完再做下一个
- * （全仓审阅第 8 项）：选择要先重新读 models.json，关闭不用；不排队的话，先到的选择可能在后到的关闭之后才生效，
+ * 换模型。整理模型是所有对话共用的一个开关，它的选择和关闭按请求到达的顺序排队，一个做完再做下一个：
+ * 选择要先重新读 models.json，关闭不用；不排队的话，先到的选择可能在后到的关闭之后才生效，
  * 把整理重新打开。MCP 的重载也是从读文件到生效一起排队（mcp/services.ts）。对话的模型各管各的，不排队。
  */
 function setModel(context: HandlerContext, request: SetModelRequest): Promise<null> {

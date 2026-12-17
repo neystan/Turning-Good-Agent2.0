@@ -54,7 +54,7 @@ async function automaticEntries(scan: ScanSubmissions, range: Range, context: Co
 
 /**
  * 一段原话：发给提取模型的消息，以及其中 Router 派来的消息各自来自 Router 的哪一句（条目编号 → Router 里的条目编号，
- * 阶段文档 C-2 的 6.3）。后者不发给模型，提取出候选以后由程序对上。
+ * 规格 3.19）。后者不发给模型，提取出候选以后由程序对上。
  */
 export type Originals = { messages: Original[]; origins: Map<number, number> };
 

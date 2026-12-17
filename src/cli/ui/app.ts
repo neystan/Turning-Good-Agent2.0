@@ -314,7 +314,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	}
 
 	/**
-	 * /usage（阶段文档 B-8 的 6.2）：读出所有对话的用量合计，和当前对话的账本一起写成几行，在输入框的位置用只读面板显示。
+	 * /usage（规格 6.8）：读出所有对话的用量合计，和当前对话的账本一起写成几行，在输入框的位置用只读面板显示。
 	 * 读取失败时原因由连接显示在状态栏。显示的是打开那一刻的用量，打开期间不刷新。
 	 */
 	async function openUsage(): Promise<void> {
@@ -326,7 +326,7 @@ export function startApp(terminal: Terminal, connection: Connection): App {
 	}
 
 	/**
-	 * /tasks（阶段文档 B-8 的 6.3）：读出所有对话里还没做完的后台的活，按为哪个对话干活分组写成几行，在输入框的位置用只读面板显示。
+	 * /tasks（规格 6.8）：读出所有对话里还没做完的后台的活，按为哪个对话干活分组写成几行，在输入框的位置用只读面板显示。
 	 * 只看不操作。读取失败时原因由连接显示在状态栏。显示的是打开那一刻的样子，打开期间不刷新。
 	 */
 	async function openTasks(): Promise<void> {

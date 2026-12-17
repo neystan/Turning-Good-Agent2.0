@@ -1,7 +1,7 @@
-// 送信部件 tga.relay（阶段文档 B-7 的 6.6）：往一个对话送一条消息，等这一条的回答（有截止时间），把结果送回另一个对话。
+// 送信部件 tga.relay（规格 3.17）：往一个对话送一条消息，等这一条的回答（有截止时间），把结果送回另一个对话。
 // 子 agent 用它把任务和追问送进子对话、把回答送回主对话。
 // 任务属于收回答的对话，标成后台：那个对话的 Esc、空闲等待碰不到它。后端重启以后 deliver 从头重跑，用同一个 requestId 送，
-// pi-durable 认出是同一条，返回原来的回执接着等（第 1 步核实）。
+// pi-durable 认出是同一条，返回原来的回执接着等。
 import type { Context, JsonValue } from "@earendil-works/chord";
 import {
 	type ConversationId,
@@ -121,7 +121,7 @@ async function waitUntil(
 /**
  * 到了截止时间以后，读送去的对话里这条消息之后最后一条有文字的回答：被停下时那条被中断的回答，或者调用工具前说的话。
  * 消息还没放进对话（after 为 undefined，一直在收件箱里排着）时没有。在只读的提交里读，读到的用变量带出来：
- * 任务的 commit 把回调的返回值当成任务的新状态（第 1 步踩过）。
+ * 任务的 commit 把回调的返回值当成任务的新状态。
  */
 async function lastText(
 	runtime: RelayRuntime,

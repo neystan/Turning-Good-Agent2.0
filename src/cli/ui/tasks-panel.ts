@@ -1,4 +1,4 @@
-// /tasks 面板里的文字（阶段文档 B-8 的 6.3）：所有对话里还在等的定时任务、还在跑的后台命令、正在干活的子 agent，
+// /tasks 面板里的文字（规格 6.8）：所有对话里还在等的定时任务、还在跑的后台命令、正在干活的子 agent，
 // 按为哪个对话干活分组。数据来自后端的 tasks 请求，只把它变成文字，不碰终端。
 import { visibleWidth } from "@earendil-works/pi-tui";
 import type { ResultValue, TaskItem } from "../../protocol/messages.ts";

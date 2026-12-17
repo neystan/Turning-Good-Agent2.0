@@ -1,4 +1,4 @@
-// 网页工具的正文提取：用 linkedom 解析 HTML，Readability 找出正文，Turndown 转成 Markdown（阶段文档 A-5 的 5.6）。
+// 网页工具的正文提取：用 linkedom 解析 HTML，Readability 找出正文，Turndown 转成 Markdown（规格 3.12）。
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";

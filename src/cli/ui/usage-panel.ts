@@ -1,4 +1,4 @@
-// /usage 面板里的文字（阶段文档 B-8 的 6.2）：本对话按模型分开的输入（缓存命中率）、输出和估算的费用，以及所有对话的合计。
+// /usage 面板里的文字（规格 6.8）：本对话按模型分开的输入（缓存命中率）、输出和估算的费用，以及所有对话的合计。
 // 本对话的账本是 CLI 订阅对话时收到的 pi.usage，所有对话的合计是后端的 Harness.usage()。只把数据变成文字，不碰终端。
 import type { UsageState } from "@earendil-works/pi-durable";
 import { visibleWidth } from "@earendil-works/pi-tui";

@@ -47,8 +47,8 @@ export type ServerOptions = {
 	 */
 	web?: { readonly fetch?: WebFetchOptions; readonly exa?: ExaOptions };
 	/**
-	 * 笔记的向量器（B-5b）：开始监听以后在后台调用，好了以后三处改用打分。tga serve 传 prepareEmbedder（第一次启动时
-	 * 下载模型文件）；测试传假的，或者不传：不传就不用向量，三处照 B-5 的关键词，也不下载。
+	 * 笔记的向量器：开始监听以后在后台调用，好了以后三处改用打分。tga serve 传 prepareEmbedder（第一次启动时
+	 * 下载模型文件）；测试传假的，或者不传：不传就不用向量，三处只按关键词，也不下载。
 	 */
 	embedder?: VectorizerLoader;
 	/** 测试用：Harness 的时钟（假时钟，拨钟就能让定时任务到点）。tga serve 不传，用 pi-durable 的默认值。 */
@@ -64,7 +64,7 @@ export type Server = {
 	memory: Memory;
 	/** 根对话（编号 1），就是 Router。 */
 	root: Conversation;
-	/** 《日常》：后端启动时确保存在的 worker（阶段文档 C-1 的 6.1）。测试在它里面和 TGA 对话。 */
+	/** 《日常》：后端启动时确保存在的 worker（规格 3.21）。测试在它里面和 TGA 对话。 */
 	daily: Conversation;
 	/** 后端装上的整理任务的定义（dreaming/task.ts 的 dreamingTask()）。测试用它启用记忆整理（setDreamModel()）。 */
 	dreaming: DreamingTask;

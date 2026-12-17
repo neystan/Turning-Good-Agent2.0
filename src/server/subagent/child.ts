@@ -1,4 +1,4 @@
-// 子对话（阶段文档 B-7 的 6.5）：记下派它的主对话的文档 tga.subagent、子对话所归的锚任务 tga.subagent-anchor，
+// 子对话（规格 3.17）：记下派它的主对话的文档 tga.subagent、子对话所归的锚任务 tga.subagent-anchor，
 // 以及按这个文档给子对话建执行环境的工厂（工作文件夹在主对话的文件夹里，浏览器用自己的）。
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineDoc, defineTask, type EnvTarget } from "@earendil-works/pi-durable";

@@ -1,4 +1,4 @@
-// bash 的改装（阶段文档 A-4、B-7 的 6.1）：按顺序执行；前台默认 120 秒、最多 600 秒；Linux 上多一个参数 run_in_background，
+// bash 的改装（规格 3.10、3.16）：按顺序执行；前台默认 120 秒、最多 600 秒；Linux 上多一个参数 run_in_background，
 // 设了（或者没设、但给的超时超过 600 秒）就建后台命令的任务（command.ts），马上返回编号、日志路径和停止命令。
 import type { Context } from "@earendil-works/chord";
 import {
@@ -47,7 +47,7 @@ const PI_TIMEOUT_NOTE = "Optionally provide a timeout in seconds.";
 /** 前台超时那一句（两种系统都有）。 */
 const TIMEOUT_NOTE = `Commands time out after ${DEFAULT_TIMEOUT} seconds by default and ${MAX_TIMEOUT} seconds at most; set timeout for commands that need longer.`;
 
-/** Linux 上另加的一段：什么时候在后台跑、怎么拿结果、怎么停、别轮询、子 agent 不能用（6.1）。B-7 第 4 步定稿。 */
+/** Linux 上另加的一段：什么时候在后台跑、怎么拿结果、怎么停、别轮询、子 agent 不能用。 */
 const BACKGROUND_NOTE = `For a command that may run longer than ${MAX_TIMEOUT / 60} minutes (training, large downloads, crawls, long builds), set run_in_background to true: the tool returns at once with an ID such as b5300, and the command keeps running in the background, for at most ${BACKGROUND_DEFAULT_TIMEOUT / 60} minutes by default (set timeout, up to ${BACKGROUND_MAX_TIMEOUT} seconds). A timeout above ${MAX_TIMEOUT} without run_in_background also runs in the background. Do not append & to the command. Its output goes to a log file, given in the result, that you can read at any time; to stop it, run the kill command given in the result.
 When it ends (finished, timed out, or cut off by a backend restart), you receive a user message that starts, right after its timestamp, with a header such as "［后台命令 b5300 跑完了，退出码 0，用了 12 分 30 秒］", followed by the command and the last part of its output. The backend sends it, not the user. Do not poll or sleep to wait for it: if there is nothing else to do, end your turn. A command cut off by a restart is not rerun and may have partly run: check its log before running it again.
 At most ${BACKGROUND_LIMIT} background commands run at a time, across all conversations. Subagents cannot run background commands.`;
@@ -88,7 +88,7 @@ export type BashPlan =
 	| { readonly kind: "background"; readonly timeoutSeconds: number };
 
 /**
- * 参数对应前台还是后台、时限多少（6.1）。background 是这个系统支持后台命令（Linux）。
+ * 参数对应前台还是后台、时限多少。background 是这个系统支持后台命令（Linux）。
  * - 不支持时：照旧前台，没给超时按 120 秒，超过 600 秒按 600 秒，其他值原样交给 pi 检查；
  * - run_in_background 是 true，或者没设、但给的超时超过 600 秒：后台，没给超时按 1800 秒，超过 7200 秒按 7200 秒；
  *   超时不是正数时出错（后台命令要在建任务前查好，pi 的 bash 查不到它）；
@@ -205,7 +205,7 @@ function isTimeout(error: unknown): error is Error {
 	return error instanceof Error && error.message.startsWith("Command timed out after");
 }
 
-/** 子 agent 设了 run_in_background 时的出错说明（6.1）。 */
+/** 子 agent 设了 run_in_background 时的出错说明。 */
 export const SUBAGENT_NO_BACKGROUND = `子 agent 不能起后台命令，命令最多跑 ${MAX_TIMEOUT / 60} 分钟`;
 
 /** 这次调用是不是在子对话里：子对话的执行环境带着主对话的工作文件夹（subagent/child.ts 的工厂按文档 tga.subagent 建）。 */
@@ -225,7 +225,7 @@ export type BashWrapOptions = {
  * - 按顺序执行，"写脚本、再运行它"这类放在同一次回答里的调用不会先后颠倒；
  * - 参数和说明：不支持后台命令时只改超时那一句；支持时多一个 run_in_background，说明多一段（BACKGROUND_NOTE）；
  * - 执行：按 bashPlan() 走前台或后台。前台超时的出错说明里，支持后台命令时多一句"要跑更久的，设 run_in_background 重新跑"；
- * - 子对话里没有后台（6.1）：设了 run_in_background 时出错，给的超时超过 600 秒按 600 秒在前台跑。参数和说明是所有对话共用的，
+ * - 子对话里没有后台：设了 run_in_background 时出错，给的超时超过 600 秒按 600 秒在前台跑。参数和说明是所有对话共用的，
  *   子 agent 的说明里另外写明。
  */
 export function bashWrap(options: BashWrapOptions): Wrap<ToolRegistration> {

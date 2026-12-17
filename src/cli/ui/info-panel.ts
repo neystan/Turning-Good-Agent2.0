@@ -1,4 +1,4 @@
-// 只读面板（阶段文档 B-8 的 6.4）：/usage 等命令在输入框的位置显示几行字，只看不操作；Esc 或回车关掉，行多了用 ↑↓ 翻。
+// 只读面板（规格 6.8）：/usage 等命令在输入框的位置显示几行字，只看不操作；Esc 或回车关掉，行多了用 ↑↓ 翻。
 import { type Component, Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { gray } from "./render.ts";
 

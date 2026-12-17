@@ -24,14 +24,14 @@ import type { AbortTask } from "./storage.ts";
 import { subagentEnv } from "./subagent/child.ts";
 
 /**
- * 测试用的时钟（阶段文档 B-6 的 6.8）：交给 Harness 的 now 和 setTimer（HarnessOptions），测试拨钟就能让定时任务到点。
+ * 测试用的时钟：交给 Harness 的 now 和 setTimer（HarnessOptions），测试拨钟就能让定时任务到点。
  * tga serve 不传，用 pi-durable 的默认值（Date.now、setTimeout）。
  */
 export type Clock = { readonly now: () => number; readonly setTimer: SetTimer };
 
 /**
- * 默认选用的扩展：注册表里装了的，去掉 Router 的（只给 #1 选用，阶段文档 C-1 的 6.1），按安装的先后。Harness 每次用到
- * 设置时都调它，所以启动后才装的 MCP 扩展一装上，worker 下一次请求就有它的工具（第 1 步核实）。其余设置用 pi-durable 的默认值。
+ * 默认选用的扩展：注册表里装了的，去掉 Router 的（只给 #1 选用，规格 3.21），按安装的先后。Harness 每次用到
+ * 设置时都调它，所以启动后才装的 MCP 扩展一装上，worker 下一次请求就有它的工具。其余设置用 pi-durable 的默认值。
  */
 export function defaultSettings(registry: RegistryReader<ToolRegistration>): HarnessSettings {
 	return {
@@ -90,9 +90,9 @@ export async function openHarness(
 }
 
 /**
- * 确保根对话（Router，#1）存在，并让它只选用 Router 的扩展（阶段文档 C-1 的 6.1）。根对话已存在时，
+ * 确保根对话（Router，#1）存在，并让它只选用 Router 的扩展（规格 3.21）。根对话已存在时，
  * pi-durable 直接返回它并忽略 agent 参数，所以默认模型只在第一次创建时用到，之后根对话一直用它创建时的模型；
- * 扩展每次启动都再配置一遍，已经是这样时不写任何东西（第 1 步核实）。挂在 #1 名下的整理任务不靠 #1 选用的扩展
+ * 扩展每次启动都再配置一遍，已经是这样时不写任何东西。挂在 #1 名下的整理任务不靠 #1 选用的扩展
  * （dreaming/task.ts 的 dreamingTask()）。
  */
 export async function ensureRootConversation(

@@ -191,7 +191,7 @@ function callArgument(name: string, args: CallArgs | undefined, details: unknown
 }
 
 /**
- * schedule 调用行上的参数（阶段文档 B-6 的 6.7）：建时是 cron（段之间一个空格）加内容，调用行只显示到内容的第一行；
+ * schedule 调用行上的参数（规格 6.8）：建时是 cron（段之间一个空格）加内容，调用行只显示到内容的第一行；
  * 列出时是"列出"；取消时是编号。参数认不出时为 undefined。
  */
 function scheduleArgument(args: CallArgs | undefined): string | undefined {
@@ -228,7 +228,7 @@ function subagentId(args: CallArgs | undefined, details: unknown): string | unde
 }
 
 /**
- * subagent 调用行上的参数（阶段文档 B-7 的 6.9）：派是"派 a5400：<任务>"，还在执行、拿不到编号时先写"派：<任务>"；
+ * subagent 调用行上的参数（规格 6.8）：派是"派 a5400：<任务>"，还在执行、拿不到编号时先写"派：<任务>"；
  * 发是"发给 a5400：<消息>"；停是"停 a5400"。调用行只显示到任务、消息的第一行。参数认不出时为 undefined。
  */
 function subagentArgument(args: CallArgs | undefined, details: unknown): string | undefined {
@@ -262,7 +262,7 @@ function workerIdArgument(raw: unknown): string | undefined {
 }
 
 /**
- * worker 调用行上的参数（阶段文档 C-1 的 6.8）：新建是"新建 #14《寿险》"，发是"发给 #12《车险》"，改了标题时是
+ * worker 调用行上的参数（规格 6.8）：新建是"新建 #14《寿险》"，发是"发给 #12《车险》"，改了标题时是
  * "发给 #12《车险》，改名《成都出差》"，停是"停 #12《车险》"，列出是"列出"。编号和标题取自结果的 details；还在执行、
  * 出错时没有 details，按参数写：新建写参数里的标题，发和停写参数里的编号。动作看参数，找不到参数（回答条目还没加载）
  * 时看 details 里的。认不出时为 undefined。
@@ -289,7 +289,7 @@ function workerArgument(args: CallArgs | undefined, details: unknown): string | 
 }
 
 /**
- * worker 新建、发的时候带的备注（6.8），显示在调用行下面：范围、背景各一行，开头和派活消息里的一样；没写的不列，
+ * worker 新建、发的时候带的备注（规格 6.8），显示在调用行下面：范围、背景各一行，开头和派活消息里的一样；没写的不列，
  * 别的动作没有。内容来自模型，去掉控制序列、合成一行。
  */
 function workerNoteLines(args: CallArgs | undefined): string[] {
@@ -317,7 +317,7 @@ function inBackground(name: string, args: CallArgs | undefined, details: unknown
  * 调用行：▸ 工具名  参数。参数见 callArgument()：bash 的命令、web_search 的查询、web_fetch 的网址、note 的内容、
  * recall 的关键词、schedule 的 cron 和内容、subagent 的动作和编号、worker 的动作和哪个 worker，其他工具的 path；
  * 只取第一行，后面还有时加"…"。
- * 没有参数或不显示参数时只写工具名。bash 在后台跑时工具名后面标"后台"（B-7 的 6.9）。details 是结果的，还在执行时没有。
+ * 没有参数或不显示参数时只写工具名。bash 在后台跑时工具名后面标"后台"（规格 6.8）。details 是结果的，还在执行时没有。
  */
 function callLine(name: string, args: CallArgs | undefined, details?: unknown): string {
 	const tool = `${oneLine(name)}${inBackground(name, args, details) ? " 后台" : ""}`;
@@ -328,7 +328,7 @@ function callLine(name: string, args: CallArgs | undefined, details?: unknown): 
 }
 
 /**
- * 一条用户消息下面附上的笔记（阶段文档 B-5 的 6.7）：灰色的"附上了 N 条记忆"，下面每条一行"编号 内容"，
+ * 一条用户消息下面附上的笔记（规格 6.8）：灰色的"附上了 N 条记忆"，下面每条一行"编号 内容"，
  * 缩进两格、和消息的文字对齐，每行按宽度截断。编号和内容来自笔记文件，去掉控制序列，换行换成空格。
  */
 export function attachedNotesView(notes: readonly { readonly id: string; readonly content: string }[]): Component {
@@ -373,7 +373,7 @@ type ResultMessage = {
 const TGA_MD_CHANGE_LINES = 10;
 
 /**
- * edit_tga_md 成功时的结果行（阶段文档 A-6 的第 7 节），取自 details 里的 removed 和 added：先列删掉的行（"- 原文"），
+ * edit_tga_md 成功时的结果行（规格 6.8），取自 details 里的 removed 和 added：先列删掉的行（"- 原文"），
  * 再列加上的行（"+ 原文"），最多 TGA_MD_CHANGE_LINES 行，多了再加一行"……共 N 行"。两种行都没有时为空数组。
  * 行的内容来自 TGA.md，和其他来自后端的文字一样去掉控制序列。
  */
@@ -396,7 +396,7 @@ function noteScope(scope: unknown, conversationId: number): string | undefined {
 }
 
 /**
- * note 成功时的结果行（阶段文档 B-5 的 6.7），取自 details：记一条是"记下了 n5130（全局）"或"已有相同的 n5130，没有再记"，
+ * note 成功时的结果行（规格 6.8），取自 details：记一条是"记下了 n5130（全局）"或"已有相同的 n5130，没有再记"，
  * 改一条是"改了 n5130（全局）"或"n5130 没有变化"，删一条是"删了 n5130（对话 12）"。拿不到要用的字段时为 undefined。
  */
 function noteLine(fields: Fields<NoteDetails>, conversationId: number): string | undefined {
@@ -412,7 +412,7 @@ function noteLine(fields: Fields<NoteDetails>, conversationId: number): string |
 }
 
 /**
- * recall 成功时的结果行（6.7），取自 details：搜笔记、搜对话写找到几条；看前后文写看的是哪个对话的哪一段，
+ * recall 成功时的结果行（规格 6.8），取自 details：搜笔记、搜对话写找到几条；看前后文写看的是哪个对话的哪一段，
  * 这个对话的写"本对话"。拿不到要用的字段时为 undefined。
  */
 function recallLine(fields: Fields<RecallDetails>, conversationId: number): string | undefined {
@@ -444,7 +444,7 @@ export function localTimeText(timestamp: number): string {
 }
 
 /**
- * schedule 成功时的结果行（阶段文档 B-6 的 6.7），取自 details：建是"设好了 s5200，下次 12-12 周六 09:00"，列出是"3 个定时任务"
+ * schedule 成功时的结果行（规格 6.8），取自 details：建是"设好了 s5200，下次 12-12 周六 09:00"，列出是"3 个定时任务"
  * 或"没有定时任务"，取消是"取消了 s5200"。下次的时间按这台电脑的时区写（localTimeText()）。拿不到要用的字段时为 undefined。
  */
 function scheduleLine(fields: Fields<ScheduleDetails>): string | undefined {
@@ -458,7 +458,7 @@ function scheduleLine(fields: Fields<ScheduleDetails>): string | undefined {
 }
 
 /**
- * subagent 成功时的结果行（阶段文档 B-7 的 6.9），取自 details：派是"派出了 a5400"，发是"发给了 a5400"，停是"停了 a5400"，
+ * subagent 成功时的结果行（规格 6.8），取自 details：派是"派出了 a5400"，发是"发给了 a5400"，停是"停了 a5400"，
  * 它本来就没在做事时是"a5400 现在没在做事"。拿不到要用的字段时为 undefined。
  */
 function subagentLine(fields: Fields<SubagentDetails>): string | undefined {
@@ -472,8 +472,8 @@ function subagentLine(fields: Fields<SubagentDetails>): string | undefined {
 }
 
 /**
- * 读、写、编辑、网页工具、edit_tga_md、note、recall、schedule 和 subagent 成功时的结果行（阶段文档 A-5 的 7.2、A-6 的第 7 节、
- * B-5 的 6.7、B-6 的 6.7、B-7 的 6.9），除了读、写、编辑，内容都取自 details：web_search 写结果条数；web_fetch 写标题，
+ * 读、写、编辑、网页工具、edit_tga_md、note、recall、schedule 和 subagent 成功时的结果行（规格 6.8），
+ * 除了读、写、编辑，内容都取自 details：web_search 写结果条数；web_fetch 写标题，
  * 没有标题时写网址，经 Jina 时注明，截断时第二行写全文文件，没存成时写"全文没能保存"；edit_tga_md 见 tgaMdChangeLines()；
  * note 见 noteLine()，recall 见 recallLine()，schedule 见 scheduleLine()，subagent 见 subagentLine()。拿不到要用的字段
  * （edit_tga_md 是两种行都没有）时，和读、写、编辑一样写"完成"。
@@ -510,7 +510,7 @@ function doneLines(name: string, details: unknown, conversationId: number): stri
 
 /**
  * 已完成的调用（pi.tool-result 条目）：调用行，下面是结果。bash 显示输出的最后几行，没有输出时写"（没有输出）"；
- * 在后台跑的 bash 成功时只写"后台命令 b5300 开始跑了"（B-7 的 6.9），它的输出在日志里，跑完另有一条消息；
+ * 在后台跑的 bash 成功时只写"后台命令 b5300 开始跑了"（规格 6.8），它的输出在日志里，跑完另有一条消息；
  * MCP 服务返回的结果显示一行预览。worker 的结果写在调用行上，下面只列备注（workerNoteLines()，出错时也列）。
  * 其他工具成功时按 doneLines()。出错时再加一行红色的原因：第一条 error 级别的诊断，没有时取输出的最后一行。
  * 有诊断时，内容的最后一项是给模型看的 <harness> 诊断块，不显示。
@@ -608,7 +608,7 @@ class UserText implements Component {
 }
 
 /**
- * Router 对话里的回报条目显示成的组件（阶段文档 C-1 的 6.8），data 是后端写的（server/router/report.ts），
+ * Router 对话里的回报条目显示成的组件（规格 6.8），data 是后端写的（server/router/report.ts），
  * 种类名和 data 的形状在 protocol/details.ts：
  * - tga.worker-input（开发者直接在 worker 里说的话）：和用户消息一样显示原话，下面一行"▸ worker  发给 #12《车险》"；
  * - tga.worker-answer：第一行带颜色"#12 车险 · 09:52"，有起因时接在后面（reportCause()），下面缩进两格，
@@ -643,7 +643,7 @@ function reportView(entry: EntryRecord): Component {
 }
 
 /**
- * worker 回答的起因（6.8）："定时任务 s5200""后台命令 b5300 跑完""子 agent a5400 回来了"，编号是 data 里的 causeId，
+ * worker 回答的起因（规格 6.8）："定时任务 s5200""后台命令 b5300 跑完""子 agent a5400 回来了"，编号是 data 里的 causeId，
  * 没有时不写编号。Router 派的、开发者直接说的不写，为 undefined。
  */
 function reportCause(cause: unknown, causeId: unknown): string | undefined {
@@ -913,7 +913,7 @@ function failureText(state: ConnectionState): string | undefined {
 }
 
 /**
- * 回答出错结束、后面还排着用户消息时，接在出错原因后面的提示（阶段文档 B-8 的 6.5，全仓审阅第 16 项）：
+ * 回答出错结束、后面还排着用户消息时，接在出错原因后面的提示（规格 6.8）：
  * pi-durable 默认把它们留在收件箱（afterFailedRun 是 keep），不会自己往下走。只算用户消息，和排队数一样。
  * 新的一轮开始时 runFailure 就被清掉了；对话还在回答时也不接，多一层保险。
  */
@@ -968,7 +968,7 @@ export function costText(cost: number): string {
 }
 
 /**
- * 状态栏里当前对话的用量（阶段文档 B-8 的 6.1）：token 数和估算的费用，各占一段。
+ * 状态栏里当前对话的用量（规格 6.8）：token 数和估算的费用，各占一段。
  * 费用为 0（价格表里没有价格的模型）时只写 token 数；还没有用量（新对话）时什么都不写。
  */
 function usageParts(usage: UsageState | undefined): string[] {

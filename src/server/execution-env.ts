@@ -52,7 +52,7 @@ export function sandboxExec(sandbox: string, ...command: string[]): [string, ...
 }
 
 /**
- * agent-browser 认的会话名变量（B-4）。执行命令时带上这个对话的会话名，同一个对话的命令用同一个浏览器，
+ * agent-browser 认的会话名变量（规格 3.10）。执行命令时带上这个对话的会话名，同一个对话的命令用同一个浏览器，
  * 不同对话的互不干扰。由执行环境加，不靠模型每次写 --session：每条 bash 是新的 shell，模型设的变量留不到下一条。
  */
 const BROWSER_SESSION = "AGENT_BROWSER_SESSION";
@@ -147,7 +147,7 @@ export type Place =
 	| { readonly kind: "local"; readonly platform: NodeJS.Platform; readonly dataDir: string }
 	| { readonly kind: "sandbox" };
 
-/** 子 agent 的执行环境另带的（B-7 的 6.5）：派它的主对话的编号，和主对话的工作文件夹（执行环境里的路径）。 */
+/** 子 agent 的执行环境另带的（规格 3.17）：派它的主对话的编号，和主对话的工作文件夹（执行环境里的路径）。 */
 export type MainWorkspace = { readonly conversationId: ConversationId; readonly workspace: string };
 
 /**
@@ -205,7 +205,7 @@ export type EnvFor = Pick<EnvTarget, "conversationId"> & { readonly parent?: Con
 export type Execution = {
 	/**
 	 * 按对话建执行环境，经 subagent/child.ts 的 subagentEnv() 交给 Harness（它读文档 tga.subagent，给子对话填上 parent）。
-	 * 子对话的工作文件夹是主对话的文件夹里的 a<子对话编号>/，浏览器的会话名仍按自己的编号（B-7 的 6.5）。
+	 * 子对话的工作文件夹是主对话的文件夹里的 a<子对话编号>/，浏览器的会话名仍按自己的编号（规格 3.17）。
 	 * pi-durable 每次调用工具、每次准备请求前都会调用它，它一抛错，这次调用就出错，连用不到执行环境的 web_search 和
 	 * edit_tga_md 也一样。所以这里只新建一个对象，不做任何读写，也不启动守护进程；连不上守护进程，是之后某一次操作自己的出错。
 	 * 每次新建没有问题（pi-durable 的 README 原文）。

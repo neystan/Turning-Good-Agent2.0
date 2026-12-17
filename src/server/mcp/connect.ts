@@ -16,7 +16,7 @@ export function isConnectionFailure(error: unknown): boolean {
 
 /**
  * 连接 client，整个过程（initialize 和之后的 notifications/initialized）最多等 timeoutMs。pi-mcp 只给 initialize
- * 设了超时，那条通知没有：网络卡住（不断开也不回包）时，要等 Node fetch 自己的超时（全仓审阅第 20 项）。
+ * 设了超时，那条通知没有：网络卡住（不断开也不回包）时，要等 Node fetch 自己的超时。
  * 到时关闭客户端，传输层随之中止还没发完的请求；按请求超时出错，出错说明和请求超时一样，不算连接层面的失败，不重试。
  */
 export async function connectWithin(client: McpClient, transport: McpTransport, timeoutMs: number): Promise<void> {

@@ -1,6 +1,6 @@
-// 后端送进对话的用户消息的开头那行（定时任务 B-6，后台命令、子 agent B-7）：一行全角方括号括起来的说明，人和模型靠它认出
+// 后端送进对话的用户消息的开头那行（定时任务、后台命令、子 agent）：一行全角方括号括起来的说明，人和模型靠它认出
 // 这条消息不是开发者自己说的（DECISIONS 2026-12-11：不另做标记）。各自怎么写在各自的模块里，这里放共用的前缀、结尾和去掉这一行的函数。
-// Router 派活的消息（C-1）末尾的备注和提示也一样：拼在 router/dispatch.ts，固定的文字和去掉它们的函数在这里。
+// Router 派活的消息末尾的备注和提示也一样：拼在 router/dispatch.ts，固定的文字和去掉它们的函数在这里。
 // 三种任务的编号、后端自己往对话放消息时用的 requestId（前缀和整条的写法）也都在这里：生成和识别放在一处，
 // 加一种后端送的消息时不会漏改。备注里"范围：""背景："两栏的开头 CLI 也要用，放在 protocol/details.ts。
 import { BACKGROUND_LABEL, SCOPE_LABEL } from "../protocol/details.ts";
@@ -36,7 +36,7 @@ export function subagentLabel(conversationId: number): string {
 }
 
 /**
- * 子 agent 送回的消息里，开头那行下面、子 agent 写的文字前面的提示（B-7 整体审查第 1 条，措辞开发者 2026-12-11 定）。
+ * 子 agent 送回的消息里，开头那行下面、子 agent 写的文字前面的提示（规格 3.17，措辞开发者 2026-12-11 定）。
  * 子 agent 读过的网页里的话可能被它写进回答，送回主对话时又是用户消息；和网页工具结果开头的外部内容提示一样，
  * 只能降低主 agent 照做的概率，不是防线。
  */
@@ -55,7 +55,7 @@ export const RELAY_ANSWER_PREFIX = "relay-answer:";
 /**
  * 后端自己往对话送消息时用的 requestId 的前缀：定时任务 schedule:、后台命令 bg-command:、子 agent 送信和送回 relay:、
  * relay-answer:。记忆整理靠它在提交记录里认出自动送来的消息（dreaming/source.ts）；客户端提交的消息不能用这些前缀
- * （handlers.ts 的 submit()），不然用户的原话会被当成自动消息、整理时读不到（阶段 B 全仓审阅第 12 项）。
+ * （handlers.ts 的 submit()），不然用户的原话会被当成自动消息、整理时读不到。
  */
 export const AUTOMATIC_REQUEST_PREFIXES: readonly string[] = [
 	SCHEDULE_PREFIX,
@@ -65,12 +65,12 @@ export const AUTOMATIC_REQUEST_PREFIXES: readonly string[] = [
 ];
 
 /**
- * Router 派活时往 worker 放消息用的 requestId 前缀（阶段文档 C-1 的 6.4）。放进去的是开发者的原话，不算自动送来的消息，
+ * Router 派活时往 worker 放消息用的 requestId 前缀（规格 3.21）。放进去的是开发者的原话，不算自动送来的消息，
  * 所以不在 AUTOMATIC_REQUEST_PREFIXES 里，记忆整理照样读它。
  */
 export const DISPATCH_PREFIX = "dispatch:";
 
-/** 回报往 Router 写开发者直接在 worker 里说的话时用的 requestId 前缀，后面是那条消息的条目编号（阶段文档 C-1 的 6.5）。 */
+/** 回报往 Router 写开发者直接在 worker 里说的话时用的 requestId 前缀，后面是那条消息的条目编号（规格 3.21）。 */
 const WORKER_INPUT_PREFIX = "worker-input:";
 /** 回报往 Router 写"回答了"时用的 requestId 前缀，后面是回答的条目编号。 */
 const WORKER_ANSWER_PREFIX = "worker-answer:";
@@ -138,13 +138,13 @@ export function workerAnswerRequestId(answerEntry: number): string {
 }
 
 /**
- * Router 派活的消息里，备注的第一行（阶段文档 C-1 的 6.4）。"不用向用户复述"是 C-2 的 6.6 加的：C-1 实测里 worker 常在
+ * Router 派活的消息里，备注的第一行（规格 3.21）。写"不用向用户复述"是因为实测里 worker 常在
  * 回答开头复述 Router 写的范围（"我只负责道歉邮件，室内活动会交给别的对话"）。
  */
 export const NOTES_HEAD = "（Router 的备注，不是用户说的，不用向用户复述；和用户的话不一致时以用户的话为准）";
 /**
  * 派活消息最后那行提示的开头，后面紧跟收到这条消息的 worker（#12《车险》，没有标题时 #12）：worker 的系统提示里没有
- * 它自己的编号，用 recall 翻到 Router 说"已发给 #12《车险》"时会当成别的对话（阶段文档 C-1 的 9.7）。
+ * 它自己的编号，用 recall 翻到 Router 说"已发给 #12《车险》"时会当成别的对话（规格 3.21）。
  */
 export const HINT_START = "（这句经 Router 转给你，你就是 worker ";
 /** 提示那一行在 worker 和条目编号之间的部分。 */
@@ -154,7 +154,7 @@ export const HINT_END =
 	"，要看用户前面还说了什么，用 recall 看前后文。如果这明显不是你这一块的事，不要照做，直接说明）";
 
 /**
- * 去掉派活消息末尾的备注和提示，返回原话（worker 自动附上找笔记前用，阶段文档 C-1 的 6.9）：最后一行是提示时去掉它，
+ * 去掉派活消息末尾的备注和提示，返回原话（worker 自动附上找笔记前用，规格 3.14）：最后一行是提示时去掉它，
  * 它上面紧挨着的是备注（第一行说明、下面至少一栏）时一起去掉，再去掉原话后面的空行。不是派活消息的文字原样返回。
  * 和去掉开头那行一样，开发者自己打出同样的几行也会被去掉。拼这几行的是 router/dispatch.ts 的 dispatchContent()。
  */
@@ -170,7 +170,7 @@ export function withoutDispatchTail(text: string): string {
 }
 
 /**
- * Router 派来的消息在 Router 对话里的条目编号，就是提示行里"原话在条目 N"的 N（阶段文档 C-2 的 6.3）：Router 把一句话
+ * Router 派来的消息在 Router 对话里的条目编号，就是提示行里"原话在条目 N"的 N（规格 3.19）：Router 把一句话
  * 拆给几个 worker 时，几份的 N 相同，记忆整理靠它把同一句提取出的候选放进同一批。最后一行不是提示行时为 undefined；
  * 认法和 withoutDispatchTail() 一样，开发者自己打出同样的一行也会被认成派来的。
  */
@@ -204,7 +204,7 @@ const NOTICES: readonly string[] = [SUBAGENT_NOTICE];
 
 /**
  * 去掉后端送来的消息开头那行：第一行以认得出的开头开始、以"］"结尾时去掉它，下面紧跟着提示行的也去掉，返回剩下的内容；
- * 别的文字原样返回。自动附上找笔记前用它（B-6 的 6.6、B-7 的 6.3），免得开头那行里的"定时""任务""后台""命令"、
+ * 别的文字原样返回。自动附上找笔记前用它（规格 3.14），免得开头那行里的"定时""任务""后台""命令"、
  * 提示里的"网页""用户"等字把不相干的笔记带出来。开发者自己打出同样的开头也会被去掉，和不区分送来的消息一致。
  */
 export function withoutHeaderLine(text: string): string {

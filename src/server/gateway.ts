@@ -149,7 +149,7 @@ export async function startGateway(options: GatewayOptions): Promise<Gateway> {
 	});
 	server.on("error", (error) => log(`网络出错：${inspect(error)}`));
 
-	// 附上记录变了：推送给正在看这个对话的每个连接（阶段文档 B-5 的 6.7）。
+	// 附上记录变了：推送给正在看这个对话的每个连接（规格 5.4）。
 	const stopNotes = memory.onAttached((event) => {
 		for (const connection of connections) {
 			if (!connection.watches.has(event.conversationId)) continue;

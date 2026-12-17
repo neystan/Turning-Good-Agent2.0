@@ -79,7 +79,7 @@ export function minuteText(timestamp: number, timeZone: string): string {
 }
 
 /**
- * 给人看的时长（后台命令和子 agent 的用时、时限，B-7）：为零的单位不写，满 1 小时不写秒，
+ * 给人看的时长（后台命令和子 agent 的用时、时限）：为零的单位不写，满 1 小时不写秒，
  * 比如"45 秒""12 分 30 秒""2 小时 5 分"；不到 1 秒写"不到 1 秒"。
  */
 export function durationText(ms: number): string {

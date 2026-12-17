@@ -1,8 +1,8 @@
-// 定时任务的时间（阶段文档 B-6 的 6.2）：检查 5 段 cron，按系统时区算下一次；"晚了多少"的写法。
+// 定时任务的时间（规格 3.15）：检查 5 段 cron，按系统时区算下一次；"晚了多少"的写法。
 // 只用调用方传进来的时刻（Harness 的时钟），不读 Date.now()，测试里换成假时钟也对得上。
 import { Cron } from "croner";
 
-/** cron 写错时给模型的写法说明（6.3）。 */
+/** cron 写错时给模型的写法说明。 */
 export const CRON_USAGE =
 	"cron 要 5 段：分 时 日 月 星期，按用户消息时间标记的那个时区；比如 0 9 * * *（每天 9:00）、0 9 * * 1-5（工作日 9:00）；只一次的把分、时、日、月写死（比如 0 15 12 12 *），recurring 填 false";
 
@@ -47,7 +47,7 @@ export function nextRun(pattern: string, timeZone: string, after: number): numbe
 }
 
 /**
- * 晚了多少（6.2）：写成"2 小时 30 分""1 天 3 小时""45 分"，为零的单位不写，不到 1 分钟的零头舍掉。
+ * 晚了多少：写成"2 小时 30 分""1 天 3 小时""45 分"，为零的单位不写，不到 1 分钟的零头舍掉。
  * 不到 60 秒时为 undefined：不写晚了。
  */
 export function lateText(lateMs: number): string | undefined {

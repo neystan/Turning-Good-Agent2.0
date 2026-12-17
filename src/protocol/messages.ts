@@ -71,7 +71,7 @@ const AddProviderRequest = obj({
 	modelIds: opt(arr(NonEmpty, { minItems: 1 })),
 });
 
-/** 取几条用户消息附上的笔记（阶段文档 B-5 的 6.7）：最多 200 个条目编号。 */
+/** 取几条用户消息附上的笔记（规格 5.2）：最多 200 个条目编号。 */
 const AttachedNotesRequest = obj({
 	type: lit("attachedNotes"),
 	id: NonEmpty,
@@ -79,9 +79,9 @@ const AttachedNotesRequest = obj({
 	entryIds: arr(PositiveId, { minItems: 1, maxItems: 200 }),
 });
 
-/** 所有对话的用量合计（阶段文档 B-8 的 6.2）。 */
+/** 所有对话的用量合计（规格 3.7）。 */
 const UsageRequest = obj({ type: lit("usage"), id: NonEmpty });
-/** 所有对话里还没做完的后台的活（阶段文档 B-8 的 6.3）。 */
+/** 所有对话里还没做完的后台的活（规格 3.7）。 */
 const TasksRequest = obj({ type: lit("tasks"), id: NonEmpty });
 /** 重读整个后端共用的 mcp.json，配置只从后端磁盘取得。 */
 const McpRequest = obj({ type: lit("mcp"), id: NonEmpty });

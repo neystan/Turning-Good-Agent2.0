@@ -1,4 +1,4 @@
-// web_search 工具和 Exa 公开 MCP 的连接（阶段文档 A-5 的 5.2、5.3）。
+// web_search 工具和 Exa 公开 MCP 的连接（规格 3.12）。
 // 用 pi-mcp 调用 Exa 的 web_search_exa：第一次搜索时才连接，整个连接过程最多等一个请求的超时，之后一直复用；
 // 连接层面的失败丢掉客户端，重新连接再试一次。
 import { awaitWithContext, type Context } from "@earendil-works/chord/context";
@@ -129,7 +129,7 @@ export class ExaConnection {
 	}
 }
 
-/** 调用 Exa 失败时的中文说明（阶段文档 A-5 的 5.2）。中止由调用方判断，不经过这里。导出给测试用。 */
+/** 调用 Exa 失败时的中文说明（规格 3.12）。中止由调用方判断，不经过这里。导出给测试用。 */
 export function describeFailure(error: unknown, timeoutSeconds: number): string {
 	if (error instanceof McpTimeoutError) return `搜索超时（${timeoutSeconds} 秒）`;
 	// 会话过期也是 HTTP 状态（404）。状态是 2xx 的 McpHttpError 是回应的格式不对，归到最后一类。

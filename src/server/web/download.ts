@@ -1,5 +1,5 @@
 // 网页工具的受检查下载：连接时检查实际要连的 IP、重定向时重新检查网址、整体超时、大小上限、解压和按字符集解码。
-// 只用 node:http 和 node:https：Node 自带的 fetch 不能指定 DNS 解析函数（阶段文档 A-5 的 5.5）。
+// 只用 node:http 和 node:https：Node 自带的 fetch 不能指定 DNS 解析函数（规格 3.12）。
 import type { LookupAddress } from "node:dns";
 import { lookup as dnsLookup } from "node:dns/promises";
 import http, { type IncomingMessage } from "node:http";

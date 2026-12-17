@@ -91,7 +91,7 @@ export type ConnectionState = {
 	 */
 	readonly connectFailure: string | undefined;
 	/**
-	 * 当前对话里各条用户消息附上的笔记，按条目编号（阶段文档 B-5 的 6.7）；没附上的不在里面。
+	 * 当前对话里各条用户消息附上的笔记，按条目编号（规格 6.3）；没附上的不在里面。
 	 * 切换对话时清空。每次变化都换一个新的 Map。
 	 */
 	readonly attachedNotes: ReadonlyMap<number, readonly AttachedNoteSummary[]>;

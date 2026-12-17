@@ -18,7 +18,7 @@ const validator = compile(obj({ candidates: arr(Proposal) }));
 
 /**
  * 只有程序能补上来源对话和临时编号。origins 是它引用的条目里，Router 派来的消息各自来自 Router 的哪一句（Router 里的
- * 条目编号，去重、从小到大；一句都没有时不写，阶段文档 C-2 的 6.3）：分批时同一句来的放进同一批。随待办存进
+ * 条目编号，去重、从小到大；一句都没有时不写，规格 3.19）：分批时同一句来的放进同一批。随待办存进
  * tga.dreaming，下一轮重做时还在；不发给模型。
  */
 export type Candidate = Proposal & {

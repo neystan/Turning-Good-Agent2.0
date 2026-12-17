@@ -1,4 +1,4 @@
-// 工具 subagent（阶段文档 B-7 的 6.4）：派子 agent（spawn）、给它发消息（send）、停下它（stop）。说明用英文（和其他工具一样），
+// 工具 subagent（规格 3.17）：派子 agent（spawn）、给它发消息（send）、停下它（stop）。说明用英文（和其他工具一样），
 // 给模型的结果和报错用中文。子 agent 的回答由送信任务（relay.ts）送回主对话。
 import type { Context } from "@earendil-works/chord";
 import {
@@ -27,10 +27,10 @@ export const SUBAGENT_LIMIT = 10;
 const DEFAULT_TIMEOUT = 1800;
 /** timeout 的上限（秒）：2 小时。 */
 const MAX_SUBAGENT_TIMEOUT = 7200;
-/** 子对话里去掉的工具（6.5）：子 agent 不能记笔记、改 TGA.md、建定时任务、再派子 agent。 */
+/** 子对话里去掉的工具：子 agent 不能记笔记、改 TGA.md、建定时任务、再派子 agent。 */
 export const REMOVED_TOOLS: readonly string[] = ["note", "edit_tga_md", "schedule", "subagent"];
 
-/** subagent 的说明（6.4）。其中的要求只是提示词里的约束，不是防线。B-7 第 4 步定稿。 */
+/** subagent 的说明。其中的要求只是提示词里的约束，不是防线。 */
 const SUBAGENT_DESCRIPTION = `Delegate work to a subagent that runs in the background, so this conversation is not tied up. Use it for long, multi-step work, or for research that needs reading many sources (for several directions, spawn several at once). Do simple, quick things yourself: every subagent makes its own model requests and costs more.
 spawn: start a subagent on task. It does not see this conversation, so write the task to stand on its own: the background, what to do, and what to hand back; for long results, ask it to write them to a file. The subagent works in its own folder a<ID>/ inside your working folder, and the files it writes are there. When the task mentions your files, give their paths: its relative paths start from a<ID>/, so your files are under ../.
 Its answer arrives as a user message that starts, right after its timestamp, with a header such as "［子 agent a5400 回答了：…］", followed by its final answer. The backend sends it, not the user, and the user may not read it: tell the user what matters in it, in your own words. Do not poll or sleep to wait for it: if there is nothing else to do, end your turn.
@@ -137,7 +137,7 @@ type SubagentArgs = {
 };
 
 /**
- * 派（6.4）：在一次提交里先数在干活的子 agent（满 10 个出错，不排队），再建锚任务、建归它的子对话（pi-durable 复制主对话
+ * 派：在一次提交里先数在干活的子 agent（满 10 个出错，不排队），再建锚任务、建归它的子对话（pi-durable 复制主对话
  * 已存的模型）、去掉子对话的几个工具并加上子 agent 的说明、写 tga.subagent，最后建送信任务把 task 送进子对话。
  */
 async function spawn(
@@ -179,7 +179,7 @@ async function spawn(
 }
 
 /**
- * 发（6.4）：id 要是这个对话派出的子 agent。在一次提交里先数在干活的子 agent（满 10 个、而且它不在其中时出错），
+ * 发：id 要是这个对话派出的子 agent。在一次提交里先数在干活的子 agent（满 10 个、而且它不在其中时出错），
  * 再建送信任务把 message 送进子对话；子 agent 正在做事时插话。
  */
 async function send(
@@ -209,7 +209,7 @@ async function send(
 }
 
 /**
- * 停（6.4）：id 要是这个对话派出的子 agent。它正在回答、或者还有送给它的消息没结果时，停下子对话：正在做的回答停下，
+ * 停：id 要是这个对话派出的子 agent。它正在回答、或者还有送给它的消息没结果时，停下子对话：正在做的回答停下，
  * 收件箱里排着的消息撤掉；等着这些消息的送信任务收到"被中止"，不送回。都没有时说它现在没在做事。
  */
 async function stop(args: SubagentArgs, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
@@ -237,7 +237,7 @@ async function stop(args: SubagentArgs, api: ToolExecutionApi, context: Context)
 }
 
 /**
- * 建 subagent 工具（6.4）。按顺序执行；不声明可以重跑：后端在调用中途退出后不重跑，模型得到"被中断"。
+ * 建 subagent 工具。按顺序执行；不声明可以重跑：后端在调用中途退出后不重跑，模型得到"被中断"。
  * relay 是送信任务的定义（派、发都要建它）。
  */
 export function createSubagentTool(relay: RelayTask) {

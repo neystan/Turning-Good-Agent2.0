@@ -1,4 +1,4 @@
-// 定时任务 tga.schedule（阶段文档 B-6 的 6.1、6.4、6.5）：pi-durable 的后台睡眠任务。到点往建它的对话里送一条用户消息，
+// 定时任务 tga.schedule（规格 3.15）：pi-durable 的后台睡眠任务。到点往建它的对话里送一条用户消息，
 // 周期的在同一次提交里接着睡，一次性的随之结束；被取消时以 aborted 结束。睡着时没有代码在跑，任务存在 tga.db 里，
 // 重启以后照样到点；停机期间过了点的，pi-durable 在 resume() 以后马上跑一次。
 import type { Context } from "@earendil-works/chord";
@@ -12,7 +12,7 @@ import { lateText, nextRun } from "./cron.ts";
 export const SCHEDULE_KIND = "tga.schedule";
 
 /**
- * 任务的输入，建好以后不变（6.1）：送到哪个对话（就是建它的对话）、整理好的 cron、
+ * 任务的输入，建好以后不变：送到哪个对话（就是建它的对话）、整理好的 cron、
  * 是否周期、内容、第一次的时间和建的时间（都是 Harness 时钟的毫秒数），以及建它时正在回答的用户消息的条目编号（找不到时没有）。
  */
 export type ScheduleInput = {
@@ -35,7 +35,7 @@ type DeliverTask = RunningTask<ScheduleInput, Extract<ScheduleCheckpoint, { phas
 type ScheduleRuntime = TaskRuntime<ScheduleInput, ScheduleCheckpoint, null, object>;
 
 /**
- * 到点送进对话的那条消息（6.4）：第一行是开头"［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］"，一次性的写"只一次"，
+ * 到点送进对话的那条消息：第一行是开头"［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］"，一次性的写"只一次"，
  * 晚了不少于 1 分钟时在原定时间后面加"，晚了 2 小时 30 分"，方括号是全角的；第二行起是内容。
  * 晚了多少只算后端醒来送出时晚的，不算在收件箱里排队的时间。
  */

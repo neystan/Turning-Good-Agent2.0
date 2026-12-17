@@ -1,4 +1,4 @@
-// 子 agent（阶段文档 B-7 的 6.5、6.7）不碰后端的部分：编号、一段话的开头、送回主对话的三种消息、子 agent 的说明。
+// 子 agent（规格 3.17）不碰后端的部分：编号、一段话的开头、送回主对话的三种消息、子 agent 的说明。
 import { durationText } from "../../shared/time-parts.ts";
 import { HEADER_END, headerText, SUBAGENT_HEADER, SUBAGENT_NOTICE, subagentLabel } from "../header-line.ts";
 import type { RelayInput, RelayResult } from "../relay.ts";
@@ -24,7 +24,7 @@ function bounded(text: string, label: string): string {
 }
 
 /**
- * 子 agent 送回主对话的消息（6.7），交给送信任务作写法。第一行是开头，方括号是全角的：
+ * 子 agent 送回主对话的消息，交给送信任务作写法。第一行是开头，方括号是全角的：
  * - 回答了：［子 agent a5400 回答了：<它在回答的那条消息的前 30 个字>］，下面是这一轮最后的回答，最多 2 万字；
  * - 超时被停了：［子 agent a5400 超时被停了：做满了 30 分，没做完］，下面是"最后说到："和被停下前最后说的话，没有时不写；
  * - 出错了：［子 agent a5400 出错了：<原因>］。
@@ -51,8 +51,8 @@ export function subagentReport(input: RelayInput, result: RelayResult): string {
 }
 
 /**
- * 子 agent 的说明（6.5）：派它时写进子对话的 instructions，pi-durable 放在系统提示的最后。label 是它的编号，
- * minutes 是 bash 前台命令最多跑几分钟（background/bash.ts 的 MAX_TIMEOUT）。B-7 第 4 步定稿；B-9 加上不写 skill
+ * 子 agent 的说明：派它时写进子对话的 instructions，pi-durable 放在系统提示的最后。label 是它的编号，
+ * minutes 是 bash 前台命令最多跑几分钟（background/bash.ts 的 MAX_TIMEOUT）。里面要它不写 skill
  * （规格 3.18）：只是提示词，它有写文件和 bash，挡不住。
  */
 export function subagentInstructions(label: string, minutes: number): string {

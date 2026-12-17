@@ -1,4 +1,4 @@
-// 工具 schedule（阶段文档 B-6 的 6.3）：建、列出、取消定时任务。说明用英文（和其他工具一样），给模型的结果和报错用中文。
+// 工具 schedule（规格 3.15）：建、列出、取消定时任务。说明用英文（和其他工具一样），给模型的结果和报错用中文。
 import type { Context, JsonValue } from "@earendil-works/chord";
 import {
 	type ConversationId,
@@ -29,7 +29,7 @@ const FAR_DAYS = 300;
 /** 一天的毫秒数。 */
 const DAY = 86_400_000;
 
-/** schedule 的说明（6.3）。其中的要求只是提示词里的约束，不是防线。 */
+/** schedule 的说明。其中的要求只是提示词里的约束，不是防线。 */
 const SCHEDULE_DESCRIPTION = `Create, list, or cancel scheduled tasks. When a task's time comes, the backend sends its content into the conversation that created it as a user message that starts, right after its timestamp, with a header line such as "［定时任务 s5200，周期，原定 2026-12-12 周六 09:00］". You answer it like any other user message.
 When to create: when the user asks for one (in so many words, or with requests like "tell me when it finishes" that need you to come back later), create it right away, then tell the user the time the tool computed. When you think one would help, propose it in your reply first and create it only after the user agrees. Schedule only as often as needed: every run is a full answer.
 cron: 5 fields "minute hour day-of-month month day-of-week", in the time zone of the timestamps on user messages; for example 0 9 * * * (every day at 9:00) or 0 9 * * 1-5 (weekdays at 9:00). For a one-time task, fix the minute, hour, day, and month (for example 0 15 12 12 *) and set recurring to false. cron has no year: a fixed time that has just passed means the same day next year. To know the exact current time, run date with bash.
@@ -72,7 +72,7 @@ function checkedScheduleContent(content: string): string {
 }
 
 /**
- * 一条任务记录还在等时（6.4：不是终态、不在结束途中、没有被标中止），复制出列出和取消要用的字段；否则为 undefined。
+ * 一条任务记录还在等时（不是终态、不在结束途中、没有被标中止），复制出列出和取消要用的字段；否则为 undefined。
  * 要在读到记录的那次提交里调用：提交结束以后不能再读记录里的对象。
  */
 function liveSchedule(record: TaskRecord<JsonValue, JsonValue, JsonValue>): LiveSchedule | undefined {
@@ -122,7 +122,7 @@ function summary(content: string): string {
 type CreateArgs = { readonly cron?: string; readonly content?: string; readonly recurring?: boolean };
 
 /**
- * 建一个定时任务（6.3）：依次检查内容、cron（算出下一次和之后两次），取来源条目，再在一次提交里检查上限、检查是否已中止、
+ * 建一个定时任务：依次检查内容、cron（算出下一次和之后两次），取来源条目，再在一次提交里检查上限、检查是否已中止、
  * 建一个属于这个对话的后台任务（background：对话的 Esc、空闲等待和级联中止都碰不到它；在工具里建，不带 abandonOnRestart）。
  * 结果写出算出来的时间，带年份和星期；下一次离现在超过 FAR_DAYS 天时多提醒一句。
  */
@@ -143,7 +143,7 @@ async function create(args: CreateArgs, api: ToolExecutionApi, context: Context,
 		createdAt: now,
 		...(entryId === undefined ? {} : { entryId }),
 	};
-	// 数数量和建任务在同一次提交里（全仓审阅第 9 项）：分开提交的话，两个对话同时建，都能看见最后一个名额。后台命令也这样。
+	// 数数量和建任务在同一次提交里：分开提交的话，两个对话同时建，都能看见最后一个名额。后台命令也这样。
 	const taskId = await api.commit(async (tx) => {
 		const live = await liveSchedules(tx);
 		if (live.length >= SCHEDULE_LIMIT) {
@@ -170,7 +170,7 @@ async function create(args: CreateArgs, api: ToolExecutionApi, context: Context,
 	};
 }
 
-/** 列出（list）所有对话里还在等的定时任务，按这一次的时间排，最早的在前（6.3）。 */
+/** 列出（list）所有对话里还在等的定时任务，按这一次的时间排，最早的在前。 */
 async function list(api: ToolExecutionApi, context: Context, timeZone: string) {
 	const live = await api.commit((tx) => liveSchedules(tx), context);
 	if (live.length === 0) {
@@ -192,7 +192,7 @@ async function list(api: ToolExecutionApi, context: Context, timeZone: string) {
 }
 
 /**
- * 取消（cancel）一个定时任务，任何对话的都可以（6.3）。id 写成 s5200，也收 5200。不是还在等的定时任务时出错；
+ * 取消（cancel）一个定时任务，任何对话的都可以。id 写成 s5200，也收 5200。不是还在等的定时任务时出错；
  * 经 Harness.abortTask() 取消，任务的 abort 以 aborted 结束它。查过以后、取消之前恰好响完的，同样出错。
  */
 async function cancel(id: string | undefined, api: ToolExecutionApi, context: Context, abortTask: AbortTask) {
@@ -223,7 +223,7 @@ async function cancel(id: string | undefined, api: ToolExecutionApi, context: Co
 }
 
 /**
- * 建 schedule 工具（6.3）。按顺序执行，和 note 一样；不声明可以重跑：后端在调用中途退出后不重跑，模型得到"被中断"。
+ * 建 schedule 工具。按顺序执行，和 note 一样；不声明可以重跑：后端在调用中途退出后不重跑，模型得到"被中断"。
  * task 是定时任务的定义（建任务要用），timeZone 是后端的系统时区，abortTask 用来取消。
  */
 export function createScheduleTool(task: ScheduleTask, timeZone: string, abortTask: AbortTask) {

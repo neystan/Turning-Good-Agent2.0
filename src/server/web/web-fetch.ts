@@ -1,4 +1,4 @@
-// web_fetch 工具：读取一个网页，返回正文的 Markdown（阶段文档 A-5 的 5.4 到 5.8）。
+// web_fetch 工具：读取一个网页，返回正文的 Markdown（规格 3.12）。
 // 先按网址规则检查（address.ts），再自己下载（download.ts），按内容类型处理（HTML 交给线程池，在单独的线程里经
 // extract.ts 提取正文）；下载失败、提取不到正文或是 PDF 时改用 Jina Reader；正文过长时只返回开头，全文存到工作文件夹的 web/ 里。
 import { inspect } from "node:util";
@@ -189,7 +189,7 @@ export function createWebFetchTool(options: WebFetchOptions = {}, log: (line: st
 }
 
 /**
- * 按内容类型处理自己下载到的网页（类型见阶段文档 A-5 的 5.6）。图片、音频、视频和不支持的类型抛错。
+ * 按内容类型处理自己下载到的网页（类型见规格 3.12）。图片、音频、视频和不支持的类型抛错。
  * extract 提取 HTML 的正文，提取不到时返回 undefined。
  */
 async function handle(
