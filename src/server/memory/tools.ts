@@ -9,7 +9,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { NoteDetails, RecallDetails } from "../../protocol/details.ts";
-import { latestUserEntry, type ReadCommit } from "../storage.ts";
+import { checkAborted } from "../../shared/abort.ts";
+import { latestUserEntry, type ReadCommit, textOutput } from "../storage.ts";
 import type { TitleFor } from "./history.ts";
 import type { Memory, Writer } from "./memory.ts";
 import { checkedContent, NOTE_LIMIT, type Note, noteLine, scopeLabel } from "./notes.ts";
@@ -51,11 +52,6 @@ const MAX_RESULTS = 20;
 /** 看前后文时默认往前、往后各几条消息，最多几条。 */
 const DEFAULT_AROUND = 5;
 const MAX_AROUND = 20;
-
-/** 一段给模型的文字。 */
-function text(value: string) {
-	return [{ type: "text" as const, text: value }];
-}
 
 /** 这次调用的写入者：对话、正在回答的用户消息、后端的时钟。 */
 async function writerOf(api: ToolExecutionApi, context: Context): Promise<Writer> {
@@ -104,13 +100,13 @@ export function createNoteTool(memory: Memory) {
 				if (args.scope === undefined || args.content === undefined) throw new Error(NOTE_USAGE.add);
 				const content = checkedContent(args.content);
 				const writer = await writerOf(api, context);
-				if (context.abortSignal?.aborted) throw new Error("已中止");
+				checkAborted(context.abortSignal);
 				const scope = args.scope === "global" ? "global" : current;
 				const outcome = await memory.addNote(scope, content, `n${api.taskId}`, writer);
 				const label = scopeLabel(outcome.note.scope, current);
 				if (outcome.kind === "duplicate") {
 					return {
-						output: text(`${label}的笔记里已经有内容完全相同的 ${outcome.note.id}，没有再记。`),
+						output: textOutput(`${label}的笔记里已经有内容完全相同的 ${outcome.note.id}，没有再记。`),
 						details: noteDetails("add", outcome.note, { duplicate: true }),
 					};
 				}
@@ -119,31 +115,31 @@ export function createNoteTool(memory: Memory) {
 					lines.push("这几条可能说的是同一件事；是的话，把旧的改掉或删掉；不是就不用理会，也不用告诉用户：");
 					lines.push(...outcome.similar.map((note) => noteLine(note, current)));
 				}
-				return { output: text(lines.join("\n")), details: noteDetails("add", outcome.note) };
+				return { output: textOutput(lines.join("\n")), details: noteDetails("add", outcome.note) };
 			}
 			if (args.action === "edit") {
 				if (args.id === undefined || args.content === undefined) throw new Error(NOTE_USAGE.edit);
 				const content = checkedContent(args.content);
 				const writer = await writerOf(api, context);
-				if (context.abortSignal?.aborted) throw new Error("已中止");
+				checkAborted(context.abortSignal);
 				const outcome = await memory.editNote(args.id.trim(), content, writer);
 				const label = scopeLabel(outcome.note.scope, current);
 				if (outcome.kind === "unchanged") {
 					return {
-						output: text(`${outcome.note.id} 的内容和原来一样，没有改。`),
+						output: textOutput(`${outcome.note.id} 的内容和原来一样，没有改。`),
 						details: noteDetails("edit", outcome.note, { unchanged: true }),
 					};
 				}
 				return {
-					output: text(`改了 ${outcome.note.id}（${label}）。改之前是：${outcome.previous}`),
+					output: textOutput(`改了 ${outcome.note.id}（${label}）。改之前是：${outcome.previous}`),
 					details: noteDetails("edit", outcome.note, { previous: outcome.previous }),
 				};
 			}
 			if (args.id === undefined) throw new Error(NOTE_USAGE.delete);
-			if (context.abortSignal?.aborted) throw new Error("已中止");
+			checkAborted(context.abortSignal);
 			const note = await memory.deleteNote(args.id.trim());
 			return {
-				output: text(`删了 ${note.id}（${scopeLabel(note.scope, current)}）。删掉的内容是：${note.content}`),
+				output: textOutput(`删了 ${note.id}（${scopeLabel(note.scope, current)}）。删掉的内容是：${note.content}`),
 				details: noteDetails("delete", note),
 			};
 		},
@@ -234,7 +230,7 @@ export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
 				const after = Math.min(args.after ?? DEFAULT_AROUND, MAX_AROUND);
 				const stretch = await memory.readHistory(read, args.entryId, before, after, titleFor);
 				return {
-					output: text(stretch.text),
+					output: textOutput(stretch.text),
 					details: {
 						action: args.action,
 						entryId: args.entryId,
@@ -258,7 +254,7 @@ export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
 				const found = await memory.searchHistory(query, filter, limit, read);
 				const details = { action: args.action, query, count: found.length } satisfies RecallDetails;
 				if (found.length === 0) {
-					return { output: text("没有找到相关的消息；换几个词再试，或者用 search_notes 搜笔记"), details };
+					return { output: textOutput("没有找到相关的消息；换几个词再试，或者用 search_notes 搜笔记"), details };
 				}
 				// 每个对话取一次标题，现读：Router 后来改了名，结果里就是新的。
 				const titles = new Map<number, string>();
@@ -270,7 +266,7 @@ export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
 					({ message, when, snippet }, index) =>
 						`${index + 1}. 对话 ${message.conversationId}「${titles.get(message.conversationId)}」· 条目 ${message.entryId} · ${when} · ${message.role === "user" ? "用户" : "TGA"}：${snippet}`,
 				);
-				return { output: text([`找到 ${found.length} 条消息：`, ...lines].join("\n")), details };
+				return { output: textOutput([`找到 ${found.length} 条消息：`, ...lines].join("\n")), details };
 			}
 			if (query === "") throw new Error("搜笔记（search_notes）要给 query：几个关键词，用空格隔开");
 			const scopes =
@@ -284,12 +280,14 @@ export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
 			const details = { action: args.action, query, count: notes.length } satisfies RecallDetails;
 			if (notes.length === 0) {
 				return {
-					output: text("没有找到相关的笔记；换几个词再试，或者用 search_history 搜对话原文"),
+					output: textOutput("没有找到相关的笔记；换几个词再试，或者用 search_history 搜对话原文"),
 					details,
 				};
 			}
 			return {
-				output: text([`找到 ${notes.length} 条笔记：`, ...notes.map((note) => noteLine(note, current))].join("\n")),
+				output: textOutput(
+					[`找到 ${notes.length} 条笔记：`, ...notes.map((note) => noteLine(note, current))].join("\n"),
+				),
 				details,
 			};
 		},

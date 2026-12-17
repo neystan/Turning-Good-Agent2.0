@@ -10,10 +10,11 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { ScheduleDetails } from "../../protocol/details.ts";
+import { checkAborted } from "../../shared/abort.ts";
 import { charCount, clip, collapseSpaces } from "../../shared/text.ts";
 import { dateTimeText, minuteText } from "../../shared/time-parts.ts";
 import { scheduleLabel } from "../header-line.ts";
-import { type AbortTask, latestUserEntry, PAGE_SIZE, scanAll } from "../storage.ts";
+import { type AbortTask, latestUserEntry, PAGE_SIZE, scanAll, textOutput } from "../storage.ts";
 import { checkCron } from "./cron.ts";
 import { SCHEDULE_KIND, type ScheduleCheckpoint, type ScheduleInput, type ScheduleTask } from "./task.ts";
 
@@ -58,11 +59,6 @@ export type LiveSchedule = {
 	/** 到点了、正在送出（deliver 那一步还没做完）。 */
 	readonly delivering: boolean;
 };
-
-/** 一段给模型的文字。 */
-function text(value: string) {
-	return [{ type: "text" as const, text: value }];
-}
 
 /** 检查并整理定时任务的内容：去掉首尾空白，换行保留；不能是空的，最多 CONTENT_LIMIT 个字（按码点数）。 */
 function checkedScheduleContent(content: string): string {
@@ -153,7 +149,7 @@ async function create(args: CreateArgs, api: ToolExecutionApi, context: Context,
 		if (live.length >= SCHEDULE_LIMIT) {
 			throw new Error(`定时任务最多 ${SCHEDULE_LIMIT} 个，现在已经有 ${live.length} 个；先用 list 看看，取消不用的`);
 		}
-		if (context.abortSignal?.aborted) throw new Error("已中止");
+		checkAborted(context.abortSignal);
 		return tx.createTask(task, input, { ownership: { kind: "conversation" }, background: true });
 	}, context);
 	const id = scheduleLabel(taskId);
@@ -169,7 +165,7 @@ async function create(args: CreateArgs, api: ToolExecutionApi, context: Context,
 		lines.push(`下次离现在 ${days} 天。cron 没有年份，刚过去的时间会算成明年；不是你要的，就取消重建。`);
 	}
 	return {
-		output: text(lines.join("\n")),
+		output: textOutput(lines.join("\n")),
 		details: { action: "create", id, recurring, cron: pattern, next: first, content } satisfies ScheduleDetails,
 	};
 }
@@ -178,7 +174,10 @@ async function create(args: CreateArgs, api: ToolExecutionApi, context: Context,
 async function list(api: ToolExecutionApi, context: Context, timeZone: string) {
 	const live = await api.commit((tx) => liveSchedules(tx), context);
 	if (live.length === 0) {
-		return { output: text("现在没有定时任务。"), details: { action: "list", count: 0 } satisfies ScheduleDetails };
+		return {
+			output: textOutput("现在没有定时任务。"),
+			details: { action: "list", count: 0 } satisfies ScheduleDetails,
+		};
 	}
 	live.sort((a, b) => a.due - b.due || a.id - b.id);
 	const lines = live.map((item) => {
@@ -187,7 +186,7 @@ async function list(api: ToolExecutionApi, context: Context, timeZone: string) {
 		return `- ${scheduleLabel(item.id)}${scheduleMeta(item, api.conversationId)}${when}：${summary(item.content)}（设于 ${created}）`;
 	});
 	return {
-		output: text([`共 ${live.length} 个定时任务：`, ...lines].join("\n")),
+		output: textOutput([`共 ${live.length} 个定时任务：`, ...lines].join("\n")),
 		details: { action: "list", count: live.length } satisfies ScheduleDetails,
 	};
 }
@@ -209,10 +208,10 @@ async function cancel(id: string | undefined, api: ToolExecutionApi, context: Co
 		return record === undefined ? undefined : liveSchedule(record);
 	}, context);
 	if (item === undefined) throw notFound();
-	if (context.abortSignal?.aborted) throw new Error("已中止");
+	checkAborted(context.abortSignal);
 	if ((await abortTask(taskId, context)) === "terminal") throw notFound();
 	return {
-		output: text(`取消了 ${label}${scheduleMeta(item, api.conversationId)}：${summary(item.content)}`),
+		output: textOutput(`取消了 ${label}${scheduleMeta(item, api.conversationId)}：${summary(item.content)}`),
 		details: {
 			action: "cancel",
 			id: label,

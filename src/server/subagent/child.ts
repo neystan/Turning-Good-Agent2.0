@@ -3,6 +3,7 @@
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineDoc, defineTask, type EnvTarget } from "@earendil-works/pi-durable";
 import type { Execution, WorkspaceEnv } from "../execution-env.ts";
+import { commitAborted } from "../storage.ts";
 
 /** 子对话上的文档的内容：派它的主对话的编号。不是子对话的对话没有这个文档。 */
 export type SubagentState = { parent?: number };
@@ -36,8 +37,7 @@ export const anchorTask = defineTask<null, { phase: "done" }, null>({
 		done: (_task, runtime, context) =>
 			runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), context),
 	},
-	abort: (_task, runtime, context) =>
-		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+	abort: commitAborted,
 });
 
 /**

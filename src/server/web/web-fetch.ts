@@ -7,6 +7,7 @@ import { defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@ea
 import { obj, str } from "@earendil-works/pi-schema";
 import { Piscina } from "piscina";
 import type { WebFetchDetails } from "../../protocol/details.ts";
+import { checkAborted } from "../../shared/abort.ts";
 import { clip, collapseSpaces } from "../../shared/text.ts";
 import { type AddressRule, checkUrl, isBlockedAddress } from "./address.ts";
 import {
@@ -121,7 +122,7 @@ export function createWebFetchTool(options: WebFetchOptions = {}, log: (line: st
 			const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
 			return await extractInThread(html, url, combined, options.extractThread);
 		} catch (error) {
-			if (signal?.aborted) throw new Error("已中止");
+			checkAborted(signal);
 			onProblem(
 				timeout.aborted
 					? `提取正文超过 ${extractTimeoutMs / 1000} 秒，改用 Jina Reader`

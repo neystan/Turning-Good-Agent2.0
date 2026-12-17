@@ -12,11 +12,12 @@ import {
 import { createBashTool } from "@earendil-works/pi-durable/tools";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { BackgroundBashDetails } from "../../protocol/details.ts";
+import { checkAborted } from "../../shared/abort.ts";
 import { clip } from "../../shared/text.ts";
 import { durationText } from "../../shared/time-parts.ts";
 import { WorkspaceEnv } from "../execution-env.ts";
 import { backgroundLabel } from "../header-line.ts";
-import { PAGE_SIZE, scanAll } from "../storage.ts";
+import { PAGE_SIZE, scanAll, textOutput } from "../storage.ts";
 import {
 	BACKGROUND_KIND,
 	type BackgroundInput,
@@ -162,11 +163,6 @@ function limitText(running: readonly Running[], current: number, now: number, di
 	].join("\n");
 }
 
-/** 一段给模型的文字。 */
-function text(value: string) {
-	return [{ type: "text" as const, text: value }];
-}
-
 /**
  * 按后台跑：在一次提交里先数还在跑的后台命令（满 10 条出错，不排队），再建一个属于这个对话、标成后台的任务
  * （对话的 Esc、空闲等待碰不到它；在工具里建、属于对话，重启后照样接着做）。马上返回编号、时限、日志路径和停止命令。
@@ -187,7 +183,7 @@ async function startBackground(
 	const taskId = await api.commit(async (tx) => {
 		const running = await runningCommands(tx);
 		if (running.length >= BACKGROUND_LIMIT) throw new Error(limitText(running, api.conversationId, api.now(), dir));
-		if (context.abortSignal?.aborted) throw new Error("已中止");
+		checkAborted(context.abortSignal);
 		return tx.createTask(task, input, { ownership: { kind: "conversation" }, background: true });
 	}, context);
 	const id = backgroundLabel(taskId);
@@ -198,7 +194,7 @@ async function startBackground(
 		`要停掉它：${stopCommand(files)}`,
 	].join("\n");
 	return {
-		output: text(output),
+		output: textOutput(output),
 		structuredOutput: { output, truncated: false, exitCode: 0, background: true, id, log: files.log },
 		details: { background: true, id, log: files.log, timeoutSeconds } satisfies BackgroundBashDetails,
 	};

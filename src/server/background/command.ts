@@ -8,10 +8,12 @@ import { stripVTControlCharacters } from "node:util";
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineTask, type RunningTask, type TaskRuntime } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { checkAborted } from "../../shared/abort.ts";
 import { clip, collapseSpaces } from "../../shared/text.ts";
 import { dateTimeText, durationText } from "../../shared/time-parts.ts";
 import { type Place, WorkspaceEnv } from "../execution-env.ts";
 import { BACKGROUND_HEADER, backgroundLabel, backgroundRequestId, HEADER_END, headerText } from "../header-line.ts";
+import { commitAborted } from "../storage.ts";
 
 /** 任务种类，存在任务记录的 kind 里；上限按它找。 */
 export const BACKGROUND_KIND = "tga.bg-command";
@@ -264,7 +266,7 @@ async function start(task: BackgroundTaskRecord<"start">, runtime: BackgroundRun
 	const stale = await clearStaleExit(runtime, context);
 	await runtime.commit(() => ({ status: "running", checkpoint: { phase: "check" } }), context);
 	const outcome = stale ?? (await run(task, runtime, context));
-	if (context.abortSignal?.aborted) throw new Error("已中止");
+	checkAborted(context.abortSignal);
 	await runtime.commit(() => ({ status: "running", checkpoint: { phase: "report", outcome } }), context);
 }
 
@@ -280,7 +282,7 @@ async function check(_task: BackgroundTaskRecord<"check">, runtime: BackgroundRu
 		const code = exit.ok ? Number(exit.value.trim()) : Number.NaN;
 		if (exit.ok && exit.value.trim() !== "" && Number.isInteger(code)) outcome = { kind: "finished", exitCode: code };
 	}
-	if (context.abortSignal?.aborted) throw new Error("已中止");
+	checkAborted(context.abortSignal);
 	await runtime.commit(() => ({ status: "running", checkpoint: { phase: "report", outcome } }), context);
 }
 
@@ -339,8 +341,7 @@ export function backgroundTask(timeZone: string) {
 			check: (task, runtime, context) => check(task, runtime, context),
 			report: (task, runtime, context) => report(task, runtime, context, timeZone),
 		},
-		abort: (_task, runtime, context) =>
-			runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+		abort: commitAborted,
 	});
 }
 

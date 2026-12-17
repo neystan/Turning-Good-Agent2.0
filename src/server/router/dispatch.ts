@@ -14,6 +14,7 @@ import {
 	type UserInput,
 } from "@earendil-works/pi-durable";
 import { BACKGROUND_LABEL, SCOPE_LABEL } from "../../protocol/details.ts";
+import { checkAborted } from "../../shared/abort.ts";
 import {
 	dispatchRequestId,
 	HINT_END,
@@ -23,7 +24,7 @@ import {
 	workerFailedRequestId,
 } from "../header-line.ts";
 import { unansweredText } from "../relay.ts";
-import { scanAll } from "../storage.ts";
+import { commitAborted, scanAll } from "../storage.ts";
 import { failedEntry } from "./report.ts";
 import { ROUTER_ID, taskTitle, workerLabel } from "./worker.ts";
 
@@ -152,7 +153,7 @@ async function deliver(
 			failure = unansweredText(settled.reason, settled.detail);
 		}
 	}
-	if (context.abortSignal?.aborted) throw new Error("已中止");
+	checkAborted(context.abortSignal);
 	// 读标题、拿 Router 的句柄都在提交外：提交里只能经 tx 读，写入又要排在第一次写表之前。
 	const title = failure === undefined ? "" : await taskTitle(runtime, target as ConversationId, context);
 	const router = failure === undefined ? undefined : await runtime.conversation(ROUTER_ID, context);
@@ -174,6 +175,5 @@ export const dispatchTask = defineTask<DispatchInput, DispatchCheckpoint, null>(
 	version: 1,
 	initial: () => ({ phase: "deliver" }),
 	phases: { deliver },
-	abort: (_task, runtime, context) =>
-		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+	abort: commitAborted,
 });

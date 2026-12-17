@@ -19,6 +19,7 @@ import {
 	type RunFailure,
 	type Tx,
 } from "@earendil-works/pi-durable";
+import { SerialQueue } from "../../shared/serial-queue.ts";
 import { collapseSpaces } from "../../shared/text.ts";
 import { timeParts } from "../../shared/time-parts.ts";
 import { runningCommands } from "../background/bash.ts";
@@ -258,7 +259,7 @@ export class CardRecords {
 	readonly #path: string;
 	readonly #log: (line: string) => void;
 	#loaded: Promise<Loaded> | undefined;
-	#queue: Promise<unknown> = Promise.resolve();
+	readonly #queue = new SerialQueue();
 
 	/** dataDir 是数据目录，log 写后端日志（不写卡片的内容）。 */
 	constructor(dataDir: string, log: (line: string) => void) {
@@ -299,7 +300,7 @@ export class CardRecords {
 
 	/** 留底一张卡片：往文件末尾加一行，再记进内存；已经有同一时间的就不加。 */
 	append(record: CardRecord): Promise<void> {
-		const work = this.#queue.then(async () => {
+		return this.#queue.run(async () => {
 			const loaded = await this.#load();
 			if (loaded.byTime.has(record.time)) return;
 			await mkdir(join(this.#path, ".."), { recursive: true, mode: 0o700 });
@@ -308,8 +309,6 @@ export class CardRecords {
 			loaded.unterminated = false;
 			loaded.byTime.set(record.time, record.text);
 		});
-		this.#queue = work.catch(() => {});
-		return work;
 	}
 }
 

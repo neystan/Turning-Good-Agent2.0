@@ -1,7 +1,17 @@
 // 和 pi-durable 的存储打交道时各功能模块共用的东西：三种"借来的能力"的类型（只读提交、读提交记录、取消任务）、
-// 翻页读到底的助手、找正在回答的那条用户消息。只引 pi-durable 和 chord，不引任何功能模块，谁都可以引它。
+// 翻页读到底的助手、找正在回答的那条用户消息，以及工具和任务的两样共用写法（结果里的一段文字、被中止时的收尾）。
+// 只引 pi-durable 和 chord，不引任何功能模块，谁都可以引它。
 import type { Context } from "@earendil-works/chord";
-import type { Cursor, Page, Storage, TaskId, ToolExecutionApi, Tx } from "@earendil-works/pi-durable";
+import type {
+	Cursor,
+	Page,
+	RunningTask,
+	Storage,
+	TaskId,
+	TaskRuntime,
+	ToolExecutionApi,
+	Tx,
+} from "@earendil-works/pi-durable";
 
 /** 在一次只读提交里读东西：后台补索引用 Harness.commit，工具里用 ToolExecutionApi.commit。 */
 export type ReadCommit = <T>(read: (tx: Tx) => Promise<T>) => Promise<T>;
@@ -43,4 +53,21 @@ export function latestUserEntry(api: ToolExecutionApi, context: Context): Promis
 		}
 		return undefined;
 	}, context);
+}
+
+/** 工具结果里给模型的一段文字（ToolExecutionResult 的 output）。 */
+export function textOutput(value: string) {
+	return [{ type: "text" as const, text: value }];
+}
+
+/**
+ * 任务被要求中止以后的收尾（定义里的 abort，pi-durable 在新的一次调用里跑它）：直接以"被中止"结束，不做别的。
+ * 后台的几种任务都这样写：abort: commitAborted。
+ */
+export function commitAborted<I, S extends { phase: string }, R, H extends object>(
+	_task: RunningTask<I, S, R>,
+	runtime: TaskRuntime<I, S, R, H>,
+	context: Context,
+): Promise<void> {
+	return runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
 }

@@ -4,7 +4,7 @@ import { defineTask, type Harness, type ModelRef, ROOT_CONVERSATION_ID } from "@
 import { SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { latestEntries } from "../memory/history.ts";
 import { nextRun } from "../schedule/cron.ts";
-import { scanAll } from "../storage.ts";
+import { commitAborted, scanAll } from "../storage.ts";
 import { errorCode } from "../text-file.ts";
 import { type Checkpoint, runDreaming, type Services } from "./run.ts";
 import { DreamingDoc } from "./state.ts";
@@ -64,8 +64,7 @@ export function dreamingTask(services: () => Services) {
 				}
 			},
 		},
-		abort: (_task, runtime, context) =>
-			runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+		abort: commitAborted,
 	});
 }
 

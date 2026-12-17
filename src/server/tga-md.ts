@@ -5,7 +5,9 @@ import { defineTool } from "@earendil-works/pi-durable";
 import { createEditTool } from "@earendil-works/pi-durable/tools";
 import { arr, obj, str } from "@earendil-works/pi-schema";
 import type { TgaMdDetails } from "../protocol/details.ts";
+import { checkAborted } from "../shared/abort.ts";
 import { writeAtomically } from "../shared/atomic-write.ts";
+import { SerialQueue } from "../shared/serial-queue.ts";
 import { charCount } from "../shared/text.ts";
 import { errorCode, normalizeText, readRawText, restoreFormat, toLf } from "./text-file.ts";
 
@@ -160,14 +162,11 @@ export function lineChanges(before: string, after: string): { added: string[]; r
  * - 写入前检查是否已中止；写入时恢复原来的 BOM 和换行，先写临时文件再改名替换。出错时文件不变。
  */
 export function createEditTgaMdTool(dataDir: string, sharedQueue?: <T>(work: () => Promise<T>) => Promise<T>) {
-	let queue: Promise<unknown> = Promise.resolve();
+	const queue = new SerialQueue();
 
-	/** 排队执行：前一次做完（不管成败）再开始这一次。 */
+	/** 排队执行：前一次做完（不管成败）再开始这一次；给了 sharedQueue 时排进那一队。 */
 	function queued<T>(work: () => Promise<T>): Promise<T> {
-		if (sharedQueue) return sharedQueue(work);
-		const run = queue.then(work);
-		queue = run.catch(() => {});
-		return run;
+		return sharedQueue ? sharedQueue(work) : queue.run(work);
 	}
 
 	return defineTool({
@@ -217,7 +216,7 @@ export function createEditTgaMdTool(dataDir: string, sharedQueue?: <T>(work: () 
 						details: { added: [], removed: [], chars } satisfies TgaMdDetails,
 					};
 				}
-				if (context.abortSignal?.aborted) throw new Error("已中止");
+				checkAborted(context.abortSignal);
 				try {
 					await writeAtomically(tgaMdPath(dataDir), restoreFormat(next, raw));
 				} catch (error) {

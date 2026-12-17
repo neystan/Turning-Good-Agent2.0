@@ -13,8 +13,10 @@ import {
 	type Submission,
 	type TaskRuntime,
 } from "@earendil-works/pi-durable";
+import { checkAborted } from "../shared/abort.ts";
 import { clip, collapseSpaces } from "../shared/text.ts";
 import { relayAnswerRequestId, relayReportRequestId, relayRequestId } from "./header-line.ts";
+import { commitAborted } from "./storage.ts";
 
 /** 任务种类，存在任务记录的 kind 里；子 agent 的上限按它找。 */
 export const RELAY_KIND = "tga.relay";
@@ -177,7 +179,7 @@ async function deliver(task: RelayRecord<"deliver">, runtime: RelayRuntime, cont
 			outcome = { kind: "error", reason: unansweredText(settled.reason ?? "unknown", settled.detail) };
 		}
 	}
-	if (context.abortSignal?.aborted) throw new Error("已中止");
+	checkAborted(context.abortSignal);
 	await runtime.commit(() => ({ status: "running", checkpoint: { phase: "report", outcome } }), context);
 }
 
@@ -229,8 +231,7 @@ export function relayTask(format: RelayFormat) {
 			deliver: (task, runtime, context) => deliver(task, runtime, context),
 			report: (task, runtime, context) => report(task, runtime, context, format),
 		},
-		abort: (_task, runtime, context) =>
-			runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+		abort: commitAborted,
 	});
 }
 

@@ -1,8 +1,8 @@
-// 翻页读到底的助手（src/server/storage.ts 的 scanAll）：不经过后端，用假的"读一页"测。
-// latestUserEntry 由记忆和定时任务的测试经过后端测到（memory.test.ts、schedule.test.ts）。
+// 翻页读到底的助手（src/server/storage.ts 的 scanAll）：不经过后端，用假的"读一页"测；工具结果的一段文字、
+// 任务被中止时的收尾用假的 runtime 测。latestUserEntry 由记忆和定时任务的测试经过后端测到（memory.test.ts、schedule.test.ts）。
 import type { Cursor, Page } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { scanAll } from "../src/server/storage.ts";
+import { commitAborted, scanAll, textOutput } from "../src/server/storage.ts";
 
 /** 把 pages 当成一页一页的存储：游标里记下一页的下标；calls 记每次读用的游标。 */
 function fakeScan<T>(pages: readonly (readonly T[])[]) {
@@ -58,5 +58,29 @@ describe("scanAll", () => {
 			}
 		};
 		await expect(read()).rejects.toThrow("已中止");
+	});
+});
+
+describe("textOutput", () => {
+	it("工具结果的 output：只有一段文字", () => {
+		expect(textOutput("已发给 #12《车险》。")).toEqual([{ type: "text", text: "已发给 #12《车险》。" }]);
+	});
+});
+
+describe("commitAborted", () => {
+	it("提交一次，任务以被中止结束；用的是传进来的上下文", async () => {
+		const states: unknown[] = [];
+		const contexts: unknown[] = [];
+		const runtime = {
+			commit: async (change: () => unknown, context: unknown) => {
+				states.push(change());
+				contexts.push(context);
+			},
+		};
+		const context = {};
+		await commitAborted(undefined as never, runtime as never, context as never);
+		expect(states).toEqual([{ status: "terminal", outcome: { status: "aborted" } }]);
+		expect(contexts).toHaveLength(1);
+		expect(contexts[0]).toBe(context);
 	});
 });

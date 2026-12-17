@@ -5,6 +5,7 @@ import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineTask, type RunningTask, type TaskRuntime } from "@earendil-works/pi-durable";
 import { dateTimeText } from "../../shared/time-parts.ts";
 import { HEADER_END, SCHEDULE_HEADER, scheduleLabel, scheduleRequestId } from "../header-line.ts";
+import { commitAborted } from "../storage.ts";
 import { lateText, nextRun } from "./cron.ts";
 
 /** 任务种类，存在任务记录的 kind 里；列出、取消、上限都按它找。 */
@@ -102,8 +103,7 @@ export function scheduleTask(timeZone: string) {
 			},
 			deliver: (task, runtime, context) => deliver(task, runtime, context, timeZone),
 		},
-		abort: (_task, runtime, context) =>
-			runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+		abort: commitAborted,
 	});
 }
 

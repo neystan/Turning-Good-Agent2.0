@@ -56,7 +56,7 @@ tga serve（后端进程，只监听 127.0.0.1；服务器上由 systemd 以 tga
 src/
 ├─ main.ts
 ├─ protocol/ messages.ts  details.ts
-├─ shared/   atomic-write.ts  time-parts.ts  text.ts  serial-queue.ts
+├─ shared/   atomic-write.ts  time-parts.ts  text.ts  serial-queue.ts  abort.ts
 ├─ server/   serve-command.ts  serve.ts  startup-error.ts  data-dir.ts  config-json.ts  models.ts  model-config.ts  harness.ts  execution-env.ts  extension.ts
 │            mcp/config.ts  mcp/connect.ts  mcp/services.ts  mcp/stdio.ts  mcp/sandbox-stdio.mjs  mcp/tools.ts
 │            gateway.ts  handlers.ts  conversations.ts  tasks.ts  tga-md.ts  text-file.ts  compaction-summary.ts  header-line.ts  storage.ts  relay.ts
@@ -184,7 +184,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
   - `applyTgaMdEdits()` 不碰文件：没有内容时用 `firstContent()`（一处空 `oldText` 写入全文），有内容时用 `replaceEach()`（按原文精确替换，检查找不到、出现多次、重叠），再检查上限 `TGA_MD_LIMIT`；不符合规则时抛出给模型看的原因。`lineChanges()` 新旧全文按行比较，给结果的 `details`。
   - `createEditTgaMdTool()` 建 `edit_tga_md`：参数说明照抄 pi 的 edit，`prepareArguments` 直接用 pi 的 edit 的（`createEditTool()` 建出来只为借这个函数），说明是 `DESCRIPTION`。调用在工具自己的 Promise 链上排队（`queued()`）：读文件，`applyTgaMdEdits()`，没有变化时不写，检查中止，再用 `restoreFormat()` 恢复原来的 BOM 和换行，交给 `writeAtomically()`。
 - `header-line.ts`：后端送进对话的用户消息开头那行的共用部分：前缀 `SCHEDULE_HEADER`（`［定时任务 s`）、`BACKGROUND_HEADER`（`［后台命令 b`）、`SUBAGENT_HEADER`（`［子 agent a`）、结尾 `HEADER_END`（`］`），各自的模块用它们拼开头那行，放进开头那行的文字（出错原因、一段话的开头）经 `headerText()` 合成一行、"］"换成半角、截断；三种编号的写法 `scheduleLabel()`（`s` 加任务编号）、`backgroundLabel()`（`b` 加任务编号）、`subagentLabel()`（`a` 加子对话的编号）；子 agent 写的文字前面那行提示 `SUBAGENT_NOTICE` 也在这里；后端自己送消息时 `requestId` 用的前缀（`SCHEDULE_PREFIX`、`BACKGROUND_PREFIX`、`RELAY_PREFIX`、`RELAY_ANSWER_PREFIX`）列在 `AUTOMATIC_REQUEST_PREFIXES`（整理靠它认出自动消息，回报按前缀写起因）；Router 派活用的 `DISPATCH_PREFIX`（`dispatch:`）放的是开发者的原话，不算自动消息，另列；回报往 Router 写入用的三个前缀也在这里，几样合起来是客户端不能用的 `RESERVED_REQUEST_PREFIXES`；整条 `requestId` 由这里的九个函数生成（`scheduleRequestId()`、`backgroundRequestId()`、`relayRequestId()`、`relayAnswerRequestId()`、`relayReportRequestId()`、`dispatchRequestId()`、`workerFailedRequestId()`、`workerInputRequestId()`、`workerAnswerRequestId()`），别处不自己拼：重启以后靠同一个 `requestId` 认出同一条、不送两遍，写法不能改；派活消息末尾的备注和提示的固定文字（`NOTES_HEAD`、`HINT_START`、`HINT_MIDDLE`、`HINT_END`，加上 `protocol/details.ts` 里 CLI 也用的 `SCOPE_LABEL`、`BACKGROUND_LABEL`）由 `router/dispatch.ts` 拿去拼，`withoutDispatchTail()` 认出并去掉它们（提示行中间是收到的 worker，标题里可能也有书名号，从后往前找 `HINT_MIDDLE`），给自动附上找笔记、对话的索引和记忆整理（`memory/history.ts`）、标题（`conversations.ts` 的 `titleOf()`）用；`dispatchOrigin()` 用同样的认法（`hintEntry()`）从提示行取出原话在 Router 里的条目编号，记忆整理靠它把同一句的候选放进同一批；`withoutHeaderLine()` 认出并去掉第一行和紧跟在下面的提示行，给自动附上找笔记用（`memory/recall.ts` 的 `userText()`）。加新的送来的消息时，开头的前缀、`requestId` 的前缀和生成它的函数都放这里，`HEADERS` 里加上它。
-- `storage.ts`：和 pi-durable 的存储打交道时各功能模块共用的东西，只引 pi-durable 和 chord，不引任何功能模块。三个类型：`ReadCommit`（在一次只读提交里读东西，后台用 `Harness.commit`，工具里用 `api.commit`）、`ScanSubmissions`（只借存储的 `scanSubmissions` 读提交记录）、`AbortTask`（取消一个任务，由 `harness.ts` 接上）。`scanAll(fetch)` 翻页读到底，一条一条交出来，调用方用 `for await` 读，中途 `return` 或 `break` 就不再读后面的页；`PAGE_SIZE` 是每页 100 条。`latestUserEntry()` 在一次只读提交里从后往前找正在回答的那条用户消息，`note`、`recall`、`schedule` 都用它。
+- `storage.ts`：和 pi-durable 的存储打交道时各功能模块共用的东西，只引 pi-durable 和 chord，不引任何功能模块。三个类型：`ReadCommit`（在一次只读提交里读东西，后台用 `Harness.commit`，工具里用 `api.commit`）、`ScanSubmissions`（只借存储的 `scanSubmissions` 读提交记录）、`AbortTask`（取消一个任务，由 `harness.ts` 接上）。`scanAll(fetch)` 翻页读到底，一条一条交出来，调用方用 `for await` 读，中途 `return` 或 `break` 就不再读后面的页；`PAGE_SIZE` 是每页 100 条。`latestUserEntry()` 在一次只读提交里从后往前找正在回答的那条用户消息，`note`、`recall`、`schedule` 都用它。`textOutput()` 是工具结果里给模型的一段文字；`commitAborted` 是任务被要求中止以后的收尾（直接以"被中止"结束），后台的几种任务的定义都写 `abort: commitAborted`。
 - `compaction-summary.ts`：`isCompactionSummary()` 认出 pi-durable 的压缩摘要（以一条用户消息的样子出现在请求里，开头是固定的一句英文 `SUMMARY_OPENING`，pi 没有导出，这里留了一份副本）。加时间标记、附上笔记都跳过它。
 - `text-file.ts`：给人看、也让人手工改的文本文件（TGA.md、笔记文件）共用的读写细节：`readRawText()` 严格按 UTF-8 读原文（不存在时为 `undefined`），`normalizeText()` 去掉 BOM、换行统一成 `\n`，`restoreFormat()` 写回时恢复原来的 BOM 和换行，`errorCode()` 取错误代号。
 
@@ -369,6 +369,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
 - `time-parts.ts`：只用 JavaScript 自带的 `Intl`，`server/` 和 `cli/` 都用它。`dateTimeText()` 写成 `2026-12-12 周六 09:00`（定时任务的时间、后台命令的起于几点）；`durationText()` 写用时（为零的单位不写、满 1 小时不写秒，后台命令和子 agent 的用时、时限）；`minuteText()` 写成 `2026-12-10 20:15`（笔记的来源、搜对话的结果、定时任务清单里的建于几点）。`SYSTEM_TIME_ZONE` 是进程启动时读到的系统时区，后端的时间标记、定时任务、记忆和记忆整理都用这一个。`timeParts()` 把毫秒时间戳按给定时区拆成日期、星期（周一……周日）、时分和时差，用 `Intl.DateTimeFormat`（`en-US`，星期按 `WEEKDAYS` 换成中文，时差用 `longOffset`）；格式化器按时区缓存，每次请求都要给上下文里的每条用户消息加标记，新建一个格式化器比格式化一次慢十几倍。后端的时间标记（`extension.ts`）、定时任务（`schedule/`）、后台命令（`background/command.ts`）和 CLI 的 `schedule` 结果行（`ui/render.ts`）都用它。
 - `serial-queue.ts`：`SerialQueue`，排队执行，只用 JavaScript 自带的 `Promise`，`server/` 和 `cli/` 都可以用。`run(work)` 排到队尾，前面的都结束（成功或失败）以后才开始，返回这一件自己的结果，失败只抛给它的调用方；`idle()` 等到调用时已经排着的都结束。读出文件再写回、往文件末尾追加这类中间不能插进别的读写的操作用它。
 - `text.ts`：处理文字的小函数，只用 JavaScript 自带的功能，`server/` 和 `cli/` 都可以用。`collapseSpaces()` 把连续的空白（包括换行）合成一个空格、去掉首尾空白；`charCount()` 按码点数字数；`clip()` 把文字截到固定长度（按码点算），末尾加"…"，对话标题、网页标题、Exa 的出错说明、定时任务和后台命令的摘要、子 agent 的摘要都用它；Router 压缩时工具结果截断加的是"……"，在 `router/compaction.ts` 里另写。要放进一行的文字（标题、备注、摘要）先经 `collapseSpaces()`。
+- `abort.ts`：`checkAborted(signal)`，signal 已经触发时抛出"已中止"，只用 JavaScript 自带的 `AbortSignal`。工具和后台任务在写之前、下载模型和提取网页正文在开始之前各查一次。报错给模型和日志看，所以写中文，不用 `AbortSignal` 自带的 `throwIfAborted()`（它抛的是英文的 `AbortError`）。
 
 **CLI（cli/）**
 
@@ -630,7 +631,7 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
   - 残留的临时文件：`atomic-write.test.ts` 放好几个名字相近的文件，只有 `<文件名>.<UUID>.tmp` 被删；删不掉用同名的文件夹模拟（`rm` 不带 `recursive` 删不掉文件夹）。`serve.test.ts` 在启动前放好 models.json 和 TGA.md 的临时文件，启动以后它们不在了。数据目录的 0o700 和 models.json 的 0o600 一样，只在非 Windows 上测。
   - 改名时的重试：`atomic-write.test.ts` 也换掉 `rename`，测先失败几次再成功、一直失败、别的错误代号。重试只在 Windows 上做，测试里临时改 `process.platform`，在哪个平台上跑都测得到两种情况。另有一条只在 Windows 上跑：真的打开着目标文件，改名先失败，关掉以后重试成功。
   - 符号链接：`atomic-write.test.ts` 建一个指向别的目录、别的文件名的链接，测三种情况：写入以后链接还在，指向的文件已更新，两边都不留临时文件；链接指向的文件不存在时，照旧写给定的路径；清理残留时到指向的文件旁边去找。本机 Windows 没有权限建符号链接，这三条只在非 Windows 上跑。
-  - 共用的小助手不经过后端直接测：`text.test.ts`（合并空白、数字数、截断）、`serial-queue.test.ts`（先后顺序、失败不挡后面的、`idle()`）、`storage.test.ts`（`scanAll()` 用假的"读一页"测：读到底、中途停下不再读后面的页、空页、出错原样抛出）、`header-line.test.ts`（三种编号和九种 `requestId` 的写法，期望值写成字面的字符串，防止改了写法以后重启时把同一条再送一遍）。
+  - 共用的小助手不经过后端直接测：`text.test.ts`（合并空白、数字数、截断）、`serial-queue.test.ts`（先后顺序、失败不挡后面的、`idle()`）、`storage.test.ts`（`scanAll()` 用假的"读一页"测：读到底、中途停下不再读后面的页、空页、出错原样抛出；`textOutput()`；`commitAborted` 用假的 runtime 测）、`abort.test.ts`（触发了抛"已中止"，没触发不抛）、`header-line.test.ts`（三种编号和九种 `requestId` 的写法，期望值写成字面的字符串，防止改了写法以后重启时把同一条再送一遍）。
   - 依赖方向：`dependencies.test.ts` 用正则扫 `src/` 下每个文件的引入（静态的、只引类型的、动态的 `import()`），按第 3 节的方向查四件事：扫得到已知的几处引用、四块之间的方向、`server/` 里模块的先后和每个模块都在表里、文件之间没有循环引用。没有用 Biome 的 `noRestrictedImports`：它能按目录禁止某几个路径，但"只能引排在前面的"要给二十多个模块各写一份禁止清单。
   - 密钥：添加成功和各种失败时，收集后端日志和回应，检查都不含密钥。
   - models.json 不是 UTF-8：模型名写成 GBK 编码的字节，其余是 ASCII（宽松解码时这份文件照样能读）。启动时拒绝、重新读取时报告问题并沿用旧配置、添加厂商时不写入且文件逐字节不变，三处都测。

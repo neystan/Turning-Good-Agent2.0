@@ -13,8 +13,9 @@ import {
 } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { WorkerDetails } from "../../protocol/details.ts";
+import { checkAborted } from "../../shared/abort.ts";
 import { charCount, collapseSpaces } from "../../shared/text.ts";
-import type { ReadCommit } from "../storage.ts";
+import { type ReadCommit, textOutput } from "../storage.ts";
 import { readStatuses, statusLine } from "./cards.ts";
 import { carriedMessages, dispatchContent, dispatchTask, NOTE_LIMIT, type Notes } from "./dispatch.ts";
 import { WORKER_TOOL_DESCRIPTION } from "./prompt.ts";
@@ -48,11 +49,6 @@ type WorkerArgs = {
 	readonly scope?: string;
 	readonly background?: string;
 };
-
-/** 一段给模型的文字。 */
-function text(value: string) {
-	return [{ type: "text" as const, text: value }];
-}
 
 /**
  * 标题：连续的空白（包括换行）合成一个空格、去掉首尾空白，1 到 20 个字。没给时 required 就出错，否则为 undefined。
@@ -141,7 +137,7 @@ async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context)
 	const { model } = await api.agent(context);
 	const id = await api.commit(async (tx) => {
 		const carried = await carriedMessages(tx);
-		if (context.abortSignal?.aborted) throw new Error("已中止");
+		checkAborted(context.abortSignal);
 		const created = await tx.createConversation({ ownership: { kind: "ownerless" } });
 		if (model !== undefined) await configure(tx, created.id, { model });
 		(await tx.doc(WorkerDoc, created.id)).title = title;
@@ -150,7 +146,7 @@ async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context)
 		return created.id;
 	}, context);
 	return {
-		output: text(`已新建 ${workerLabel(id, title)}。`),
+		output: textOutput(`已新建 ${workerLabel(id, title)}。`),
 		details: { action: "new", id, title } satisfies WorkerDetails,
 	};
 }
@@ -165,7 +161,7 @@ async function send(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 	const before = await api.commit(async (tx) => {
 		const current = await checkedTitle(tx, id, stored);
 		const content = dispatchContent(await carriedMessages(tx), notes, { id, title: title ?? current });
-		if (context.abortSignal?.aborted) throw new Error("已中止");
+		checkAborted(context.abortSignal);
 		if (title !== undefined && title !== current) (await tx.doc(WorkerDoc, id)).title = title;
 		await tx.createTask(dispatchTask, { target: id, content }, BACKGROUND);
 		return current;
@@ -174,7 +170,7 @@ async function send(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 	// 可选的字段不用展开写：展开进来的字段编译时不查名字，写成有类型的变量才查得到。
 	const details: WorkerDetails = { action: "send", id, title: now };
 	if (title !== undefined && title !== before) details.renamedFrom = before;
-	return { output: text(`已发给 ${workerLabel(id, now)}。`), details };
+	return { output: textOutput(`已发给 ${workerLabel(id, now)}。`), details };
 }
 
 /**
@@ -193,7 +189,7 @@ async function stop(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 	const label = workerLabel(id, title);
 	if (!busy) {
 		return {
-			output: text(`${label}现在没在做事。`),
+			output: textOutput(`${label}现在没在做事。`),
 			details: { action: "stop", id, title, stopped: false } satisfies WorkerDetails,
 		};
 	}
@@ -201,7 +197,7 @@ async function stop(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 	if (handle === undefined) throw notWorker(id);
 	await handle.abort(context);
 	return {
-		output: text(`停了 ${label}。`),
+		output: textOutput(`停了 ${label}。`),
 		details: { action: "stop", id, title, stopped: true } satisfies WorkerDetails,
 	};
 }
@@ -216,7 +212,7 @@ async function list(api: ToolExecutionApi, context: Context, timeZone: string): 
 	const now = api.now();
 	const lines = statuses.map((status) => statusLine(status, now, timeZone));
 	return {
-		output: text(
+		output: textOutput(
 			lines.length === 0 ? "现在没有 worker。" : [`一共 ${lines.length} 个 worker：`, ...lines].join("\n"),
 		),
 		details: { action: "list", count: lines.length } satisfies WorkerDetails,

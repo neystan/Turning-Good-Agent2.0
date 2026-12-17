@@ -12,11 +12,12 @@ import {
 } from "@earendil-works/pi-durable";
 import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { SubagentDetails } from "../../protocol/details.ts";
+import { checkAborted } from "../../shared/abort.ts";
 import { durationText } from "../../shared/time-parts.ts";
 import { MAX_TIMEOUT } from "../background/bash.ts";
 import { subagentLabel } from "../header-line.ts";
 import { RELAY_KIND, type RelayInput, type RelayTask } from "../relay.ts";
-import { PAGE_SIZE, scanAll } from "../storage.ts";
+import { PAGE_SIZE, scanAll, textOutput } from "../storage.ts";
 import { anchorTask, SubagentDoc } from "./child.ts";
 import { previewOf, subagentInstructions } from "./text.ts";
 
@@ -51,11 +52,6 @@ export type Active = {
 	readonly message: string;
 	readonly since: number;
 };
-
-/** 一段给模型的文字。 */
-function text(value: string) {
-	return [{ type: "text" as const, text: value }];
-}
 
 /**
  * 在提交里扫出在干活的子 agent：还没结束（pending、running）的送信任务，按送去的子对话合并，每个子对话取最早的那条。
@@ -161,7 +157,7 @@ async function spawn(
 	const childId = await api.commit(async (tx) => {
 		const active = await activeChildren(tx, api.conversationId);
 		if (active.length >= SUBAGENT_LIMIT) throw new Error(limitText(active, now));
-		if (context.abortSignal?.aborted) throw new Error("已中止");
+		checkAborted(context.abortSignal);
 		const anchor = await tx.createTask(anchorTask, null, BACKGROUND);
 		const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
 		await configure(tx, child.id, {
@@ -175,7 +171,7 @@ async function spawn(
 	}, context);
 	const id = subagentLabel(childId);
 	return {
-		output: text(
+		output: textOutput(
 			`派出了子 agent ${id}，最多做 ${durationText(timeoutSeconds * 1000)}；做完会收到一条以［子 agent ${id} …］开头的消息。`,
 		),
 		details: { action: "spawn", id, conversationId: childId } satisfies SubagentDetails,
@@ -202,12 +198,12 @@ async function send(
 		if (active.length >= SUBAGENT_LIMIT && !active.some((item) => item.conversationId === childId)) {
 			throw new Error(limitText(active, now));
 		}
-		if (context.abortSignal?.aborted) throw new Error("已中止");
+		checkAborted(context.abortSignal);
 		await tx.createTask(relay, relayInput(childId, api.conversationId, message, now, timeoutSeconds), BACKGROUND);
 	}, context);
 	const id = subagentLabel(childId);
 	return {
-		output: text(`发给了子 agent ${id}，回答会作为消息送回来。`),
+		output: textOutput(`发给了子 agent ${id}，回答会作为消息送回来。`),
 		details: { action: "send", id, conversationId: childId } satisfies SubagentDetails,
 	};
 }
@@ -227,7 +223,7 @@ async function stop(args: SubagentArgs, api: ToolExecutionApi, context: Context)
 	);
 	if (!busy && !waiting) {
 		return {
-			output: text(`子 agent ${id} 现在没在做事。`),
+			output: textOutput(`子 agent ${id} 现在没在做事。`),
 			details: { action: "stop", id, conversationId: childId, stopped: false } satisfies SubagentDetails,
 		};
 	}
@@ -235,7 +231,7 @@ async function stop(args: SubagentArgs, api: ToolExecutionApi, context: Context)
 	if (handle === undefined) throw new Error(`找不到这个对话派出的子 agent ${id}`);
 	await handle.abort(context);
 	return {
-		output: text(`停了子 agent ${id}。`),
+		output: textOutput(`停了子 agent ${id}。`),
 		details: { action: "stop", id, conversationId: childId, stopped: true } satisfies SubagentDetails,
 	};
 }

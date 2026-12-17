@@ -10,6 +10,7 @@ import { setImmediate } from "node:timers/promises";
 import type { Message } from "@earendil-works/pi-ai";
 import type { Cursor, EntryId, EntryRecord, Page } from "@earendil-works/pi-durable";
 import { removeLeftoverTempsIn } from "../../shared/atomic-write.ts";
+import { SerialQueue } from "../../shared/serial-queue.ts";
 import { collapseSpaces } from "../../shared/text.ts";
 import { minuteText, SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
@@ -169,9 +170,9 @@ export class Memory {
 	readonly #records: AttachedRecords;
 	readonly #log: (line: string) => void;
 	readonly #listeners = new Set<(event: AttachedEvent) => void>();
-	#queue: Promise<unknown> = Promise.resolve();
+	readonly #queue = new SerialQueue();
 	/** 对话的索引（补索引、搜对话）另排一个队：第一次补可能要一阵子，不挡自动附上和记笔记。 */
-	#historyQueue: Promise<unknown> = Promise.resolve();
+	readonly #historyQueue = new SerialQueue();
 	/** 后台补对话的索引；没在补时是已完成的 Promise。 */
 	#background: Promise<void> = Promise.resolve();
 	/** 后端在关闭：补对话的索引补完这一批就停，补算笔记的向量算完这一条就停。 */
@@ -324,7 +325,7 @@ export class Memory {
 	 * 返回这次收进了多少条消息。
 	 */
 	backfill(read: ReadCommit): Promise<number> {
-		return this.#historyQueued(async () => {
+		return this.#historyQueue.run(async () => {
 			let added = 0;
 			for (const { conversationId, latest } of await read((tx) => latestEntries(tx))) {
 				if (this.#closing) break;
@@ -360,7 +361,7 @@ export class Memory {
 	 */
 	async searchHistory(query: string, filter: HistoryFilter, limit: number, read: ReadCommit): Promise<HistoryHit[]> {
 		await this.backfill(read);
-		return this.#historyQueued(async () => {
+		return this.#historyQueue.run(async () => {
 			const terms = queryTerms(query);
 			let found = this.#index.searchMessages(terms, filter, limit);
 			let needles = terms;
@@ -884,15 +885,6 @@ export class Memory {
 
 	/** 排队执行：前一个操作做完（不管成败）再开始这一个。 */
 	queued<T>(work: () => Promise<T>): Promise<T> {
-		const run = this.#queue.then(work);
-		this.#queue = run.catch(() => {});
-		return run;
-	}
-
-	/** 对话的索引那边的队列，同 queued()。 */
-	#historyQueued<T>(work: () => Promise<T>): Promise<T> {
-		const run = this.#historyQueue.then(work);
-		this.#historyQueue = run.catch(() => {});
-		return run;
+		return this.#queue.run(work);
 	}
 }

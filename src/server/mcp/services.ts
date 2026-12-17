@@ -9,6 +9,7 @@ import {
 	StreamableHttpTransport,
 } from "@earendil-works/pi-mcp";
 import type { McpStatus, ResultValue } from "../../protocol/messages.ts";
+import { SerialQueue } from "../../shared/serial-queue.ts";
 import { type McpConfig, readMcpConfig } from "./config.ts";
 import { connectWithin, isConnectionFailure } from "./connect.ts";
 import { stdioTransport } from "./stdio.ts";
@@ -47,7 +48,7 @@ export class McpServices {
 	readonly #log: (line: string) => void;
 	readonly #timeoutMs: number;
 	readonly #sandbox: string | undefined;
-	#queue: Promise<unknown> = Promise.resolve();
+	readonly #queue = new SerialQueue();
 	#closed = false;
 
 	/** sandbox 与执行环境使用同一个容器名。测试可以缩短超时。 */
@@ -66,9 +67,7 @@ export class McpServices {
 
 	/** 整次重载排队，包括读文件。前一次失败也不妨碍下一次重试。 */
 	reload(): Promise<ResultValue["mcp"]> {
-		const run = this.#queue.then(() => this.#reload());
-		this.#queue = run.catch(() => {});
-		return run;
+		return this.#queue.run(() => this.#reload());
 	}
 
 	/** 只给 CLI 发送状态和诊断，不下发配置或第三方服务的错误原文。 */

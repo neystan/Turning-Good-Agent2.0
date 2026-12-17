@@ -43,7 +43,7 @@ import {
 	workerInputRequestId,
 } from "../header-line.ts";
 import { assistantText } from "../relay.ts";
-import { type ScanSubmissions, scanAll } from "../storage.ts";
+import { commitAborted, type ScanSubmissions, scanAll } from "../storage.ts";
 import { SubagentDoc } from "../subagent/child.ts";
 import { ROUTER_ID, taskTitle, workerLabel } from "./worker.ts";
 
@@ -282,8 +282,7 @@ export function reportTask(scan: () => ScanSubmissions) {
 		version: 1,
 		initial: () => ({ phase: "report" }),
 		phases: { report: (task, runtime, context) => report(task, runtime, context, scan()) },
-		abort: (_task, runtime, context) =>
-			runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+		abort: commitAborted,
 	});
 }
 

@@ -9,7 +9,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { checkAborted } from "../../shared/abort.ts";
 import { removeLeftoverTempsIn } from "../../shared/atomic-write.ts";
+import { SerialQueue } from "../../shared/serial-queue.ts";
 import { errorCode } from "../text-file.ts";
 
 /** 一个模型文件：存在本机的文件名，Hugging Face 上的仓库、提交和仓库里的路径，大小和 sha256。 */
@@ -128,7 +130,7 @@ async function download(file: ModelFile, target: string, options: DownloadOption
 	const signal =
 		options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
 	try {
-		if (options.signal?.aborted) throw new Error("已中止");
+		checkAborted(options.signal);
 		const response = await fetch(url, { signal });
 		if (!response.ok || response.body === null) throw new Error(`HTTP ${response.status}`);
 		const hash = createHash("sha256");
@@ -236,8 +238,8 @@ export class Embedder implements Vectorizer {
 	readonly model = VECTOR_MODEL;
 	readonly #tokenize: Tokenizer;
 	readonly #encoder: Encoder;
-	/** 最后一个排进来的请求，出错也当作做完了：下一个请求接在它后面。 */
-	#queue: Promise<unknown> = Promise.resolve();
+	/** 请求排的队：一句算完（出错也算）再算下一句。 */
+	readonly #queue = new SerialQueue();
 	#closing: Promise<void> | undefined;
 
 	/** 用给定的分词和推理建一个。真实的用 Embedder.load()；测试时直接传假的进来。 */
@@ -281,9 +283,7 @@ export class Embedder implements Vectorizer {
 	/** 算一段文字的向量（DIMENSIONS 个数，长度为 1）：前面加上 kind 对应的前缀，排队，轮到了再算。 */
 	embed(text: string, kind: EmbedKind): Promise<Float32Array> {
 		if (this.#closing !== undefined) return Promise.reject(new Error("向量模型已经关了"));
-		const result = this.#queue.then(() => this.#compute(text, kind));
-		this.#queue = result.catch(() => undefined);
-		return result;
+		return this.#queue.run(() => this.#compute(text, kind));
 	}
 
 	/** 算一句：加前缀、分词、换成模型的编号（按 kind 截断）、推理、求平均再归一化。 */
@@ -294,7 +294,7 @@ export class Embedder implements Vectorizer {
 
 	/** 不再接新的请求，等排着的都算完，再释放推理的资源。可以重复调用，都等同一次关闭。 */
 	close(): Promise<void> {
-		this.#closing ??= this.#queue.then(() => this.#encoder.release());
+		this.#closing ??= this.#queue.idle().then(() => this.#encoder.release());
 		return this.#closing;
 	}
 }
