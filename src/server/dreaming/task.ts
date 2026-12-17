@@ -4,6 +4,7 @@ import { defineTask, type Harness, type ModelRef, ROOT_CONVERSATION_ID } from "@
 import { SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { latestEntries } from "../memory/history.ts";
 import { nextRun } from "../schedule/cron.ts";
+import { scanAll } from "../storage.ts";
 import { errorCode } from "../text-file.ts";
 import { type Checkpoint, runDreaming, type Services } from "./run.ts";
 import { DreamingDoc } from "./state.ts";
@@ -86,12 +87,10 @@ export function setDreamModel(
 	return harness.commit(async (tx) => {
 		/** 有没有还没结束、也没被要求中止的整理任务。结束了的记录一直留着，整理任务一共没几条，全部翻一遍。 */
 		async function hasLiveTask(): Promise<boolean> {
-			let cursor: Parameters<typeof tx.scanTasks>[2];
-			do {
-				const page = await tx.scanTasks({ kind: DREAMING_KIND, abortRequested: false }, 50, cursor);
-				if (page.items.some((record) => record.state.status !== "terminal")) return true;
-				cursor = page.next;
-			} while (cursor !== undefined);
+			const query = { kind: DREAMING_KIND, abortRequested: false };
+			for await (const record of scanAll((cursor) => tx.scanTasks(query, 50, cursor))) {
+				if (record.state.status !== "terminal") return true;
+			}
 			return false;
 		}
 		const state = await tx.doc(DreamingDoc);

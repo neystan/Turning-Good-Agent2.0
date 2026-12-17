@@ -16,6 +16,7 @@ import { clip } from "../../shared/text.ts";
 import { durationText } from "../../shared/time-parts.ts";
 import { WorkspaceEnv } from "../execution-env.ts";
 import { backgroundLabel } from "../header-line.ts";
+import { PAGE_SIZE, scanAll } from "../storage.ts";
 import {
 	BACKGROUND_KIND,
 	type BackgroundInput,
@@ -38,8 +39,6 @@ const BACKGROUND_MAX_TIMEOUT = 7200;
 export const BACKGROUND_LIMIT = 10;
 /** 上限的出错说明里，命令最多写几个字。 */
 const LIST_COMMAND_LIMIT = 60;
-/** 分页扫任务记录时每页多少条。 */
-const PAGE_SIZE = 100;
 
 /** pi 的 bash 说明里讲超时的最后一句，换成 timeoutNote()。 */
 const PI_TIMEOUT_NOTE = "Optionally provide a timeout in seconds.";
@@ -132,21 +131,17 @@ export type Running = {
 export async function runningCommands(tx: Tx): Promise<Running[]> {
 	const found: Running[] = [];
 	for (const status of ["running", "pending"] as const) {
-		let cursor: Parameters<Tx["scanTasks"]>[2];
-		do {
-			const page = await tx.scanTasks({ kind: BACKGROUND_KIND, status }, PAGE_SIZE, cursor);
-			for (const record of page.items) {
-				const input = record.input as unknown as BackgroundInput;
-				found.push({
-					id: record.id,
-					conversationId: record.conversationId,
-					command: input.command,
-					createdAt: input.createdAt,
-					timeoutSeconds: input.timeoutSeconds,
-				});
-			}
-			cursor = page.next;
-		} while (cursor !== undefined);
+		const query = { kind: BACKGROUND_KIND, status };
+		for await (const record of scanAll((cursor) => tx.scanTasks(query, PAGE_SIZE, cursor))) {
+			const input = record.input as unknown as BackgroundInput;
+			found.push({
+				id: record.id,
+				conversationId: record.conversationId,
+				command: input.command,
+				createdAt: input.createdAt,
+				timeoutSeconds: input.timeoutSeconds,
+			});
+		}
 	}
 	return found.sort((a, b) => a.id - b.id);
 }

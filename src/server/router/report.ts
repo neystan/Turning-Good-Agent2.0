@@ -7,7 +7,6 @@ import type { Context } from "@earendil-works/chord";
 import type { TextContent, UserMessage } from "@earendil-works/pi-ai";
 import {
 	type ConversationId,
-	type Cursor,
 	defineExtension,
 	defineTask,
 	type EntryDraft,
@@ -44,7 +43,7 @@ import {
 	workerInputRequestId,
 } from "../header-line.ts";
 import { assistantText } from "../relay.ts";
-import type { ScanSubmissions } from "../storage.ts";
+import { type ScanSubmissions, scanAll } from "../storage.ts";
 import { SubagentDoc } from "../subagent/child.ts";
 import { ROUTER_ID, taskTitle, workerLabel } from "./worker.ts";
 
@@ -174,23 +173,14 @@ async function runEntries(
 ): Promise<{ inputs: RunInput[]; answer: EntryRecord | undefined }> {
 	const inputs: RunInput[] = [];
 	let answer: EntryRecord | undefined;
-	let cursor: Cursor | undefined;
-	do {
-		const range = {
-			minEntryId: input.first as EntryId,
-			maxEntryId: input.last as EntryId,
-			order: "ascending" as const,
-		};
-		const page = await runtime.entries(range, PAGE_SIZE, cursor, context);
-		for (const entry of page.items) {
-			if (entry.id === input.answer) answer = entry;
-			const message = entry.model?.[0];
-			if (entry.kind === "pi.user" && message?.role === "user") {
-				inputs.push({ entry: entry.id, content: message.content, timestamp: message.timestamp });
-			}
+	const range = { minEntryId: input.first as EntryId, maxEntryId: input.last as EntryId, order: "ascending" as const };
+	for await (const entry of scanAll((cursor) => runtime.entries(range, PAGE_SIZE, cursor, context))) {
+		if (entry.id === input.answer) answer = entry;
+		const message = entry.model?.[0];
+		if (entry.kind === "pi.user" && message?.role === "user") {
+			inputs.push({ entry: entry.id, content: message.content, timestamp: message.timestamp });
 		}
-		cursor = page.next;
-	} while (cursor !== undefined);
+	}
 	return { inputs, answer };
 }
 
@@ -206,15 +196,12 @@ async function requestIdsOf(
 ): Promise<Map<number, string | undefined>> {
 	const wanted = new Set(entries);
 	const found = new Map<number, string | undefined>();
-	let cursor: Cursor | undefined;
-	while (found.size < wanted.size) {
-		const page = await scan({ conversationId, order: "descending" }, PAGE_SIZE, cursor, context);
-		for (const submission of page.items) {
-			if (submission.type !== "input" || submission.entry === undefined || !wanted.has(submission.entry)) continue;
-			found.set(submission.entry, submission.requestId);
-		}
-		if (page.next === undefined) break;
-		cursor = page.next;
+	if (wanted.size === 0) return found;
+	const query = { conversationId, order: "descending" as const };
+	for await (const submission of scanAll((cursor) => scan(query, PAGE_SIZE, cursor, context))) {
+		if (submission.type !== "input" || submission.entry === undefined || !wanted.has(submission.entry)) continue;
+		found.set(submission.entry, submission.requestId);
+		if (found.size === wanted.size) break;
 	}
 	return found;
 }

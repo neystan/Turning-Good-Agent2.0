@@ -23,6 +23,7 @@ import {
 	workerFailedRequestId,
 } from "../header-line.ts";
 import { unansweredText } from "../relay.ts";
+import { scanAll } from "../storage.ts";
 import { failedEntry } from "./report.ts";
 import { ROUTER_ID, taskTitle, workerLabel } from "./worker.ts";
 
@@ -96,19 +97,11 @@ export async function carriedMessages(tx: Tx): Promise<Carried[]> {
 	const run = (await tx.doc(LiveDoc, ROUTER_ID)).run;
 	const current: Carried[] = [];
 	if (run?.first !== undefined) {
-		let cursor: Parameters<Tx["scanEntries"]>[2];
-		do {
-			const page = await tx.scanEntries(
-				{ conversationId: ROUTER_ID, minEntryId: run.first, order: "ascending" },
-				PAGE_SIZE,
-				cursor,
-			);
-			for (const entry of page.items) {
-				const content = userContent(entry);
-				if (content !== undefined) current.push({ entryId: entry.id, content });
-			}
-			cursor = page.next;
-		} while (cursor !== undefined);
+		const query = { conversationId: ROUTER_ID, minEntryId: run.first, order: "ascending" as const };
+		for await (const entry of scanAll((cursor) => tx.scanEntries(query, PAGE_SIZE, cursor))) {
+			const content = userContent(entry);
+			if (content !== undefined) current.push({ entryId: entry.id, content });
+		}
 	}
 	if (current.length === 0) {
 		const latest = await latestUserMessage(tx);
@@ -120,15 +113,11 @@ export async function carriedMessages(tx: Tx): Promise<Carried[]> {
 
 /** Router 对话里最近的一条 pi.user；一条都没有时为 undefined。 */
 async function latestUserMessage(tx: Tx): Promise<Carried | undefined> {
-	let cursor: Parameters<Tx["scanEntries"]>[2];
-	do {
-		const page = await tx.scanEntries({ conversationId: ROUTER_ID, order: "descending" }, PAGE_SIZE, cursor);
-		for (const entry of page.items) {
-			const content = userContent(entry);
-			if (content !== undefined) return { entryId: entry.id, content };
-		}
-		cursor = page.next;
-	} while (cursor !== undefined);
+	const query = { conversationId: ROUTER_ID, order: "descending" as const };
+	for await (const entry of scanAll((cursor) => tx.scanEntries(query, PAGE_SIZE, cursor))) {
+		const content = userContent(entry);
+		if (content !== undefined) return { entryId: entry.id, content };
+	}
 	return undefined;
 }
 

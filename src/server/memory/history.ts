@@ -14,7 +14,7 @@ import { charCount, collapseSpaces } from "../../shared/text.ts";
 import { minuteText } from "../../shared/time-parts.ts";
 import { titleOf } from "../conversations.ts";
 import { dispatchOrigin, withoutDispatchTail } from "../header-line.ts";
-import type { ReadCommit } from "../storage.ts";
+import { PAGE_SIZE, type ReadCommit, scanAll } from "../storage.ts";
 import type { IndexedMessage } from "./search-index.ts";
 
 /** 补索引时每批读多少条条目（一次只读提交）：第 1 步实测，一批最慢约 80 毫秒。 */
@@ -98,15 +98,10 @@ export function entryTitle(entry: EntryRecord): string | undefined {
  */
 export async function latestEntries(tx: Tx): Promise<{ conversationId: ConversationId; latest: number }[]> {
 	const found: { conversationId: ConversationId; latest: number }[] = [];
-	let cursor: Cursor | undefined;
-	do {
-		const page = await tx.scanConversations({}, 100, cursor);
-		for (const record of page.items) {
-			if (record.owner !== undefined || record.id === ROOT_CONVERSATION_ID) continue;
-			found.push({ conversationId: record.id, latest: (await tx.latestEntryId(record.id)) ?? 0 });
-		}
-		cursor = page.next;
-	} while (cursor !== undefined);
+	for await (const record of scanAll((cursor) => tx.scanConversations({}, PAGE_SIZE, cursor))) {
+		if (record.owner !== undefined || record.id === ROOT_CONVERSATION_ID) continue;
+		found.push({ conversationId: record.id, latest: (await tx.latestEntryId(record.id)) ?? 0 });
+	}
 	return found;
 }
 
@@ -121,16 +116,12 @@ async function nearbyMessages(
 	const found: EntryRecord[] = [];
 	if (count <= 0) return found;
 	const bound = order === "ascending" ? { minEntryId: (from + 1) as EntryId } : { maxEntryId: (from - 1) as EntryId };
-	let cursor: Cursor | undefined;
-	do {
-		const page = await tx.scanEntries({ conversationId, order, ...bound }, 50, cursor);
-		for (const entry of page.items) {
-			if (messageParts(entry) === undefined) continue;
-			found.push(entry);
-			if (found.length >= count) return found;
-		}
-		cursor = page.next;
-	} while (cursor !== undefined);
+	const query = { conversationId, order, ...bound };
+	for await (const entry of scanAll((cursor) => tx.scanEntries(query, 50, cursor))) {
+		if (messageParts(entry) === undefined) continue;
+		found.push(entry);
+		if (found.length >= count) return found;
+	}
 	return found;
 }
 

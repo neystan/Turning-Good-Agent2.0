@@ -16,6 +16,7 @@ import { durationText } from "../../shared/time-parts.ts";
 import { MAX_TIMEOUT } from "../background/bash.ts";
 import { subagentLabel } from "../header-line.ts";
 import { RELAY_KIND, type RelayInput, type RelayTask } from "../relay.ts";
+import { PAGE_SIZE, scanAll } from "../storage.ts";
 import { anchorTask, SubagentDoc } from "./child.ts";
 import { previewOf, subagentInstructions } from "./text.ts";
 
@@ -27,8 +28,6 @@ const DEFAULT_TIMEOUT = 1800;
 const MAX_SUBAGENT_TIMEOUT = 7200;
 /** 子对话里去掉的工具（6.5）：子 agent 不能记笔记、改 TGA.md、建定时任务、再派子 agent。 */
 export const REMOVED_TOOLS: readonly string[] = ["note", "edit_tga_md", "schedule", "subagent"];
-/** 分页扫任务记录时每页多少条。 */
-const PAGE_SIZE = 100;
 
 /** subagent 的说明（6.4）。其中的要求只是提示词里的约束，不是防线。B-7 第 4 步定稿。 */
 const SUBAGENT_DESCRIPTION = `Delegate work to a subagent that runs in the background, so this conversation is not tied up. Use it for long, multi-step work, or for research that needs reading many sources (for several directions, spawn several at once). Do simple, quick things yourself: every subagent makes its own model requests and costs more.
@@ -69,23 +68,19 @@ export async function activeChildren(tx: Tx, conversationId?: ConversationId): P
 	const found = new Map<ConversationId, Active>();
 	const scope = conversationId === undefined ? {} : { conversationId };
 	for (const status of ["pending", "running"] as const) {
-		let cursor: Parameters<Tx["scanTasks"]>[2];
-		do {
-			const page = await tx.scanTasks({ ...scope, kind: RELAY_KIND, status }, PAGE_SIZE, cursor);
-			for (const record of page.items) {
-				const input = record.input as unknown as RelayInput;
-				const known = found.get(input.target);
-				if (known === undefined || input.createdAt < known.since) {
-					found.set(input.target, {
-						conversationId: input.target,
-						parent: record.conversationId,
-						message: input.message,
-						since: input.createdAt,
-					});
-				}
+		const query = { ...scope, kind: RELAY_KIND, status };
+		for await (const record of scanAll((cursor) => tx.scanTasks(query, PAGE_SIZE, cursor))) {
+			const input = record.input as unknown as RelayInput;
+			const known = found.get(input.target);
+			if (known === undefined || input.createdAt < known.since) {
+				found.set(input.target, {
+					conversationId: input.target,
+					parent: record.conversationId,
+					message: input.message,
+					since: input.createdAt,
+				});
 			}
-			cursor = page.next;
-		} while (cursor !== undefined);
+		}
 	}
 	return [...found.values()].sort((a, b) => a.conversationId - b.conversationId);
 }

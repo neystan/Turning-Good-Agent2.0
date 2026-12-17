@@ -5,7 +5,7 @@ import type { ConversationId, Cursor, EntryId, Harness, Tx } from "@earendil-wor
 import { dateTimeText, SYSTEM_TIME_ZONE } from "../../shared/time-parts.ts";
 import { AUTOMATIC_REQUEST_PREFIXES } from "../header-line.ts";
 import { BACKFILL_BATCH, dispatchOriginOf, indexedMessage, latestEntries } from "../memory/history.ts";
-import type { ScanSubmissions } from "../storage.ts";
+import { PAGE_SIZE, type ScanSubmissions, scanAll } from "../storage.ts";
 
 /** 一段原话的范围，左开右闭。 */
 export type Range = { conversationId: ConversationId; after: number; through: number; attempts?: number };
@@ -33,23 +33,22 @@ export type Original = { entryId: number; time: string; role: "user" | "assistan
  */
 async function automaticEntries(scan: ScanSubmissions, range: Range, context: Context): Promise<Set<number>> {
 	const ids = new Set<number>();
-	let cursor: Cursor | undefined;
-	do {
-		context.abortSignal?.throwIfAborted();
-		const page = await scan({ conversationId: range.conversationId }, 100, cursor, context);
-		for (const input of page.items) {
-			if (
-				input.type !== "input" ||
-				input.entry === undefined ||
-				input.entry <= range.after ||
-				input.entry > range.through
-			)
-				continue;
-			if (AUTOMATIC_REQUEST_PREFIXES.some((prefix) => input.requestId?.startsWith(prefix))) ids.add(input.entry);
-		}
-		cursor = page.next;
+	// 每页读之前查有没有中止；第二页起先让出一轮，别的请求不用等这一段读完。
+	const pages = async (cursor: Cursor | undefined) => {
 		if (cursor !== undefined) await yieldTurn();
-	} while (cursor !== undefined);
+		context.abortSignal?.throwIfAborted();
+		return scan({ conversationId: range.conversationId }, PAGE_SIZE, cursor, context);
+	};
+	for await (const input of scanAll(pages)) {
+		if (
+			input.type !== "input" ||
+			input.entry === undefined ||
+			input.entry <= range.after ||
+			input.entry > range.through
+		)
+			continue;
+		if (AUTOMATIC_REQUEST_PREFIXES.some((prefix) => input.requestId?.startsWith(prefix))) ids.add(input.entry);
+	}
 	return ids;
 }
 
@@ -78,24 +77,23 @@ export async function originals(
 	};
 	const messages: Original[] = [];
 	const origins = new Map<number, number>();
-	let cursor: Cursor | undefined;
-	do {
-		context.abortSignal?.throwIfAborted();
-		const page = await harness.commit((tx) => tx.scanEntries(query, BACKFILL_BATCH, cursor), context);
-		for (const entry of page.items) {
-			const message = indexedMessage(entry);
-			if (!message || (message.role === "user" && excluded.has(entry.id))) continue;
-			messages.push({
-				entryId: entry.id,
-				time: dateTimeText(message.time, SYSTEM_TIME_ZONE),
-				role: message.role,
-				text: message.content,
-			});
-			const origin = dispatchOriginOf(entry);
-			if (origin !== undefined) origins.set(entry.id, origin);
-		}
-		cursor = page.next;
+	// 和 automaticEntries() 一样：每页读之前查中止，第二页起先让出一轮；每页一次只读提交。
+	const pages = async (cursor: Cursor | undefined) => {
 		if (cursor !== undefined) await yieldTurn();
-	} while (cursor !== undefined);
+		context.abortSignal?.throwIfAborted();
+		return harness.commit((tx) => tx.scanEntries(query, BACKFILL_BATCH, cursor), context);
+	};
+	for await (const entry of scanAll(pages)) {
+		const message = indexedMessage(entry);
+		if (!message || (message.role === "user" && excluded.has(entry.id))) continue;
+		messages.push({
+			entryId: entry.id,
+			time: dateTimeText(message.time, SYSTEM_TIME_ZONE),
+			role: message.role,
+			text: message.content,
+		});
+		const origin = dispatchOriginOf(entry);
+		if (origin !== undefined) origins.set(entry.id, origin);
+	}
 	return { messages, origins };
 }

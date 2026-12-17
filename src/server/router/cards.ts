@@ -25,7 +25,7 @@ import { runningCommands } from "../background/bash.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
 import { assistantText, unansweredText } from "../relay.ts";
 import { liveSchedules } from "../schedule/tool.ts";
-import type { ReadCommit } from "../storage.ts";
+import { type ReadCommit, scanAll } from "../storage.ts";
 import { activeChildren } from "../subagent/tool.ts";
 import { errorCode, readRawText } from "../text-file.ts";
 import { dailyId, firstMessageTitle, isWorker, storedTitle } from "./worker.ts";
@@ -174,12 +174,9 @@ type Row = Omit<WorkerStatus, "title">;
  */
 async function readRows(tx: Tx): Promise<Row[]> {
 	const ids: ConversationId[] = [];
-	let cursor: Cursor | undefined;
-	do {
-		const page = await tx.scanConversations({}, PAGE_SIZE, cursor);
-		for (const record of page.items) if (isWorker(record)) ids.push(record.id);
-		cursor = page.next;
-	} while (cursor !== undefined);
+	for await (const record of scanAll((cursor) => tx.scanConversations({}, PAGE_SIZE, cursor))) {
+		if (isWorker(record)) ids.push(record.id);
+	}
 	ids.sort((a, b) => a - b);
 	const schedules = countBy((await liveSchedules(tx)).map((item) => item.conversationId));
 	const commands = countBy((await runningCommands(tx)).map((item) => item.conversationId));
