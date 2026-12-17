@@ -39,17 +39,22 @@ export async function summarizeConversation(
 ): Promise<{ summary: ConversationSummary; order: number }> {
 	// 每个对话建好时都有 pi.live（pi-durable 的创建钩子建的），这里只是读，不会新建或修改它。
 	const live = await tx.doc(LiveDoc, conversationId);
-	const firstUser = await findEntry(tx, conversationId, "ascending", (entry) => entry.kind === "pi.user");
+	const title = await firstMessageTitle(tx, conversationId);
 	const latest = await findEntry(tx, conversationId, "descending", isMessage);
-	const message = firstUser?.model?.[0];
-	const summary: ConversationSummary = {
-		conversationId,
-		title: message?.role === "user" ? titleOf(message.content) : "",
-		busy: live.run !== undefined,
-	};
+	const summary: ConversationSummary = { conversationId, title, busy: live.run !== undefined };
 	const timestamp = latest?.model?.[0]?.timestamp;
 	if (timestamp !== undefined) summary.lastActivity = timestamp;
 	return { summary, order: latest?.id ?? conversationId };
+}
+
+/**
+ * 对话的标题：从头找第一条用户消息，取它的开头（titleOf()）；还没有用户消息时为空字符串。要在一次提交里调用，只读。
+ * /list 和 /tasks 的组头、没有记着标题的 worker（开发者 /new 建的）、看前后文时都用它。
+ */
+export async function firstMessageTitle(tx: Tx, conversationId: ConversationId): Promise<string> {
+	const first = await findEntry(tx, conversationId, "ascending", (entry) => entry.kind === "pi.user");
+	const message = first?.model?.[0];
+	return message?.role === "user" ? titleOf(message.content) : "";
 }
 
 /** 是不是一条消息：用户消息或回答。 */

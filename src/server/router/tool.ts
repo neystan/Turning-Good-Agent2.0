@@ -15,6 +15,7 @@ import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { WorkerDetails } from "../../protocol/details.ts";
 import { checkAborted } from "../../shared/abort.ts";
 import { charCount, collapseSpaces } from "../../shared/text.ts";
+import { firstMessageTitle } from "../conversations.ts";
 import { type ReadCommit, textOutput } from "../storage.ts";
 import { readStatuses, statusLine } from "./cards.ts";
 import { carriedMessages, dispatchContent, dispatchTask, NOTE_LIMIT, type Notes } from "./dispatch.ts";
@@ -22,7 +23,6 @@ import { WORKER_TOOL_DESCRIPTION } from "./prompt.ts";
 import {
 	DAILY_TITLE,
 	dailyId,
-	firstMessageTitle,
 	isWorker,
 	ROUTER_ID,
 	storedTitle,

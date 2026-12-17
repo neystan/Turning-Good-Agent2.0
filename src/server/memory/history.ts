@@ -4,7 +4,6 @@
 import type { UserMessage } from "@earendil-works/pi-ai";
 import {
 	type ConversationId,
-	type Cursor,
 	type EntryId,
 	type EntryRecord,
 	ROOT_CONVERSATION_ID,
@@ -12,7 +11,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { charCount, collapseSpaces } from "../../shared/text.ts";
 import { minuteText } from "../../shared/time-parts.ts";
-import { titleOf } from "../conversations.ts";
+import { firstMessageTitle, titleOf } from "../conversations.ts";
 import { dispatchOrigin, withoutDispatchTail } from "../header-line.ts";
 import { PAGE_SIZE, type ReadCommit, scanAll } from "../storage.ts";
 import type { IndexedMessage } from "./search-index.ts";
@@ -125,20 +124,6 @@ async function nearbyMessages(
 	return found;
 }
 
-/** 一个对话的标题：从头找第一条用户消息；还没有用户消息时为空字符串。 */
-async function conversationTitle(tx: Tx, conversationId: ConversationId): Promise<string> {
-	let cursor: Cursor | undefined;
-	do {
-		const page = await tx.scanEntries({ conversationId, order: "ascending" }, 50, cursor);
-		for (const entry of page.items) {
-			const title = entryTitle(entry);
-			if (title !== undefined) return title;
-		}
-		cursor = page.next;
-	} while (cursor !== undefined);
-	return "";
-}
-
 /** 文字最多 MESSAGE_LIMIT 个字，超过的截断，注明后面还有多少字。 */
 function clipped(text: string): string {
 	const chars = [...text];
@@ -203,7 +188,7 @@ export async function readStretch(
 		const earlier = await nearbyMessages(tx, conversationId, entryId, "descending", before);
 		const later = await nearbyMessages(tx, conversationId, entryId, "ascending", after);
 		const stretch = [...earlier.reverse(), entry, ...later];
-		const title = await conversationTitle(tx, conversationId);
+		const title = await firstMessageTitle(tx, conversationId);
 		const blocks = stretch.map((item) => {
 			const parts = messageParts(item);
 			return parts === undefined ? "" : messageLines(item, parts, timeZone, item.id === entryId);

@@ -24,12 +24,13 @@ import { collapseSpaces } from "../../shared/text.ts";
 import { timeParts } from "../../shared/time-parts.ts";
 import { runningCommands } from "../background/bash.ts";
 import { isCompactionSummary } from "../compaction-summary.ts";
+import { firstMessageTitle } from "../conversations.ts";
 import { assistantText, unansweredText } from "../relay.ts";
 import { liveSchedules } from "../schedule/tool.ts";
 import { type ReadCommit, scanAll } from "../storage.ts";
 import { activeChildren } from "../subagent/tool.ts";
 import { errorCode, readRawText } from "../text-file.ts";
-import { dailyId, firstMessageTitle, isWorker, storedTitle } from "./worker.ts";
+import { dailyId, isWorker, storedTitle } from "./worker.ts";
 
 /** 卡片的第一行，写明一共几个 worker（C-2 的 6.6：C-1 复测里 Router 答"14 个"，卡片上只有 11 个）。 */
 export function cardHead(count: number): string {

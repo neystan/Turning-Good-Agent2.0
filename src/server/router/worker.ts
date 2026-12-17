@@ -13,7 +13,7 @@ import {
 	ROOT_CONVERSATION_ID,
 	type Tx,
 } from "@earendil-works/pi-durable";
-import { titleOf } from "../conversations.ts";
+import { firstMessageTitle } from "../conversations.ts";
 
 /** Router 就是根对话 #1。 */
 export const ROUTER_ID = ROOT_CONVERSATION_ID;
@@ -22,8 +22,6 @@ export const ROUTER_ID = ROOT_CONVERSATION_ID;
 export const TITLE_LIMIT = 20;
 /** 《日常》的标题。 */
 export const DAILY_TITLE = "日常";
-/** 找第一条用户消息时每页读几条。 */
-const PAGE_SIZE = 50;
 
 /** worker 上的文档：Router 起的标题。开发者 /new 建的 worker 没有这个文档。 */
 export type WorkerState = { title?: string };
@@ -99,22 +97,6 @@ export async function shownTitle(
 ): Promise<string> {
 	if (id === ROUTER_ID) return ROUTER_TITLE;
 	return (await storedTitle(read, id, context)) ?? fallback;
-}
-
-/**
- * 没有记着标题的 worker（开发者 /new 建的）的标题：第一条用户消息的开头（和 /list 一样，titleOf()）；
- * 还没有用户消息时是空字符串。要在一次提交里调用，只读；表的读要排在这次提交的第一次写之前。
- */
-export async function firstMessageTitle(tx: Tx, id: ConversationId): Promise<string> {
-	let cursor: Parameters<Tx["scanEntries"]>[2];
-	do {
-		const page = await tx.scanEntries({ conversationId: id, order: "ascending" }, PAGE_SIZE, cursor);
-		const first = page.items.find((entry) => entry.kind === "pi.user");
-		const message = first?.model?.[0];
-		if (message?.role === "user") return titleOf(message.content);
-		cursor = page.next;
-	} while (cursor !== undefined);
-	return "";
 }
 
 /** 在任务里读标题要用的：读已提交的文档，再加上只读的提交（回调不返回值，任务的状态不变）。 */

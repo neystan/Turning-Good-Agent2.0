@@ -177,7 +177,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `conversations.ts`：`listConversations()` 列出对话，在一次只读的 `harness.commit()` 里完成。
   - 用 `scanConversations` 分页读出所有对话，跳过有归属的（记录里有 `owner`：子 agent 的子对话）；每个对话读 `pi.live`（`LiveDoc`）、从前往后第一条用户消息、从后往前第一条消息，再排序。
   - `summarizeConversation()` 读一个对话的摘要和排序用的编号，`/list` 和 `/tasks` 的组头（`tasks.ts`）都用它，再经 `handlers.ts` 一起换标题，所以两处的标题和先后一样。这里的标题只是第一条用户消息的开头。
-  - `titleOf()` 把用户消息变成标题；Router 派来的消息先用 `header-line.ts` 的 `withoutDispatchTail()` 去掉末尾的备注和提示。
+  - `titleOf()` 把用户消息变成标题；Router 派来的消息先用 `header-line.ts` 的 `withoutDispatchTail()` 去掉末尾的备注和提示。`firstMessageTitle()` 在提交里从前往后找第一条 `pi.user`，交给 `titleOf()`，还没有用户消息时为空字符串：`summarizeConversation()`、没有记着标题的 worker（`router/worker.ts`、`router/cards.ts`、`router/tool.ts`）和看前后文（`memory/history.ts`）都用它。
 - `tasks.ts`：`listTasks(harness, now)` 是 `tasks` 请求的处理，在一次只读的 `harness.commit()` 里读出三种还没做完的任务：定时任务用 `schedule/tool.ts` 的 `liveSchedules()`，后台命令用 `background/bash.ts` 的 `runningCommands()`，子 agent 用 `subagent/tool.ts` 的 `activeChildren()`（不给对话编号，查所有对话）。读法都在各自的模块里，工具的列出、上限也用；这里只按所属的对话分组（送信任务归收回答的主对话）、排序，用 `summarizeConversation()` 取组头的标题和先后，`preview()` 把内容、命令、消息合成一行、只留前 `PREVIEW_LIMIT`（200）个字。
 - `tga-md.ts`：TGA.md，所有对话共用的用户画像、TGA 的人设和做事规范。
   - `tgaMdPath()` 是 `<数据目录>/TGA.md`。`readTgaMd()` 读文件，严格按 UTF-8 解码（`text-file.ts` 的 `readRawText()`，不合法时抛错，不换成 U+FFFD），去掉 BOM、换行统一成 `\n`；不存在时是空字符串，其他错误照常抛出。`tgaMdSection()` 拼出片段 `tga_md` 的内容（一行说明加全文），只有空白时为 `undefined`。
@@ -207,7 +207,7 @@ deploy/      tga.service  backup.sh  tga-backup.service  tga-backup.timer  READM
 - `history.ts`：对话的原话，读条目都在调用方给的只读提交（`storage.ts` 的 `ReadCommit`）里：后台补索引用 `Harness.commit()`，工具里用 `ToolExecutionApi.commit()`。
   - `messageParts()` 取一条消息的文字，用户消息先用 `withoutDispatchTail()` 去掉 Router 派活的备注和提示；索引、记忆整理、看前后文都经它，所以三处只认开发者的原话。
   - `indexedMessage()` 把一个条目变成要收进索引的消息（`pi.user` 的文字、`pi.assistant` 的 text 块，其他条目和没有文字的不收），`entryTitle()` 取标题（`conversations.ts` 的 `titleOf()`），`latestEntries()` 读出所有 worker 和各自最新的条目编号，跳过有归属的对话（子 agent 的子对话不收进索引）和 Router（根对话 #1，用 pi-durable 的 `ROOT_CONVERSATION_ID` 认，一个常量不必为它引用 Router 的模块）。对话的索引、整理每一轮的范围、首次选整理模型时记下的末尾都按它。`BACKFILL_BATCH` 是补索引时每批读几条。
-  - `readStretch()` 是看前后文：读出起点条目（任何对话的都行，包括 Router），在它的对话里往前、往后各找几条用户消息和回答（`nearbyMessages()`，跳过工具结果等），写成给模型看的文字（`messageLines()`，每条最多 `MESSAGE_LIMIT` 字，没有文字的用户消息写"（只有图片）"）；加起来超过 `STRETCH_LIMIT` 字时，从离起点最远的一头少列几条。
+  - `readStretch()` 是看前后文：读出起点条目（任何对话的都行，包括 Router），在它的对话里往前、往后各找几条用户消息和回答（`nearbyMessages()`，跳过工具结果等），写成给模型看的文字（`messageLines()`，每条最多 `MESSAGE_LIMIT` 字，没有文字的用户消息写"（只有图片）"；对话的标题先在提交里用 `conversations.ts` 的 `firstMessageTitle()` 取，提交之后再交给 `titleFor` 换成显示的标题）；加起来超过 `STRETCH_LIMIT` 字时，从离起点最远的一头少列几条。
   - `snippet()` 是搜对话结果里的原文片段：从第一个命中的词往前留一点，按码点截。
 - `memory.ts`：`Memory`，把 `NoteFiles`、`SearchIndex` 和 `AttachedRecords` 合在一起。笔记、附上记录和 TGA.md 的写入共用 `queued()`。整理走 `changeFiles()`，重读文件，更新缓存、索引和附上记录；对话的索引另排一个队（`#historyQueued()`），第一次补可能要一阵子，不挡自动附上和记笔记。
   - `Memory.open()` 建 `memory/`、删掉 `memory/` 和它下面 `conversations/`、`attached/` 里残留的临时文件（`removeLeftoverTempsIn()`）、打开索引，再 `#refresh("all")`。
@@ -297,8 +297,8 @@ C-1 的 Router 层，C-2 加上压缩的摘要（规格 3.21；CLI 的显示见 
 - `worker.ts`：worker 的身份和标题。
   - `ROUTER_ID` 是根对话 #1。`isWorker()`：除 #1 以外记录里没有 `owner` 的对话。`workerLabel()` 写 `#12《车险》`，没有标题时只写 `#12`。
   - 文档 `WorkerDoc`（`tga.worker`，对话范围、只留最新、分叉时不带）：`{ title }`，Router 新建 worker 时写，`send` 改名时改。`RouterDoc`（`tga.router`，在 #1 上）：`{ daily }`，《日常》的编号。
-  - `storedTitle()` 用 `DocumentReader.snapshot()` 读 `tga.worker`，不在提交里读：提交里的 `tx.doc()` 遇到没有的文档会建一个，读一次标题就给 `/new` 建的 worker 写了一份空文档。`firstMessageTitle()` 在提交里从前往后找第一条 `pi.user`，用 `conversations.ts` 的 `titleOf()`。
-  - `shownTitle()`：`/list` 和 `/tasks` 组头上的标题，#1 是 `ROUTER_TITLE`（"Router"），有 `tga.worker` 标题的用它，其余用传进来的第一条用户消息的开头。放在这里而不是 `conversations.ts`：`conversations.ts` 要是引用这里，两个模块就互相引用了（这里用它的 `titleOf()`）。
+  - `storedTitle()` 用 `DocumentReader.snapshot()` 读 `tga.worker`，不在提交里读：提交里的 `tx.doc()` 遇到没有的文档会建一个，读一次标题就给 `/new` 建的 worker 写了一份空文档。没有记着标题时用 `conversations.ts` 的 `firstMessageTitle()`。
+  - `shownTitle()`：`/list` 和 `/tasks` 组头上的标题，#1 是 `ROUTER_TITLE`（"Router"），有 `tga.worker` 标题的用它，其余用传进来的第一条用户消息的开头。放在这里而不是 `conversations.ts`：`conversations.ts` 要是引用这里，两个模块就互相引用了（这里用它的 `firstMessageTitle()`）。
   - `ensureDaily()`：一次 `harness.commit()` 里读 `RouterDoc`，没有编号就建没有归属的对话、`configure()` 设模型、写标题、记编号，后端在中间退出也不会建出两个。`dailyId()` 用 `snapshot()` 读这个编号，给卡片的标记和工具的检查用。
   - `taskTitle()`：派活任务、回报任务在任务里读标题：先 `snapshot()`，没有时开一次只读的 `runtime.commit()`（回调不返回值）取第一条用户消息。
 - `prompt.ts`：`ROUTER_PROMPT`（片段 `router` 的全文）、`WORKER_TOOL_DESCRIPTION`（工具说明，英文）。`readRouterMd()` 用 `text-file.ts` 的 `readRawText()`、`normalizeText()`，读法和 `readTgaMd()` 一样，不存在时是空字符串；`routerMdSection()` 拼片段 `router_md`，只有空白时为 `undefined`。
