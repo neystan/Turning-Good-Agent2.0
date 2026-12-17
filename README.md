@@ -1,55 +1,137 @@
-# Turning-Good-Agent 2.0
+# Turning-Good-Agent 2.0（TGA）
 
-一个只需要跟它说话的通用个人助手（personal agent）：它记得、它整理、它提醒，复杂的处理都在后台完成。
+**简体中文** · [English](README.en.md)
 
-## 设计方向
+[![CI](https://github.com/neystan/Turning-Good-Agent2.0/actions/workflows/ci.yml/badge.svg)](https://github.com/neystan/Turning-Good-Agent2.0/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Node.js >= 24](https://img.shields.io/badge/node-%3E%3D24-brightgreen)](https://nodejs.org)
 
-- **单一会话**：用户不需要管理会话，不同话题由系统在后台自动分类。
-- **重记忆、轻会话**：多层记忆，上下文压缩对用户无感，长期使用也不会膨胀。
-- **多层主动提醒**：不只是任务完成后汇报，还会总结日常、提醒需要注意的事。
-- **全天候运行**：runtime 常驻在云端，桌面端和手机端只是接入渠道，关掉它们不影响系统运行。
-- **内核极小**：内核只保留最基本的部分，其余能力以插件形式接入。
+一个自己部署、一直在线的个人 AI 助手。你只跟一个 Router 说话，它把每件事交给记得来龙去脉的 worker 去办。
 
-## 状态
+TGA 跑在你自己的服务器或电脑上，你用命令行客户端连上去跟它说话。不用自己管理会话：Router 只负责分派，每块事由一个 worker 接着办，worker 的回答都回到你面前的这一个对话里。它会记笔记、定时做事、在后台跑长任务，断线和重启都不丢进度。对话存在一个 SQLite 文件里，笔记和用户画像是普通的 Markdown 文件，都在你自己的机器上；会发到外面的内容见[安全须知](#安全须知)。
 
-阶段 A（A-1 至 A-6）已完成：启动后端，用命令行客户端和模型对话，可以同时进行多个对话，随时新建和切换；每个对话可以单独换模型，厂商和密钥可以在命令行客户端里添加；模型能读、写、编辑文件，执行 bash 命令，每个对话有自己的工作文件夹；还能搜索网页、读取网页。所有对话共用一份 TGA.md，写着用户是谁、TGA 是谁和做事的规矩，可以直接编辑，也可以让 TGA 修改。断线重连、后端重启后，对话不丢，没答完的回答会接着答完。
+目前是个人项目：一个人用、自己部署，只有命令行客户端。
 
-阶段 B 已完成，其中 B-3（敏感操作确认）推后到 agent 能以用户的名义对外操作的时候再做：
+## 现在能做什么
 
-- B-1（上云）：后端部署在一台 Ubuntu 24.04 服务器上，由 systemd 常驻，命令行客户端经 SSH 隧道连过去；每周把数据加密备份到 GitHub 私有仓库。
-- B-2（执行环境隔离）：服务器上，模型的读、写、编辑、bash 在一个 rootless Podman 容器里执行。容器是 agent 自己的电脑，它在里面可以装软件，但读不到密钥和对话数据；内存、CPU、进程数和磁盘有上限，连不到内网和云厂商的元数据服务。
-- B-4（浏览器）：服务器的容器里装了浏览器，模型经 bash 用它打开网页、点击和填写；每个对话用自己的浏览器，不登录网站。
-- B-5、B-5b（长期笔记与检索）：TGA 把对话里学到的事记成笔记，一条记一件事，分全局和对话独享两种，每条记着来源；用户每条消息的后面自动附上几条相关的笔记，模型还能搜笔记、搜以前所有对话里说过的话。找笔记时用本机的向量模型按意思比，再加上关键词一起打分。笔记是数据目录里的 Markdown 文件，可以直接看、直接改。
-- B-6（定时任务）：说"每天早上 9 点给我发一份简报"，TGA 就建一个定时任务，到点往建它的对话里送一条消息，模型照常回答；后端停机期间到点的，重启后补一次。
-- B-7（后台长任务与子 agent）：可能超过 10 分钟的命令，模型放到后台跑，跑完往对话里送一条消息（只在 Linux 上）；又长又多步的活，模型派子 agent 在后台做，回答送回原来的对话。
-- B-8（用量与任务状态）：状态栏一直显示当前对话用了多少 token、估算花了多少钱；`/usage` 看按模型分开的用量，`/tasks` 看所有对话里还在等的定时任务、还在跑的后台命令和正在干活的子 agent。
-- B-9（skill）：skill 是一本本 Agent Skills 格式的操作手册，所有对话共用，任务对得上时 TGA 照着做；用户要求时，TGA 能装网上现成的 skill，或者把做过的事写成 skill。
-- B-10（记忆整理）：用 `/model dream` 选好整理模型以后，每天凌晨 3 点在后台读一遍新增的对话，更新笔记和 TGA.md 的用户一节。
-- B-11（MCP）：在数据目录的 `mcp.json` 里配置 MCP 服务（HTTP 或 stdio），开放的工具所有对话共用，改了以后用 `/mcp` 重新读取。
+| 能力 | 说明 |
+|---|---|
+| 一个入口 | 平时只跟 Router（1 号对话）说话。它自己不回答，只决定每句话交给哪个 worker：一块事一个 worker，零碎的话交给《日常》。worker 的回答原样出现在 Router 这里；也可以切进某个 worker 直接跟它说。 |
+| 长期记忆 | 学到的事记成笔记，一条一件事，记着来源；笔记是 Markdown 文件，可以直接看、直接改。你发的每条消息后面，自动附上几条相关的笔记，用本机的向量模型加关键词来找；还能搜以前对话里的原话。可选的每晚整理会合并、更新笔记。 |
+| 用户画像 | 所有对话共用一份 `TGA.md`，写着你是谁、希望它怎么称呼和回答你、做事的规矩。可以直接编辑，也可以让它改。 |
+| 定时任务 | 说一句"每天早上 9 点给我发一份简报"，到点它往对话里送一条消息，照常处理；停机期间错过的，重启后补一次。 |
+| 后台干活 | 超过 10 分钟的命令放到后台跑（只在 Linux 上）；又长又多步的活派子 agent 去做，做完把结果送回原来的对话。 |
+| 自己的电脑 | 部署在服务器上时，读写文件和 bash 在一个 rootless Podman 容器里执行：agent 在里面是 root，能装软件、能用浏览器（不登录网站），但读不到密钥和对话数据。 |
+| 扩展 | skill（Agent Skills 的 SKILL.md 格式）和 MCP 服务（HTTP 或 stdio），所有对话共用。 |
+| 不怕断 | 断线重连、后端重启甚至崩溃以后，对话不丢，没答完的回答重新生成。 |
+| 换模型 | 每个对话可以单独换模型。pi-ai 内置的厂商只填密钥就能用，兼容 OpenAI 接口的也能加。 |
+| 花费看得见 | 状态栏一直显示当前对话用了多少 token、估算花了多少钱；`/usage` 看按模型分开的用量，`/tasks` 看后台在干什么。 |
 
-阶段 C（Router 层）已完成：
+## 它是怎么搭起来的
 
-- C-1（Router）：根对话 #1 是 Router。用户跟它说话，它自己不干活，只决定每句话交给哪个 worker：一块事一个 worker，没有合适的就新建一个，零碎的话交给《日常》。worker 的回答显示在 #1 里；用户也可以 `/switch` 到某个 worker 直接跟它说，说的话和回答同样出现在 #1 里。
-- C-2（记忆跟上 Router）：记忆整理和搜对话只读 worker，Router 转过去的话只取用户的原话，同一句不会算两遍；Router 的对话长了要压缩时，写成分工规矩、各 worker 管过的事、分派时要注意的三栏摘要。
+下图是部署在服务器上的样子：
 
-进度和后面的计划见 [docs/STATUS.md](docs/STATUS.md)，当前的行为见 [docs/SPEC.md](docs/SPEC.md)。
+```mermaid
+flowchart LR
+    subgraph serve["tga serve：一个常驻的后端进程"]
+        router["Router（1 号对话）<br/>只决定交给谁"]
+        workers["worker<br/>一块事一个对话"]
+        memory[("记忆<br/>笔记和对话索引")]
+    end
+    cli["tga cli<br/>你的电脑"] -- "WebSocket，连服务器时经 SSH 隧道" --> router
+    router -- "派活" --> workers
+    workers -- "回答原样回报" --> router
+    workers <--> memory
+    workers -- "读写文件、bash、浏览器" --> box["容器<br/>agent 自己的电脑"]
+    workers -- "请求" --> llm["模型厂商"]
+```
 
-## 试用
+- Router 和所有 worker 在同一个后端进程里，共用一个 SQLite 数据库 `tga.db`；每个 worker 就是一个普通的对话。
+- 原始对话只追加、不修改，是唯一的事实来源；笔记和摘要都从它派生，能追溯到来源。
+- 每次请求模型前，上下文按当前状态重新组装：TGA.md、相关的笔记、各 worker 的近况都是现拼的。
+- 记忆整理、建索引这类重活放在后台，不耽误回答。
+- 客户端只是窗口：从哪里连上，看到的内容都一样。
 
-### 在自己的电脑上
+代码怎么组织见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-需要 Node 24。在 Windows 和 Ubuntu 24.04 上验证过。Windows 上还要装 Git for Windows，bash 工具用的是其中的 Git Bash。
+## 快速上手
 
-注意：这样运行时，模型的工具以运行后端的账户身份执行，能读、改、删这个账户能访问的任何文件（包括 models.json 和 mcp.json 里的密钥），也能联网，既不确认也不隔离，只适合在自己的电脑上试用。网页内容可能诱导模型去做这些事。网页搜索的查询会发给 Exa；直接读不了的网页，网址会发给 Jina Reader，由它代为读取。TGA.md 的全文随每次请求发给模型厂商，不要往里写密钥、证件号之类的信息；网页内容也可能诱导模型往里写东西。对话里 TGA 的每次修改都会显示在命令行客户端上；开了记忆整理（第 7 步）以后，凌晨整理对用户一节的修改不显示，要直接打开文件看。
+在自己的电脑上试用。需要 Node.js 24 或更新；在 Windows 和 Ubuntu 24.04 上验证过。Windows 上还要装 [Git for Windows](https://gitforwindows.org/)，bash 工具用的是其中的 Git Bash。
 
-1. 安装：`npm install`，再运行 `npm link`，之后就能使用 `tga` 命令。在 Linux x64 上安装时设环境变量 `ONNXRUNTIME_NODE_INSTALL=skip`（比如 `ONNXRUNTIME_NODE_INSTALL=skip npm install`）：笔记的向量模型用的 onnxruntime-node 默认会另外下载 GPU 用的 CUDA 文件，TGA 用不到。
-2. 写模型配置 `~/.tgagent/server/models.json`，例如 `{ "providers": { "deepseek": { "apiKey": "<你的密钥>" } } }`，用 UTF-8 编码保存。格式见 [docs/SPEC.md](docs/SPEC.md) 第 4 节。之后也可以在命令行客户端里用 `/model add` 添加厂商或更换密钥。
-3. 在一个终端里运行 `tga serve`，启动后端。
-4. 在另一个终端里运行 `tga cli`。第一次它会建好配置文件 `~/.tgagent/cli/config.json`，提示里面没有 token，然后退出：把 `~/.tgagent/server/token` 的内容填进配置文件的 `token` 字段，再运行一次。
-5. 开始对话。第一次打开看的是 #1，也就是 Router：要做什么直接跟它说，它把每句话交给合适的 worker，worker 的回答显示在 #1 里。回车发送，Ctrl+J 换行，Esc 中止当前对话的回答，Ctrl+C 退出；要停下正在做事的 worker，跟 Router 说一声，或者切到那个 worker 再按 Esc。在输入框开头打 `/` 会弹出命令菜单：`/new` 新建对话，`/list` 查看和切换对话，`/switch 编号` 直接切换（可以进到某个 worker 直接跟它说），`/model` 换当前对话的模型，`/model add` 添加厂商，`/usage` 看用量，`/tasks` 看后台还在等、还在跑的活，`/mcp` 改了 `~/.tgagent/server/mcp.json` 以后重新读取 MCP 服务（格式见 [docs/SPEC.md](docs/SPEC.md) 3.20）。
-6. 可选：在 `~/.tgagent/server/TGA.md` 里写你是谁、希望 TGA 怎么称呼和回答你、做事的规矩，建议分成"## 用户""## TGA""## 做事规范"三段（见 [docs/SPEC.md](docs/SPEC.md) 3.13），用 UTF-8 编码保存（记事本和 VS Code 默认就是）。也可以直接对 TGA 说"记住……"：长期的偏好和规矩它写进 TGA.md，具体的事实、事件和计划记成笔记。改了以后，各对话的下一条消息就用新内容，不用重启后端。给 Router 的分工规矩（比如"保险的事都放一起"）写在同一目录的 `TGA-Router.md` 里（见 [docs/SPEC.md](docs/SPEC.md) 3.21）。
-7. 可选：用 `/model dream` 选一个整理模型，开启记忆整理。之后每天凌晨 3 点，后端把新增的对话原话、TGA.md 和相关的笔记发给这个模型，由它更新笔记和 TGA.md 的用户一节，费用单独算；每一轮的统计记在 `~/.tgagent/server/dreaming.jsonl`。`/model dream off` 关掉，已有的记忆留着（见 [docs/SPEC.md](docs/SPEC.md) 3.19）。
+> [!WARNING]
+> 这样运行没有隔离：模型的工具以你的账户执行，能读、改、删你能访问的任何文件，也能联网，执行前不确认。只适合试用，见[安全须知](#安全须知)。
 
-### 在服务器上
+1. 安装：
 
-照 [deploy/README.md](deploy/README.md) 部署：后端常驻，工具在容器里执行，和后端的数据隔离开。
+   ```bash
+   git clone https://github.com/neystan/Turning-Good-Agent2.0.git
+   cd Turning-Good-Agent2.0
+   npm install    # Linux x64 上用 ONNXRUNTIME_NODE_INSTALL=skip npm install，不下载用不到的 CUDA 文件
+   npm link       # 之后就有 tga 命令
+   ```
+
+2. 写模型配置 `~/.tgagent/server/models.json`（Windows 上是 `C:\Users\<用户名>\.tgagent\server\models.json`，目录不存在就先建好），用 UTF-8 保存：
+
+   ```json
+   { "providers": { "deepseek": { "apiKey": "<你的密钥>" } } }
+   ```
+
+   pi-ai 内置的厂商只写密钥就行；兼容 OpenAI 接口的自定义厂商和完整的格式见 [SPEC.md](docs/SPEC.md) 第 4 节。以后也可以在客户端里用 `/model add` 添加。
+
+3. 启动后端，再在另一个终端打开客户端：
+
+   ```bash
+   tga serve
+   tga cli
+   ```
+
+   第一次运行 `tga cli` 会建好 `~/.tgagent/cli/config.json`，提示里面没有 token，然后退出。把 `~/.tgagent/server/token` 的内容填进它的 `token` 字段，再运行一次。
+
+4. 开始对话。打开就在 Router，要做什么直接说。回车发送，Ctrl+J 换行，Esc 中止当前对话的回答，Ctrl+C 退出。输入 `/` 弹出命令菜单：
+
+   | 命令 | 做什么 |
+   |---|---|
+   | `/new` | 新建对话 |
+   | `/list` | 查看和切换对话 |
+   | `/switch <编号>` | 直接切到某个对话，比如进到一个 worker 直接跟它说 |
+   | `/model` | 换当前对话的模型；`/model add` 添加厂商或换密钥；`/model dream` 选记忆整理用的模型 |
+   | `/usage` | 看用量和估算的费用 |
+   | `/tasks` | 看后台还在等、还在跑的活 |
+   | `/mcp` | 改了 `mcp.json` 以后重新读取 MCP 服务 |
+
+让它更懂你（都是可选的，改了不用重启）：
+
+- 在 `~/.tgagent/server/TGA.md` 里写你是谁、希望它怎么称呼和回答你、做事的规矩，分成 `## 用户`、`## TGA`、`## 做事规范` 三段。也可以直接对它说"记住……"：长期的偏好写进 TGA.md，具体的事记成笔记。
+- 在同一个目录的 `TGA-Router.md` 里写分工规矩，比如"保险的事都放一起"。
+- 用 `/model dream` 选一个模型，开启记忆整理：每天凌晨 3 点读一遍新增的对话，更新笔记和 TGA.md 的用户一节，费用单独算。
+
+## 部署到服务器
+
+长期用建议部署到一台 Linux 服务器：后端由 systemd 常驻，工具在 rootless Podman 容器里执行，和后端的数据隔离开；客户端经 SSH 隧道连上去；每周把数据加密备份到 GitHub 私有仓库。步骤见 [deploy/README.md](deploy/README.md)（Ubuntu 24.04）。
+
+## 安全须知
+
+- **本机运行没有隔离。** 照"快速上手"在自己电脑上运行时，模型的工具以你的账户执行，读得到 `models.json` 里的密钥，能改、能删、能联网，执行前不确认。网页内容可能诱导它这样做。长期用请部署到服务器。
+- **会发到外面的内容：** 对话、TGA.md 和附上的笔记发给你配置的模型厂商；网页搜索的查询发给 Exa；直接读不了的网页，网址发给 Jina Reader 代读；第一次启动时从 Hugging Face 下载向量模型；配置了 MCP 服务的，调用发给对应的服务；部署在服务器上、开了备份的，数据加密以后传到你的 GitHub 私有仓库。不要往 TGA.md 和笔记里写密钥、证件号这类信息。
+- **做了收不回来的事不会先问你。** 发邮件、下单这类对外操作现在没有确认；浏览器不登录网站，MCP 服务能做什么由你在配置里决定。
+- 已接受的风险和边界逐条写在 [SPEC.md](docs/SPEC.md) 第 8 节。
+
+## 文档
+
+设计文档都在 `docs/` 下：
+
+| 文档 | 内容 |
+|---|---|
+| [SPEC.md](docs/SPEC.md) | 现在的产品行为：命令、数据目录、协议、客户端、部署和已接受的风险 |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | 代码怎么组织，模块之间谁能引用谁 |
+| [DECISIONS.md](docs/DECISIONS.md) | 每个取舍和它的理由 |
+| [STATUS.md](docs/STATUS.md) | 进度和待办 |
+| [research/](docs/research/) | 动手前对同类产品的调研：记忆、Router、定时任务、云电脑、浏览器等 |
+
+## 致谢
+
+TGA 的内核是 [pi-durable](https://github.com/earendil-works/pi/tree/main/packages/durable)：对话、排队、中止、自动压缩、工具调用、定时任务的睡眠和唤醒、重启以后接着做，都由它完成。TGA 在它上面加了 Router、记忆、定时任务的工具、容器执行环境和命令行客户端；模型接口、终端界面等也用了 pi 的其他包。感谢 Earendil Works 和 pi 的所有贡献者。
+
+## 许可证
+
+[MIT](LICENSE)
