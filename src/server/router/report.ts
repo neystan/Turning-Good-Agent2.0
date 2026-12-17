@@ -1,4 +1,4 @@
-// 回报（阶段文档 C-1 的 6.5）：worker 每答完一轮，后端往 Router（#1）的对话里写几条条目，都是写入（write），不叫醒 Router：
+// 回报（规格 3.21）：worker 每答完一轮，后端往 Router（#1）的对话里写几条条目，都是写入（write），不叫醒 Router：
 // 开发者直接在 worker 里说的话各一条 tga.worker-input，再一条 tga.worker-answer；Router 派的那句没答成时，派活任务写一条
 // tga.worker-failed（dispatch.ts）。每条都有给人看的 data，和给 Router 的模型看的一行 model（一条用户消息）。
 // 扩展 tga-report 给 worker 和子对话默认选用，Router 不选用（harness.ts）：afterRun 钩子在一轮正常答完以后要求建回报任务，
@@ -101,7 +101,7 @@ function markerName(id: number, title: string): string {
 	return title === "" ? `#${id} ` : `#${id}《${title}》`;
 }
 
-/** "回答了"后面写的起因：定时任务、后台命令、子 agent 引起的写明是哪个；Router 派的、开发者直接说的不写（6.5）。 */
+/** "回答了"后面写的起因：定时任务、后台命令、子 agent 引起的写明是哪个；Router 派的、开发者直接说的不写。 */
 function causeText(cause: ReportCause, label: string | undefined): string {
 	const id = label === undefined ? "" : ` ${label}`;
 	if (cause === "schedule") return `：定时任务${id}`;
@@ -125,12 +125,12 @@ export function failedMarker(id: number, title: string, reason: string): string 
 	return `［worker ${markerName(id, title)}没答成：${reason}］`;
 }
 
-/** 给 Router 的模型看的一行：一条用户消息，带着时间（写入的 model 要带 timestamp，第 1 步核实）。 */
+/** 给 Router 的模型看的一行：一条用户消息，带着时间（写入的 model 要带 timestamp）。 */
 function modelLine(content: string, timestamp: number): UserMessage[] {
 	return [{ role: "user", content, timestamp }];
 }
 
-/** 派活任务写的"没答成"条目（6.5）：data 是 { worker, title, reason }，reason 已经写成中文。 */
+/** 派活任务写的"没答成"条目：data 是 { worker, title, reason }，reason 已经写成中文。 */
 export function failedEntry(worker: number, title: string, reason: string, timestamp: number): EntryDraft {
 	return {
 		kind: WORKER_FAILED_ENTRY,
@@ -140,7 +140,7 @@ export function failedEntry(worker: number, title: string, reason: string, times
 }
 
 /**
- * 存进 tga.worker-answer 的回答文字：超过 2 万字时只留前 2 万字，末尾写明完整的在哪个对话（6.5）。存一份副本，CLI 显示时
+ * 存进 tga.worker-answer 的回答文字：超过 2 万字时只留前 2 万字，末尾写明完整的在哪个对话。存一份副本，CLI 显示时
  * 不用再去读 worker 的对话。
  */
 export function clippedAnswer(text: string, id: number, title: string): string {
@@ -272,7 +272,7 @@ async function report(
 }
 
 /**
- * 回报任务 tga.worker-report（6.5）：worker 的 afterRun 钩子要求建，属于这个 worker。请求编号按条目编号，后端重启以后任务
+ * 回报任务 tga.worker-report：worker 的 afterRun 钩子要求建，属于这个 worker。请求编号按条目编号，后端重启以后任务
  * 从头重跑，已经写过的拿回原来的那条，不写两遍。开发者在 worker 里按 Esc 会停下它，以 aborted 结束，还没写的就不写了。
  * scan 是存储的 scanSubmissions，Harness 打开以后才拿得到，任务跑起来时才取。
  */
@@ -287,7 +287,7 @@ export function reportTask(scan: () => ScanSubmissions) {
 }
 
 /**
- * 扩展 tga-report（6.5）：回报任务和 afterRun 钩子。钩子只在一轮正常答完以后调用（出错、被中止时不调用，那时由派活任务写
+ * 扩展 tga-report：回报任务和 afterRun 钩子。钩子只在一轮正常答完以后调用（出错、被中止时不调用，那时由派活任务写
  * "没答成"）；子对话（有 tga.subagent 文档）和 Router 自己的一轮不回报。
  */
 export function reportExtension(scan: () => ScanSubmissions): Extension<ToolRegistration> {

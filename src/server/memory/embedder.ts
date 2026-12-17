@@ -1,4 +1,4 @@
-// 笔记的向量（阶段文档 B-5b 的 6.1、6.2）：本机的向量模型 multilingual-e5-small 的 8 位量化版，384 维。
+// 笔记的向量（规格 3.14）：本机的向量模型 multilingual-e5-small 的 8 位量化版，384 维。
 // 模型文件由 ensureModelFiles() 准备：不在或校验不对，就从 Hugging Face 的固定版本下载到数据目录的
 // models/multilingual-e5-small/，大小和 sha256 都对了才放到位。Embedder 用 Google 原版 sentencepiece 的 WASM 版分词、
 // onnxruntime-node 推理（限 1 个线程），一次算一句：8 位量化模型按整批数据定量化比例，成批算和单句算的向量有细微差别。

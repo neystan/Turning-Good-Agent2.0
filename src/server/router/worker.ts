@@ -1,4 +1,4 @@
-// worker（阶段文档 C-1 的 6.1、6.4）：除 Router（#1）以外没有归属的对话。这里管 worker 的标题文档 tga.worker、
+// worker（规格 3.21）：除 Router（#1）以外没有归属的对话。这里管 worker 的标题文档 tga.worker、
 // Router 上记着《日常》编号的文档 tga.router、认出一个对话是不是 worker，以及后端启动时确保《日常》存在。
 import type { Context } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -53,7 +53,7 @@ export const RouterDoc = defineDoc<RouterState>({
 
 /**
  * 《日常》的编号（#1 上的 tga.router）；还没建时为 undefined。读的是已提交的文档，不会新建，所以不能在提交的回调里调用。
- * 卡片给它那一行加标记、工具 worker 不让别的 worker 叫"日常"时用（阶段文档 C-1 的 9.7）。
+ * 卡片给它那一行加标记、工具 worker 不让别的 worker 叫"日常"时用（规格 3.21）。
  */
 export async function dailyId(read: DocumentReader, context: Context): Promise<number | undefined> {
 	return (await read.snapshot(RouterDoc, ROUTER_ID, context))?.daily;
@@ -81,11 +81,11 @@ export async function storedTitle(
 	return (await read.snapshot(WorkerDoc, id, context))?.title;
 }
 
-/** /list 和 /tasks 里 Router（#1）的名字（阶段文档 C-1 的 6.8）。 */
+/** /list 和 /tasks 里 Router（#1）的名字（规格 3.7）。 */
 const ROUTER_TITLE = "Router";
 
 /**
- * /list 和 /tasks 的组头上对话的标题（6.8）：#1 写"Router"；Router 起过标题的 worker 用 tga.worker 里的；其余的
+ * /list 和 /tasks 的组头上对话的标题（规格 3.7）：#1 写"Router"；Router 起过标题的 worker 用 tga.worker 里的；其余的
  * （开发者 /new 建的）用 fallback，就是第一条用户消息的开头（conversations.ts 的 summarizeConversation()）。
  * 读的是已提交的文档，不会新建，所以不能在提交的回调里调用。
  */
@@ -120,7 +120,7 @@ export async function taskTitle(runtime: TitleRuntime, id: ConversationId, conte
 }
 
 /**
- * 确保《日常》存在（6.1）：#1 上的 tga.router 记着它的编号；没有就在同一次提交里建一个没有归属的对话、设模型、
+ * 确保《日常》存在：#1 上的 tga.router 记着它的编号；没有就在同一次提交里建一个没有归属的对话、设模型、
  * 写标题"日常"、记下编号，后端在中间退出也不会建出两个。模型只在建的时候用到，之后《日常》一直用它建时的模型。
  */
 export function ensureDaily(harness: Harness, model: ModelRef): Promise<ConversationId> {

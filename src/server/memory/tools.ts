@@ -1,4 +1,4 @@
-// 记忆的两个工具（阶段文档 B-5 的 6.2、6.5）和系统提示片段 memory（6.6）：
+// 记忆的两个工具和系统提示片段 memory（规格 3.14）：
 // note 记、改、删笔记；recall 找记忆。说明用英文（和 edit_tga_md 一样），给模型的结果和报错用中文。
 import type { Context } from "@earendil-works/chord";
 import {
@@ -15,11 +15,11 @@ import type { TitleFor } from "./history.ts";
 import type { Memory, Writer } from "./memory.ts";
 import { checkedContent, NOTE_LIMIT, type Note, noteLine, scopeLabel } from "./notes.ts";
 
-/** 系统提示片段 memory 的全文（6.6），两种模式一样。 */
+/** 系统提示片段 memory 的全文，两种模式一样。 */
 export const MEMORY_SECTION =
 	'笔记：除了 TGA.md，你还有笔记，一条记一件事，分全局（所有对话共用）和对话独享两种。用户每条消息的后面，可能附着几条后端根据这句话自动找到的笔记，开头一行是"（以下是根据这句话自动找到的笔记……）"，那不是用户说的话。用 note 记、改、删笔记；用 recall 搜笔记、搜以前所有对话里说过的话、看某条消息的前后文。自动附上的笔记只是已有记忆的一部分。附上的不够，或者用户提到以前的事时，先用 recall 搜笔记，必要时再搜历史对话。当用户询问自己的历史信息，而当前材料不足以回答时，未经搜索，不要声称没有记录、用户没有提过或自己不记得。';
 
-/** note 的说明（6.2）。其中的要求只是提示词里的约束，不是防线。 */
+/** note 的说明。其中的要求只是提示词里的约束，不是防线。 */
 const NOTE_DESCRIPTION = `Record, edit, or delete notes: your long-term memory besides TGA.md, one fact per note. A note is global (shared by all conversations) or belongs to this conversation only. Notes relevant to a user message are attached after it automatically.
 When to add: the user says "remember" or "don't forget"; or you learn something likely useful later: the user and people around them, plans and schedules, recent events in their life, specific habits, how far a piece of work has got, what was decided.
 Do not record: what TGA.md already says; stable preferences (put them in ## 用户 of TGA.md with edit_tga_md); general knowledge that can be looked up again; secrets such as passwords, API keys, ID numbers, or bank account numbers.
@@ -29,7 +29,7 @@ Add or edit: when a note about the same matter exists (attached to a user messag
 Forgetting: when the user asks you to forget something, search all scopes with recall, then delete or edit every related note; remove related content from TGA.md with edit_tga_md; tell the user that the past conversations themselves are still kept.
 Arguments: add needs scope and content; edit needs id and the full new content; delete needs id. Content is one line of at most ${NOTE_LIMIT} characters. The backend records where and when each note was written or edited; you cannot set that.`;
 
-/** recall 的说明（6.5）。 */
+/** recall 的说明。 */
 const RECALL_DESCRIPTION = `Search your memory.
 search_notes: search notes by keywords (query) in scope all (default: global notes and the notes of every conversation), global, or conversation (the notes of one conversation: conversationId, default this one).
 search_history: search what the user and you said in all past conversations (query; conversationId limits it to one conversation). Each result shows the conversation, the entry ID, the time, who said it, and a snippet.
@@ -69,7 +69,7 @@ function noteDetails(
 }
 
 /**
- * 建 note 工具（6.2）。按顺序执行，不声明可以重跑：后端在调用中途退出后不重跑，模型得到"被中断"，和 edit_tga_md 一样。
+ * 建 note 工具。按顺序执行，不声明可以重跑：后端在调用中途退出后不重跑，模型得到"被中断"，和 edit_tga_md 一样。
  * 编号是 n 加上这次调用的任务编号。写入前检查是否已中止。
  */
 export function createNoteTool(memory: Memory) {
@@ -158,7 +158,7 @@ export type ShownTitle = (
 ) => Promise<string>;
 
 /**
- * 建 recall 工具（6.5）：搜笔记、搜对话、看前后文。只读，可以和别的只读工具同时执行；声明可以重跑（后端重启后重新执行）。
+ * 建 recall 工具：搜笔记、搜对话、看前后文。只读，可以和别的只读工具同时执行；声明可以重跑（后端重启后重新执行）。
  * limit、before、after 超过上限时按上限。读条目都用这次调用的只读提交（api.commit）。
  */
 export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
@@ -218,7 +218,7 @@ export function createRecallTool(memory: Memory, shownTitle: ShownTitle) {
 		execute: async (args, api, context) => {
 			const current = api.conversationId;
 			const read: ReadCommit = (work) => api.commit(work, context);
-			// 结果里对话的标题和 /list、卡片的一样（阶段文档 C-2 的 6.4）：#1 写 Router，Router 起过标题的 worker 用那个标题。
+			// 结果里对话的标题和 /list、卡片的一样（规格 3.14）：#1 写 Router，Router 起过标题的 worker 用那个标题。
 			const titleFor: TitleFor = (id, fallback) => shownTitle(api, id as ConversationId, fallback, context);
 			if (args.action === "read_history") {
 				if (args.entryId === undefined) {

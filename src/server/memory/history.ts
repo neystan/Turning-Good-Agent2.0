@@ -1,6 +1,6 @@
-// 对话的原话（阶段文档 B-5 的 6.3、6.5）：把 pi-durable 的条目变成全文索引里的对话消息（补索引用，记忆整理也用），
+// 对话的原话（规格 3.14）：把 pi-durable 的条目变成全文索引里的对话消息（补索引用，记忆整理也用），
 // 以及看前后文时，把一段条目写成给模型看的文字。读条目都在只读的提交里做。
-// 只认 worker（阶段文档 C-2 的 6.1、6.2）：Router（#1）不收；Router 派来的消息只取开发者的原话。
+// 只认 worker（规格 3.14、3.19）：Router（#1）不收；Router 派来的消息只取开发者的原话。
 import type { UserMessage } from "@earendil-works/pi-ai";
 import {
 	type ConversationId,
@@ -16,7 +16,7 @@ import { dispatchOrigin, withoutDispatchTail } from "../header-line.ts";
 import { PAGE_SIZE, type ReadCommit, scanAll } from "../storage.ts";
 import type { IndexedMessage } from "./search-index.ts";
 
-/** 补索引时每批读多少条条目（一次只读提交）：第 1 步实测，一批最慢约 80 毫秒。 */
+/** 补索引时每批读多少条条目（一次只读提交）：实测一批最慢约 80 毫秒。 */
 export const BACKFILL_BATCH = 50;
 
 /** 看前后文时，每条消息最多给这么多字（按码点数），超过的截断并注明。 */
@@ -36,7 +36,7 @@ type MessageParts = {
 /**
  * 条目里的消息：用户消息（pi.user）的文字块，图片不算；回答（pi.assistant）的文字块和调用的工具名，思考不算。
  * 其他条目（工具结果、系统提示、压缩摘要等）为 undefined。收进来的是原始记录：没有时间标记，也没有附上的笔记。
- * Router 派来的消息去掉末尾的备注和提示，只留开发者的原话（C-2 的 6.2）：对话的索引、记忆整理、看前后文都经这里，
+ * Router 派来的消息去掉末尾的备注和提示，只留开发者的原话（规格 3.14、3.19）：对话的索引、记忆整理、看前后文都经这里，
  * 所以三处一致；worker 自己的上下文不经这里，它收到的那条消息原样不变。
  */
 function messageParts(entry: EntryRecord): MessageParts | undefined {
@@ -61,7 +61,7 @@ function joinedText(content: UserMessage["content"]): string {
 }
 
 /**
- * Router 派来的消息在 Router 对话里的条目编号（header-line.ts 的 dispatchOrigin()，阶段文档 C-2 的 6.3）；不是用户消息、
+ * Router 派来的消息在 Router 对话里的条目编号（header-line.ts 的 dispatchOrigin()，规格 3.19）；不是用户消息、
  * 不是派来的消息时为 undefined。记忆整理用它认出同一句话在几个 worker 里的几份。
  */
 export function dispatchOriginOf(entry: EntryRecord): number | undefined {
@@ -91,8 +91,8 @@ export function entryTitle(entry: EntryRecord): string | undefined {
 
 /**
  * 所有 worker 的编号和各自最新的条目编号（还没有条目时为 0），分页读，在调用方的一次只读提交里读完。对话的索引、
- * 记忆整理每一轮的范围、首次选整理模型时记下的末尾都按它。两种对话不收：有归属的对话（子 agent 的子对话，B-7 的 6.8），
- * 子 agent 的回答已经送回主对话，在主对话里搜得到；Router（根对话 #1，C-2 的 6.1），开发者的话从 worker 收到的那份读，
+ * 记忆整理每一轮的范围、首次选整理模型时记下的末尾都按它。两种对话不收：有归属的对话（子 agent 的子对话，规格 3.17），
+ * 子 agent 的回答已经送回主对话，在主对话里搜得到；Router（根对话 #1，规格 3.14），开发者的话从 worker 收到的那份读，
  * 免得同一句读两遍，Router 自己的话和回报记号不进记忆。
  */
 export async function latestEntries(tx: Tx): Promise<{ conversationId: ConversationId; latest: number }[]> {
@@ -163,10 +163,10 @@ export type HistoryStretch = {
 export type TitleFor = (conversationId: number, fallback: string) => Promise<string>;
 
 /**
- * 看前后文（6.5）：按编号读这个条目，得到它在哪个对话；它不在、或者不是用户消息或回答时出错。
+ * 看前后文：按编号读这个条目，得到它在哪个对话；它不在、或者不是用户消息或回答时出错。
  * 再读那个对话里它前面 before 条、后面 after 条消息（用户消息和回答，工具结果、系统提示等不算），写成：
  * 开头一行"对话 12「标题」，条目 5101 到 5140："，下面每条消息一段，段与段之间空一行。条目在一次只读提交里读完；
- * 标题在提交之后用 titleFor 取（Router 起的标题要用 snapshot() 读，不能在提交里读，C-1 阶段文档 9.2）。
+ * 标题在提交之后用 titleFor 取（Router 起的标题要用 snapshot() 读，不能在提交里读）。
  * 各段加起来超过 STRETCH_LIMIT 字时，从离起点最远的一头少列几条（一样远时先少列前面的），起点那条总是留着，
  * 开头一行写明前面、后面各少列了几条。
  */

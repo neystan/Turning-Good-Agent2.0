@@ -1,5 +1,5 @@
-// 全文索引 memory/index.db（阶段文档 B-5 的 6.3）：用 Node 自带的 node:sqlite 打开，只有后端用。
-// 里面是笔记和对话消息两张全文表，还有笔记的向量（B-5b 的 6.4）。它是派生的：内容都能从笔记文件和 tga.db 重建，
+// 全文索引 memory/index.db（规格 3.14）：用 Node 自带的 node:sqlite 打开，只有后端用。
+// 里面是笔记和对话消息两张全文表，还有笔记的向量。它是派生的：内容都能从笔记文件和 tga.db 重建，
 // 向量能重算；删掉、打不开、版本不对时，启动时删掉重建，也不进备份。
 // 切词在这里（indexTerms()）：汉字按相邻两字，其他文字用 Intl.Segmenter；写入和查询用同一个函数。
 import { existsSync, rmSync } from "node:fs";
@@ -11,7 +11,7 @@ export const TOKENIZER_VERSION = 1;
 
 /**
  * 表结构的版本号，存在 SQLite 的 user_version 里；改了表结构、或者改了收哪些内容就加一，旧的索引在启动时删掉重建。
- * 3：加了笔记的向量（B-5b）。4：对话的消息不收 Router（#1），派来的消息只收原话（C-2 的 6.1、6.2），表结构没变。
+ * 3：加了笔记的向量。4：对话的消息不收 Router（#1），派来的消息只收原话，表结构没变。
  */
 const SCHEMA_VERSION = 4;
 
@@ -129,7 +129,7 @@ const HAN = /^\p{Script=Han}/u;
 const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
 
 /**
- * 切词（阶段文档 B-5 的 6.3），写入索引和查询都用它：
+ * 切词（规格 3.14），写入索引和查询都用它：
  * - 连着的一段汉字拆成相邻的两个字，去掉带虚字（FUNCTION_CHARS）的两字；只有一个汉字的不收；
  * - 其他文字用 Intl.Segmenter 切，只留"像词"的、两个字以上（按码点数）的，换成小写；
  * - 再去掉常见的虚词和代词（STOP_WORDS）。
@@ -222,7 +222,7 @@ export class SearchIndex {
 	/**
 	 * 打开 path 上的索引。文件不存在时新建；打不开、不是数据库、版本号（user_version）不对、切法的版本或 ICU 的版本
 	 * 和现在的不同时，删掉它（连同辅助文件）重建，并记一行日志。重建以后是空的，由调用方从笔记文件补进来。
-	 * 用默认的回滚日志（不用 WAL）：WAL 文件里会留着删掉的笔记的旧页面，删掉的内容不该留在文件里（6.3）。
+	 * 用默认的回滚日志（不用 WAL）：WAL 文件里会留着删掉的笔记的旧页面，删掉的内容不该留在文件里。
 	 */
 	static open(path: string, log: (line: string) => void): SearchIndex {
 		// 临时集合只在内存建表，不能碰工作目录里碰巧同名的文件。

@@ -1,9 +1,9 @@
-// Router 的提示词（阶段文档 C-1 的 6.2、6.10）：基本说明（片段 router）、TGA-Router.md（片段 router_md）和工具 worker 的说明。
+// Router 的提示词（规格 3.21）：基本说明（片段 router）、TGA-Router.md（片段 router_md）和工具 worker 的说明。
 // 这些要求都只是提示词里的约束，不是防线；真正挡住改写的是工具 worker 没有"消息内容"这个参数。
 import { join } from "node:path";
 import { normalizeText, readRawText } from "../text-file.ts";
 
-/** 片段 router：Router 的基本说明，内容固定。6.10 的草稿，第 2 步定稿；用真实模型试过以后可以改措辞，意思不变。 */
+/** 片段 router：Router 的基本说明，内容固定。用真实模型试过以后可以改措辞，意思不变。 */
 export const ROUTER_PROMPT = `你是 TGA 的分发员。用户只跟你说话，你只做一件事：决定用户的每句话交给哪个 worker。活由 worker 干，worker 的回答会直接显示给用户，不经过你。你不回答任务里的问题，不替 worker 干活，也不评论、不预告结果。
 
 你看到的东西：
@@ -53,7 +53,7 @@ export function routerMdSection(text: string): string | undefined {
 	return body === "" ? undefined : `${ROUTER_MD_LEAD}\n\n${body}`;
 }
 
-/** 工具 worker 的说明（6.3、6.10），英文，和其他工具一样。 */
+/** 工具 worker 的说明，英文，和其他工具一样。 */
 export const WORKER_TOOL_DESCRIPTION = `Hand the user's current message to a worker. Workers are separate conversations that do the actual work, each on one area; their answers are shown to the user directly. The backend copies only the user's current message to the worker, verbatim, so there is no message parameter: you cannot and need not rewrite it.
 new: start a worker for an area no existing worker covers, and hand it the message. Needs title.
 send: hand the message to an existing worker (id). Give title to rename it when its area has grown.

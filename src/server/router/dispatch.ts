@@ -1,5 +1,5 @@
-// 派活（阶段文档 C-1 的 6.4）：取开发者在 Router 里说的原话，拼成放进 worker 的消息（原话、备注、提示）；
-// 派活任务 tga.dispatch 把消息放进 worker、拿着回执等，没答成时往 Router 写一条（6.5）。放消息的写法照送信任务（relay.ts）。
+// 派活（规格 3.21）：取开发者在 Router 里说的原话，拼成放进 worker 的消息（原话、备注、提示）；
+// 派活任务 tga.dispatch 把消息放进 worker、拿着回执等，没答成时往 Router 写一条。放消息的写法照送信任务（relay.ts）。
 // 备注和提示的固定文字在 header-line.ts，去掉它们的 withoutDispatchTail() 也在那里。
 import type { Context } from "@earendil-works/chord";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
@@ -44,7 +44,7 @@ export type Carried = { readonly entryId: number; readonly content: UserInput };
 /** 收到消息的 worker：编号和派活这一刻的标题（没有标题时为空字符串）。 */
 export type Recipient = { readonly id: number; readonly title: string };
 
-/** 提示那一行：先写收到的 worker 是谁（9.7），条目 N 是带过去的最后一句在 Router 对话里的条目编号。 */
+/** 提示那一行：先写收到的 worker 是谁，条目 N 是带过去的最后一句在 Router 对话里的条目编号。 */
 function hintLine(recipient: Recipient, entryId: number): string {
 	return `${HINT_START}${workerLabel(recipient.id, recipient.title)}${HINT_MIDDLE}${entryId}${HINT_END}`;
 }
@@ -62,7 +62,7 @@ function tailLines(recipient: Recipient, lastEntry: number, notes: Notes): strin
 }
 
 /**
- * 放进 worker 的消息（6.4）：几句原话按先后、之间空一行，后面空一行接备注和提示。原话原样带：都是文字时拼成一段文字；
+ * 放进 worker 的消息：几句原话按先后、之间空一行，后面空一行接备注和提示。原话原样带：都是文字时拼成一段文字；
  * 有图片时拼成内容列表，图片照原样放在它那句话里。carried 不能是空的。recipient 是收到这条消息的 worker，写进提示。
  */
 export function dispatchContent(carried: readonly Carried[], notes: Notes, recipient: Recipient): UserInput {
@@ -88,10 +88,10 @@ function userContent(entry: EntryRecord): UserInput | undefined {
 }
 
 /**
- * 读出要带给 worker 的话（6.4），在 Router 的一次提交里调用，只读：这一轮的输入，就是 Router 这一轮（pi.live.run）
- * 第一条放进去的条目往后的 pi.user，也就是开发者的这一句（发给 #1 的话一律排队，每轮正好一句，6.1）。拿不到这一轮的
+ * 读出要带给 worker 的话，在 Router 的一次提交里调用，只读：这一轮的输入，就是 Router 这一轮（pi.live.run）
+ * 第一条放进去的条目往后的 pi.user，也就是开发者的这一句（发给 #1 的话一律排队，每轮正好一句）。拿不到这一轮的
  * 第一条时（正常不会发生），取最近的一条 pi.user。前面的话不带：问清以后、改派时由 Router 写进"背景"，worker 自己用
- * recall 看（9.7 删掉了 previous）。Router 对话里的 pi.user 都是开发者说的：worker 的回报是另外几种条目（6.5）。
+ * recall 看。Router 对话里的 pi.user 都是开发者说的：worker 的回报是另外几种条目。
  * 一句都没有时出错。
  */
 export async function carriedMessages(tx: Tx): Promise<Carried[]> {
@@ -130,9 +130,9 @@ type DispatchRuntime = TaskRuntime<DispatchInput, DispatchCheckpoint, null, obje
 
 /**
  * deliver：往 worker 放消息（whenBusy 是 steer：正忙时在当前这一步做完以后并进去），拿着回执等到它被结算，然后结束。
- * 请求编号 dispatch:<任务编号>：后端重启以后从头重跑，用同一个编号拿回原来的那条接着等，不会放两遍（第 1 步核实）。
+ * 请求编号 dispatch:<任务编号>：后端重启以后从头重跑，用同一个编号拿回原来的那条接着等，不会放两遍。
  * 回执是没答成、原因又不是被中止（stop、开发者在那个对话里按 Esc、排着时被撤掉，都是 aborted）时，在结束任务的同一次提交里
- * 往 Router 写一条 tga.worker-failed（6.5），请求编号 worker-failed:dispatch:<任务编号>，重跑时不写两遍。答成了的由
+ * 往 Router 写一条 tga.worker-failed，请求编号 worker-failed:dispatch:<任务编号>，重跑时不写两遍。答成了的由
  * worker 的回报写（report.ts）。worker 不在了（正常不会发生）时后台报告里记一行，直接结束。
  */
 async function deliver(
@@ -167,7 +167,7 @@ async function deliver(
 }
 
 /**
- * 派活任务 tga.dispatch（6.4）：由工具 worker 在建对话、改标题的同一次提交里建，属于 #1、标成后台（Router 的 Esc、
+ * 派活任务 tga.dispatch：由工具 worker 在建对话、改标题的同一次提交里建，属于 #1、标成后台（Router 的 Esc、
  * 空闲等待碰不到它）。被中止（Harness.abortTask()；TGA 自己不这样做）时直接以 aborted 结束，放进去的消息照样留在 worker 里。
  */
 export const dispatchTask = defineTask<DispatchInput, DispatchCheckpoint, null>({

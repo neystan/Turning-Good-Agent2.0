@@ -1,4 +1,4 @@
-// Router 的卡片（阶段文档 C-1 的 6.6）：每次请求前读各 worker 的标题、状态、时间和最近一次回答，拼成一段文字，附在这次要回应的
+// Router 的卡片（规格 3.21）：每次请求前读各 worker 的标题、状态、时间和最近一次回答，拼成一段文字，附在这次要回应的
 // 最后一条用户消息后面，只用于这一次请求，不存进对话。每条用户消息第一次请求时拼一次，留底在 <数据目录>/router/cards.jsonl；
 // 这一轮后面的请求、出错重试、重启后的恢复都照留底原样附上，不重拼。工具 worker 的 list 也用这里的读法和第一行的写法。
 // 卡片里有对话内容，不写进后端日志（规格 3.9）。
@@ -32,11 +32,11 @@ import { activeChildren } from "../subagent/tool.ts";
 import { errorCode, readRawText } from "../text-file.ts";
 import { dailyId, isWorker, storedTitle } from "./worker.ts";
 
-/** 卡片的第一行，写明一共几个 worker（C-2 的 6.6：C-1 复测里 Router 答"14 个"，卡片上只有 11 个）。 */
+/** 卡片的第一行，写明一共几个 worker：不写的话 Router 会自己数错（实测里答"14 个"，卡片上只有 11 个）。 */
 export function cardHead(count: number): string {
 	return `（以下是现在各 worker 的情况，一共 ${count} 个，后端自动附的，不是用户说的）`;
 }
-/** 《日常》那一行标在标题后面的话：说明里的"交给《日常》"指的就是它（阶段文档 C-1 的 9.7）。 */
+/** 《日常》那一行标在标题后面的话：说明里的"交给《日常》"指的就是它（规格 3.21）。 */
 const DAILY_MARK = "（零碎的话都交给它）";
 /** 回答不超过这么多个字时整段写出，超过时只写开头和结尾。 */
 const ANSWER_FULL = 200;
@@ -50,7 +50,7 @@ const ANSWER_PAGES = 4;
 /** 一个 worker 现在的情况，卡片的一段。 */
 export type WorkerStatus = {
 	readonly id: number;
-	/** 标题（6.4）；没有时为空字符串。 */
+	/** 标题；没有时为空字符串。 */
 	readonly title: string;
 	/** 是不是《日常》：第一行在标题后面标上 DAILY_MARK。 */
 	readonly daily?: boolean;
@@ -77,7 +77,7 @@ function clockText(time: number, now: number, timeZone: string): string {
 }
 
 /**
- * 一个 worker 的第一行（6.6）：编号、标题（《日常》后面加标记），接着用"｜"隔开的几项状态：在做（几点开始）、
+ * 一个 worker 的第一行：编号、标题（《日常》后面加标记），接着用"｜"隔开的几项状态：在做（几点开始）、
  * 闲着（几点答完）或还没有回答过；上一轮没答成的原因；排着几条消息；后台的子 agent、后台命令、定时任务，为 0 的不写。
  * 时间一律写绝对时间，同一条用户消息的几次请求里卡片的文字不变。list 也用这一行。
  */
@@ -103,7 +103,7 @@ export function statusLine(status: WorkerStatus, now: number, timeZone: string):
 }
 
 /**
- * 最近一条有文字的回答（6.6）：空白合成一个空格；不超过 200 个字时只写"回答："一行全文；超过时"开头："取前 100 个字、
+ * 最近一条有文字的回答：空白合成一个空格；不超过 200 个字时只写"回答："一行全文；超过时"开头："取前 100 个字、
  * "结尾："取后 100 个字，截掉的一头加"……"。按码点数字。没有文字时不写。
  */
 export function answerLines(text: string): string[] {
@@ -253,7 +253,7 @@ function isCardRecord(value: unknown): value is CardRecord {
 }
 
 /**
- * 卡片的留底 <数据目录>/router/cards.jsonl（6.6）：第一次用到时读进内存，之后只往文件末尾加行，照附上记录的做法
+ * 卡片的留底 <数据目录>/router/cards.jsonl：第一次用到时读进内存，之后只往文件末尾加行，照附上记录的做法
  * （memory/recall.ts）；目录只有自己能进，新文件只有自己能读写。文件不设上限。加行排成一队，一次一行。
  */
 export class CardRecords {
@@ -338,7 +338,7 @@ export type CardOptions = {
 	readonly harness: () => Harness;
 };
 
-/** Router 请求前的钩子用来附卡片（6.6）。 */
+/** Router 请求前的钩子用来附卡片。 */
 export class Cards {
 	readonly #records: CardRecords;
 	readonly #options: CardOptions;

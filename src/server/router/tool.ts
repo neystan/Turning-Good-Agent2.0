@@ -1,4 +1,4 @@
-// 工具 worker（阶段文档 C-1 的 6.3）：Router 唯一的工具，四个动作 new、send、stop、list。说明用英文（和其他工具一样），
+// 工具 worker（规格 3.21）：Router 唯一的工具，四个动作 new、send、stop、list。说明用英文（和其他工具一样），
 // 给模型的结果和出错说明用中文。没有"消息内容"这个参数：带给 worker 的话由程序从 Router 的对话里取（dispatch.ts）。
 import type { Context } from "@earendil-works/chord";
 import {
@@ -67,7 +67,7 @@ function newTitle(raw: string | undefined, required: boolean): string | undefine
 }
 
 /**
- * 标题"日常"留给《日常》（阶段文档 C-1 的 9.7）：new 不能用它，send 不能把别的 worker 改成它。实测里 Router 把零碎的话
+ * 标题"日常"留给《日常》（规格 3.21）：new 不能用它，send 不能把别的 worker 改成它。实测里 Router 把零碎的话
  * new 成了第二个、第三个《日常》，只靠说明拦不住。出错时写明《日常》是几号。target 是 send 的对象，new 时为 undefined；
  * 标题不是"日常"时不读文档。
  */
@@ -118,7 +118,7 @@ function notWorker(id: number): Error {
 }
 
 /**
- * 在提交里认出 worker 并读它现在的标题：id 要是一个 worker（6.1），不是时出错。stored 是事先在提交外读的 tga.worker
+ * 在提交里认出 worker 并读它现在的标题：id 要是一个 worker，不是时出错。stored 是事先在提交外读的 tga.worker
  * 里的标题，没有时用第一条用户消息的开头。只读，要排在这次提交的第一次写之前。
  */
 async function checkedTitle(tx: Tx, id: ConversationId, stored: string | undefined): Promise<string> {
@@ -127,7 +127,7 @@ async function checkedTitle(tx: Tx, id: ConversationId, stored: string | undefin
 }
 
 /**
- * 新建（6.3）：在一次提交里先读要带过去的话，再建一个没有归属的对话（模型用 Router 这一刻的模型）、写标题、建派活任务；
+ * 新建：在一次提交里先读要带过去的话，再建一个没有归属的对话（模型用 Router 这一刻的模型）、写标题、建派活任务；
  * 派活任务把消息放进去（一次提交只能放一条消息，而且要排在建对话之前，9.1）。
  */
 async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
@@ -151,7 +151,7 @@ async function create(args: WorkerArgs, api: ToolExecutionApi, context: Context)
 	};
 }
 
-/** 发（6.3）：id 要是一个 worker。在一次提交里先读，再改标题（给了 title 而且和原来的不同时）、建派活任务。 */
+/** 发：id 要是一个 worker。在一次提交里先读，再改标题（给了 title 而且和原来的不同时）、建派活任务。 */
 async function send(args: WorkerArgs, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
 	const id = idOf(args.id, USAGE.send);
 	const title = newTitle(args.title, false);
@@ -174,7 +174,7 @@ async function send(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 }
 
 /**
- * 停（6.3）：id 要是一个 worker。它正在回答、或者收件箱里排着用户消息时，停下它（Conversation.abort()）：正在做的回答停下，
+ * 停：id 要是一个 worker。它正在回答、或者收件箱里排着用户消息时，停下它（Conversation.abort()）：正在做的回答停下，
  * 排着的消息撤掉；它派出去的子 agent 和后台命令不跟着停。都没有时说它现在没在做事。
  */
 async function stop(args: WorkerArgs, api: ToolExecutionApi, context: Context): Promise<ToolExecutionResult> {
@@ -203,7 +203,7 @@ async function stop(args: WorkerArgs, api: ToolExecutionApi, context: Context): 
 }
 
 /**
- * 列出（6.3）：第一行"一共 N 个 worker："（C-2 的 6.6），下面每个一行，就是卡片里那一段的第一行，按编号排；
+ * 列出：第一行"一共 N 个 worker："，下面每个一行，就是卡片里那一段的第一行，按编号排；
  * 读的是调用那一刻的状态。没有 worker 时只写"现在没有 worker。"。
  */
 async function list(api: ToolExecutionApi, context: Context, timeZone: string): Promise<ToolExecutionResult> {
@@ -220,7 +220,7 @@ async function list(api: ToolExecutionApi, context: Context, timeZone: string): 
 }
 
 /**
- * 建工具 worker（6.3）。按顺序执行；不声明可以重跑：后端在调用中途退出后不重跑，模型得到"被中断"。
+ * 建工具 worker。按顺序执行；不声明可以重跑：后端在调用中途退出后不重跑，模型得到"被中断"。
  * 编号给成数字时先转成文字再检查（模型常这样写）。timeZone 是系统时区，list 写时间用。
  */
 export function createWorkerTool(timeZone: string) {

@@ -1,4 +1,4 @@
-// 自动附上（阶段文档 B-5 的 6.4）：每条用户消息后面附上几条相关的笔记。
+// 自动附上（规格 3.14）：每条用户消息后面附上几条相关的笔记。
 // 这里管附上记录 memory/attached/<对话编号>.jsonl 的读写，以及把笔记拼进发给模型的用户消息；找哪几条由 memory.ts 定。
 // 附上记录是派生的数据：每条用户消息附了哪几条、当时的原文，以后每次请求照它原样附上，原始对话（tga.db）不变。
 import { appendFile, mkdir, readdir } from "node:fs/promises";
@@ -45,8 +45,8 @@ export function withAttached(message: UserMessage, notes: readonly AttachedNote[
 
 /**
  * 用户消息里用来找相关笔记的文字：图片不算；定时任务、后台命令、子 agent 送来的消息去掉开头那行，子 agent 的再去掉下面的提示行
- * （withoutHeaderLine()，B-6 的 6.6、B-7 的 6.3）；Router 派活的消息去掉末尾的备注和提示，只用开发者的原话
- * （withoutDispatchTail()，C-1 的 6.9）。算向量和按关键词找都用去掉以后的文字。
+ * （withoutHeaderLine()）；Router 派活的消息去掉末尾的备注和提示，只用开发者的原话
+ * （withoutDispatchTail()）。算向量和按关键词找都用去掉以后的文字。
  */
 export function userText(message: UserMessage): string {
 	const { content } = message;
